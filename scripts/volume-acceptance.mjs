@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Headless acceptance run for the yard volume (volume.html?harness).
 //
 // Starts a Vite dev server, drives the page in Chromium with WebGPU, and checks
@@ -18,10 +19,40 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'vite';
 
+/**
+ * @param {string} name
+ * @param {string | null} dflt
+ * @returns {string | null}
+ */
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] : dflt;
+  return i >= 0 ? process.argv[i + 1] ?? dflt : dflt;
 };
+
+/**
+ * Last element of a non-empty series.
+ * @template T
+ * @param {T[]} xs
+ * @returns {T}
+ */
+const last = (xs) => {
+  const x = xs[xs.length - 1];
+  if (x === undefined) throw new Error('no probes were recorded');
+  return x;
+};
+
+/** The in-page harness (src/volume/main.ts), once `window.__wmVolume` is set. */
+/** @typedef {NonNullable<Window['__wmVolume']>} Harness */
+
+/**
+ * The slice of Playwright's `Page` used here. Playwright is installed outside
+ * this repo (see PLAYWRIGHT_MODULE), so its own types are not available.
+ * @typedef {object} PageLike
+ * @property {(url: string, options?: { waitUntil?: string }) => Promise<unknown>} goto
+ * @property {(fn: () => unknown, arg?: unknown, options?: { timeout?: number }) => Promise<unknown>} waitForFunction
+ * @property {<A, R>(fn: (arg: A) => R | Promise<R>, arg?: A) => Promise<R>} evaluate
+ * @property {{ (event: 'console', handler: (m: { type(): string, text(): string }) => void): void, (event: 'pageerror', handler: (e: Error) => void): void }} on
+ */
 const SECONDS = Number(arg('seconds', '20'));
 // Substep length (s). Defaults to the app's; a larger one runs faster in software.
 const DT = arg('dt', null);
@@ -33,7 +64,9 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 
 const server = await createServer({ server: { port: 0, host: '127.0.0.1', open: false, hmr: false, watch: null }, logLevel: 'error' });
 await server.listen();
-const url = `${server.resolvedUrls.local[0]}volume.html?harness`;
+const base = server.resolvedUrls?.local[0];
+if (!base) throw new Error('Vite dev server reported no local URL');
+const url = `${base}volume.html?harness`;
 
 const browser = await chromium.launch({
   headless: true,
@@ -43,12 +76,18 @@ const browser = await chromium.launch({
   ],
 });
 let failures = 0;
+/**
+ * @param {string} name
+ * @param {boolean} ok
+ * @param {string} detail
+ */
 const check = (name, ok, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  (${detail})`);
   if (!ok) failures++;
 };
 
 try {
+  /** @type {PageLike} */
   const page = await browser.newPage();
   page.on('console', (m) => { if (m.type() === 'error') console.log('[page]', m.text().slice(0, 400)); });
   page.on('pageerror', (e) => console.log('[page error]', e.message));
@@ -56,40 +95,53 @@ try {
   await page.waitForFunction(() => window.__wmVolume || window.__wmVolumeError, null, { timeout: 120000 });
   const err = await page.evaluate(() => window.__wmVolumeError);
   if (err) throw new Error(`page failed to start: ${err}`);
-  console.log(`adapter: ${await page.evaluate(() => window.__wmVolume.adapter())}`);
+  console.log(`adapter: ${await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).adapter())}`);
 
-  const table = await page.evaluate(() => window.__wmVolume.bufferTable());
-  const limit = await page.evaluate(async () => (await navigator.gpu.requestAdapter()).limits.maxStorageBufferBindingSize);
+  const table = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).bufferTable());
+  const limit = await page.evaluate(async () => {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('no WebGPU adapter');
+    return adapter.limits.maxStorageBufferBindingSize;
+  });
   const big = table.reduce((a, r) => (r.bytes > a.bytes ? r : a));
   check('every buffer fits maxStorageBufferBindingSize', table.every((r) => !r.storage || r.bytes <= limit),
     `largest ${big.name} ${(big.bytes / 2 ** 20).toFixed(2)} MiB of ${(limit / 2 ** 20).toFixed(0)} MiB`);
 
+  /** @param {string} name */
   const shot = async (name) => {
     if (!SHOTS) return;
     mkdirSync(SHOTS, { recursive: true });
-    await page.evaluate(() => window.__wmVolume.set({ showVolume: true, showDroplets: true, showGrass: true }));
-    await page.evaluate(() => window.__wmVolume.run(1));
-    const data = await page.evaluate(() => window.__wmVolume.snapshot());
-    writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1], 'base64'));
-    await page.evaluate(() => window.__wmVolume.set({ showVolume: false, showDroplets: false, showGrass: false }));
+    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ showVolume: true, showDroplets: true, showGrass: true }));
+    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).run(1));
+    const data = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).snapshot());
+    writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1] ?? '', 'base64'));
+    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ showVolume: false, showDroplets: false, showGrass: false }));
     console.log(`  saved ${SHOTS}/${name}.png`);
   };
 
-  /** Load a preset, run SECONDS of sim time, probe every PROBE_EVERY s. */
+  /**
+   * Load a preset, run SECONDS of sim time, probe every PROBE_EVERY s.
+   * @param {string} preset
+   * @param {Record<string, unknown>} [patch]
+   */
   async function experiment(preset, patch = {}) {
-    await page.evaluate(([id, pt]) => {
-      const v = window.__wmVolume;
+    await page.evaluate((/** @type {[string, Record<string, unknown>]} */ [id, pt]) => {
+      const v = /** @type {Harness} */ (window.__wmVolume);
       v.applyPreset(id);
       return v.set({ ...pt, showVolume: false, showDroplets: false, showGrass: false });
-    }, [preset, DT ? { ...patch, dt: Number(DT) } : patch]);
-    const framesPer = await page.evaluate((s) => Math.round(s / (window.__wmVolume.params.dt * window.__wmVolume.params.substeps)), PROBE_EVERY);
+    }, /** @type {[string, Record<string, unknown>]} */ ([preset, DT ? { ...patch, dt: Number(DT) } : patch]));
+    const framesPer = await page.evaluate((/** @type {number} */ s) => {
+      const v = /** @type {Harness} */ (window.__wmVolume);
+      return Math.round(s / (v.params.dt * v.params.substeps));
+    }, PROBE_EVERY);
+    /** @type {Awaited<ReturnType<Harness['probe']>>[]} */
     const series = [];
     const t0 = Date.now();
     let frames = 0;
     for (let t = PROBE_EVERY; t <= SECONDS + 1e-6; t += PROBE_EVERY) {
-      await page.evaluate((n) => window.__wmVolume.run(n), framesPer);
+      await page.evaluate((/** @type {number} */ n) => /** @type {Harness} */ (window.__wmVolume).run(n), framesPer);
       frames += framesPer;
-      const p = await page.evaluate(() => window.__wmVolume.probe());
+      const p = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).probe());
       series.push(p);
       console.log(`  t=${p.time.toFixed(1).padStart(5)}s front +x ${p.front.px.toFixed(2)} +z ${p.front.pz.toFixed(2)} -x ${p.front.mx.toFixed(2)} -z ${p.front.mz.toFixed(2)} m` +
         ` | u(2m) +x ${p.outflow2m.px.toFixed(2)} +z ${p.outflow2m.pz.toFixed(2)} | cool ${p.coolingAtSource.toFixed(2)} K` +
@@ -100,15 +152,17 @@ try {
   }
 
   const hose = await page.evaluate(() => {
-    const v = window.__wmVolume;
+    const v = /** @type {Harness} */ (window.__wmVolume);
     v.applyPreset('hose-tree');
-    return { x: v.params.emitters[0].x, z: v.params.emitters[0].z };
+    const em = v.params.emitters[0];
+    if (!em) throw new Error('hose-tree preset has no emitter');
+    return { x: em.x, z: em.z };
   });
   const treeDist = 4.2; // defaultHose(): 4.2 m in -x of the hero tree
   console.log(`\n=== latent ON: vertical hose at x=${hose.x.toFixed(2)} z=${hose.z.toFixed(2)}, hero tree ${treeDist} m in +x ===`);
   const on = await experiment('hose-tree');
   await shot('volume-latent-on');
-  const endOn = on.series.at(-1);
+  const endOn = last(on.series);
   const reach = 3;
   check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);
   check('outflow front moves in +z along the ground', endOn.front.pz >= reach, `+z front ${endOn.front.pz.toFixed(2)} m`);
@@ -130,7 +184,7 @@ try {
   console.log('\n=== latent OFF: same hose ===');
   const off = await experiment('hose-tree-dry');
   await shot('volume-latent-off');
-  const endOff = off.series.at(-1);
+  const endOff = last(off.series);
   const maxOffX = Math.max(...off.series.map((p) => p.front.px));
   const maxOffZ = Math.max(...off.series.map((p) => p.front.pz));
   check('latent OFF does not produce the +x front', maxOffX < 0.5 * endOn.front.px, `max +x front ${maxOffX.toFixed(2)} m vs ${endOn.front.px.toFixed(2)} m with latent ON`);
@@ -146,7 +200,7 @@ try {
   const worst = house.series.reduce((m, p) => ({
     inside: Math.max(m.inside, p.solid.maxInside), face: Math.max(m.face, p.solid.maxIntoFace),
   }), { inside: 0, face: 0 });
-  const cells = house.series.at(-1).solid.cells;
+  const cells = last(house.series).solid.cells;
   check('solid cells exist in the mask', cells > 0, `${cells} cells`);
   check('no velocity inside houses or trunks', worst.inside === 0, `max |u| inside ${worst.inside}`);
   check('no velocity into any solid face', worst.face <= 1e-6, `max into-face ${worst.face.toExponential(2)} m/s`);

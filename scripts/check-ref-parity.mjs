@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Tie ref/ (the C++ scalar reference) to the code it claims to mirror.
 //
 // ref/wind_ref_test.cpp pins the C++ numbers to golden values, but on its own it
@@ -22,17 +23,28 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+/** @param {string} rel */
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
+/** @param {string} s */
 const collapse = (s) => s.replace(/\s+/g, ' ');
 
+/** @type {string[]} */
 const problems = [];
+
+/**
+ * `NAME → value` for every match whose second group is a number.
+ * @param {string} text
+ * @param {RegExp} pattern two capture groups: name, value
+ * @returns {[string, number][]}
+ */
+function constants(text, pattern) {
+  return [...text.matchAll(pattern)].map((m) => [m[1] ?? '', Number((m[2] ?? '').trim())]);
+}
 
 // --- 1. constants --------------------------------------------------------------
 
-const wgsl = new Map(
-  [...read('src/shaders/common.wgsl').matchAll(/^const\s+(\w+)\s*:\s*f32\s*=\s*([^;]+);/gm)].map((m) => [m[1], Number(m[2].trim())]),
-);
-const cpp = [...read('ref/wind_ref.hpp').matchAll(/^constexpr\s+double\s+(\w+)\s*=\s*([^;]+);/gm)].map((m) => [m[1], Number(m[2].trim())]);
+const wgsl = new Map(constants(read('src/shaders/common.wgsl'), /^const\s+(\w+)\s*:\s*f32\s*=\s*([^;]+);/gm));
+const cpp = constants(read('ref/wind_ref.hpp'), /^constexpr\s+double\s+(\w+)\s*=\s*([^;]+);/gm);
 
 if (cpp.length === 0) problems.push('found no `constexpr double NAME = value;` lines in ref/wind_ref.hpp');
 for (const [name, value] of cpp) {
@@ -44,6 +56,7 @@ for (const [name, value] of cpp) {
 // --- 2. pinned formulas --------------------------------------------------------
 
 /** [file, expression that must appear (whitespace-insensitive), what ref/ function mirrors it] */
+/** @type {[file: string, expression: string, owner: string][]} */
 const PINS = [
   ['src/shaders/common.wgsl', 'let es = 610.94 * exp(17.625 * t_c / (t_c + 243.04));', 'q_sat'],
   ['src/shaders/common.wgsl', 'let p = 101325.0;', 'q_sat'],
@@ -70,10 +83,12 @@ const PINS = [
   ['README.md', 'T_v = (T + 273.15) · (1 + 0.61 · q)', 'virt_temp'],
 ];
 
+/** @type {Map<string, string>} */
 const cache = new Map();
 for (const [file, expr, owner] of PINS) {
-  if (!cache.has(file)) cache.set(file, collapse(read(file)));
-  if (cache.get(file).includes(collapse(expr))) console.log(`ok   ${file}: ${owner}`);
+  const text = cache.get(file) ?? collapse(read(file));
+  cache.set(file, text);
+  if (text.includes(collapse(expr))) console.log(`ok   ${file}: ${owner}`);
   else problems.push(`${file} no longer contains\n      ${expr}\n    (mirrored by ref/ ${owner}). Update ref/, re-derive the goldens, then update PINS.`);
 }
 

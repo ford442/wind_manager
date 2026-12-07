@@ -31,7 +31,7 @@ const FLUID = 7;
 export const VOL_PRESSURE_LEVELS = 4;
 /**
  * V-cycle settings, shared with vol_pressure.wgsl / step.ts and pinned by
- * scripts/check-volume-pressure.mjs. Piecewise-constant aggregates with a
+ * test/volume/pressure.test.ts. Piecewise-constant aggregates with a
  * Galerkin operator are stable but slow on the 7-point Laplacian; weighted
  * Jacobi at ω = 6/7 (the 3D optimum), four sweeps a side and a 1.8× coarse
  * correction bring it to ~0.3–0.4 residual reduction per cycle. p is
@@ -69,8 +69,8 @@ export function volPressureHierarchy(
   const flags = new Uint32Array(fine.nodes);
   const fluid = (x: number, y: number, z: number) =>
     x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz && solid[(z * ny + y) * nx + x] === 0;
-  const weight = h.map((ha) => (h[0] / ha) ** 2);
-  const stride = [1, nx, nx * ny];
+  const weight = h.map((ha) => (h[0] / ha) ** 2) as [number, number, number];
+  const stride = [1, nx, nx * ny] as const;
   for (let z = 0; z < nz; z++) {
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
@@ -79,22 +79,22 @@ export function volPressureHierarchy(
         flags[k * W + FLUID] = 1;
         const c = [x, y, z];
         for (let a = 0; a < 3; a++) {
-          const n = [...c];
-          n[a]++;
+          const n = [...c] as [number, number, number];
+          n[a]!++;
           if (fluid(n[0], n[1], n[2])) {
-            f[k * W + a] += weight[a];
-            f[k * W + DIAG] += weight[a];
-            f[(k + stride[a]) * W + DIAG] += weight[a];
+            f[k * W + a]! += weight[a]!;
+            f[k * W + DIAG]! += weight[a]!;
+            f[(k + stride[a]!) * W + DIAG]! += weight[a]!;
           }
         }
         // Open top: zero ghost pressure above the last row.
-        if (y === ny - 1) f[k * W + DIAG] += weight[1];
+        if (y === ny - 1) f[k * W + DIAG]! += weight[1];
       }
     }
   }
   const levels = [fine];
   while (levels.length < VOL_PRESSURE_LEVELS) {
-    const prev = levels[levels.length - 1];
+    const prev = levels[levels.length - 1]!;
     if (prev.nx % 2 || prev.ny % 2 || prev.nz % 2 || prev.ny < 4) break;
     levels.push(coarsen(prev));
   }
@@ -107,8 +107,8 @@ function coarsen(prev: VolPressureGrid): VolPressureGrid {
   const active = new Uint32Array(prev.nodes);
   const c = new Float32Array(coarse.nodes);
   const cActive = new Uint32Array(coarse.nodes);
-  const fs = [1, prev.nx, prev.nx * prev.ny];
-  const cs = [1, coarse.nx, coarse.nx * coarse.ny];
+  const fs = [1, prev.nx, prev.nx * prev.ny] as const;
+  const cs = [1, coarse.nx, coarse.nx * coarse.ny] as const;
   const parent = (k: number) => {
     const x = k % prev.nx;
     const y = Math.floor(k / prev.nx) % prev.ny;
@@ -131,7 +131,7 @@ function coarsen(prev: VolPressureGrid): VolPressureGrid {
               const bit = 1 << axis;
               if (b & bit) continue;
               const to = b | bit;
-              if (a[child(b) * W + axis] > 0 && (reached & ((1 << b) | (1 << to)))) reached |= (1 << b) | (1 << to);
+              if (a[child(b) * W + axis]! > 0 && (reached & ((1 << b) | (1 << to)))) reached |= (1 << b) | (1 << to);
             }
           }
         }
@@ -143,14 +143,14 @@ function coarsen(prev: VolPressureGrid): VolPressureGrid {
   for (let k = 0; k < n; k++) {
     const pk = parent(k);
     if (!cActive[pk * W + FLUID]) continue;
-    c[pk * W + DIAG] += a[k * W + DIAG];
+    c[pk * W + DIAG]! += a[k * W + DIAG]!;
     for (let d = 0; d < 3; d++) {
-      const w = a[k * W + d];
+      const w = a[k * W + d]!;
       if (w === 0) continue;
-      const pn = parent(k + fs[d]);
+      const pn = parent(k + fs[d]!);
       if (!cActive[pn * W + FLUID]) continue;
-      if (pk === pn) c[pk * W + DIAG] -= 2 * w;
-      else if (pn - pk === cs[d]) c[pk * W + d] += w;
+      if (pk === pn) c[pk * W + DIAG]! -= 2 * w;
+      else if (pn - pk === cs[d]) c[pk * W + d]! += w;
       else throw new Error(`coarse edge ${pk}->${pn} is not a face along axis ${d}`);
     }
   }
@@ -166,29 +166,29 @@ export function volProjectedDivergence(
   velStride = 4,
 ): number {
   let max = 0;
-  const n = [nx, ny, nz];
-  const stride = [1, nx, nx * ny];
-  const fluidAt = (c: number[]) =>
-    c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < nx && c[1] < ny && c[2] < nz &&
-    solid[(c[2] * ny + c[1]) * nx + c[0]] === 0;
+  const n = [nx, ny, nz] as const;
+  const stride = [1, nx, nx * ny] as const;
+  const fluidAt = ([cx, cy, cz]: readonly [number, number, number]) =>
+    cx >= 0 && cy >= 0 && cz >= 0 && cx < nx && cy < ny && cz < nz &&
+    solid[(cz * ny + cy) * nx + cx] === 0;
   for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
     const k = (z * ny + y) * nx + x;
     if (solid[k]) continue;
-    const c = [x, y, z];
+    const c: [number, number, number] = [x, y, z];
     let d = 0;
     for (let a = 0; a < 3; a++) {
-      const u = vel[k * velStride + a];
+      const u = vel[k * velStride + a]!;
       const face = (dir: 1 | -1) => {
-        const o = [...c];
-        o[a] += dir;
-        if (o[a] < 0 || o[a] >= n[a]) {
+        const o: [number, number, number] = [...c];
+        o[a]! += dir;
+        if (o[a]! < 0 || o[a]! >= n[a]!) {
           // Floor: wall. Open sides and top: the cell's own value.
           return a === 1 && dir < 0 ? 0 : u;
         }
         if (!fluidAt(o)) return 0;
-        return 0.5 * (u + vel[(k + dir * stride[a]) * velStride + a]);
+        return 0.5 * (u + vel[(k + dir * stride[a]!) * velStride + a]!);
       };
-      d += (face(1) - face(-1)) / h[a];
+      d += (face(1) - face(-1)) / h[a]!;
     }
     max = Math.max(max, Math.abs(d));
   }

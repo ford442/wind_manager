@@ -1,7 +1,7 @@
 /**
  * Yard-volume grid options and the byte size of every buffer they allocate.
  *
- * No imports: `scripts/check-volume-pressure.mjs` and the README table load
+ * No imports: `test/volume/pressure.test.ts` and the README table load
  * this file on its own.
  *
  * The issue's budget is "on the order of 256 × 48 × 8" cells over
@@ -48,7 +48,7 @@ export const VOL_BYTES = {
 } as const;
 
 export function gridById(id: string): VolumeGrid {
-  return VOLUME_GRIDS.find((g) => g.id === id) ?? VOLUME_GRIDS[0];
+  return VOLUME_GRIDS.find((g) => g.id === id) ?? VOLUME_GRIDS[0]!;
 }
 
 export function cellCount(g: VolumeGrid): number {
@@ -72,13 +72,13 @@ export interface BufferRow {
 
 /**
  * Pressure levels exactly as `volPressureHierarchy` builds them (halving while
- * every axis is even and ny ≥ 4, at most `levels`). check-volume-pressure.mjs
+ * every axis is even and ny ≥ 4, at most `levels`). test/volume/pressure.test.ts
  * asserts the two agree for every offered grid.
  */
 export function levelDims(g: VolumeGrid, levels = 4): [number, number, number][] {
   const out: [number, number, number][] = [[g.nx, g.ny, g.nz]];
   while (out.length < levels) {
-    const [x, y, z] = out[out.length - 1];
+    const [x, y, z] = out[out.length - 1]!;
     if (x % 2 || y % 2 || z % 2 || y < 4) break;
     out.push([x / 2, y / 2, z / 2]);
   }

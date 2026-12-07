@@ -109,6 +109,6 @@ export function packVolSubstep(
   const n = Math.min(emitters.length, MAX_EMITTERS);
   packVolParams(w, slotBase + VOL_SUBSTEP_LAYOUT.params, p, time, seed, n);
   for (let i = 0; i < n; i++) {
-    packVolEmitter(w, slotBase + VOL_SUBSTEP_LAYOUT.emitters + i * VOL_EMITTER_LAYOUT.STRIDE, emitters[i]);
+    packVolEmitter(w, slotBase + VOL_SUBSTEP_LAYOUT.emitters + i * VOL_EMITTER_LAYOUT.STRIDE, emitters[i]!);
   }
 }

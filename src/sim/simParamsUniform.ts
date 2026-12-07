@@ -143,6 +143,6 @@ export function packSubstepUpload(w: UniformWriter, slotBase: number, input: Sub
   packSimParams(w, slotBase + SUBSTEP_UPLOAD_LAYOUT.params, input.params, input.simTime, input.seed, n);
   const eBase = slotBase + SUBSTEP_UPLOAD_LAYOUT.emitters;
   for (let i = 0; i < n; i++) {
-    packEmitterParams(w, eBase + i * EMITTER_PARAMS_LAYOUT.STRIDE, input.emitters[i]);
+    packEmitterParams(w, eBase + i * EMITTER_PARAMS_LAYOUT.STRIDE, input.emitters[i]!);
   }
 }

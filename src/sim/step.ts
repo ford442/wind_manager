@@ -172,8 +172,8 @@ export async function createSim(
   let airBG: GPUBindGroup;
   let multigrid: {
     smooth: [GPUBindGroup, GPUBindGroup];
-    restrict?: GPUBindGroup;
-    prolong?: GPUBindGroup;
+    restrict: GPUBindGroup | undefined;
+    prolong: GPUBindGroup | undefined;
   }[];
   /** [0]: built with the current `fields.vel0` as read side; [1]: swapped. */
   let parity: [ParityBindGroups, ParityBindGroups];
@@ -338,13 +338,13 @@ export async function createSim(
   const wg2d = workgroups2d;
 
   function vCycle(pass: GPUComputePassEncoder, index: number): void {
-    const level = fields.pressure[index];
-    const bg = multigrid[index];
+    const level = fields.pressure[index]!;
+    const bg = multigrid[index]!;
     const grid = wg2d(level.nx, level.ny, 8, 8);
     const smooth = (count: number) => {
       pass.setPipeline(pipes.smooth);
       for (let i = 0; i < count; i++) {
-        pass.setBindGroup(0, bg.smooth[i % 2]);
+        pass.setBindGroup(0, bg.smooth[i % 2]!);
         pass.dispatchWorkgroups(...grid);
       }
     };
@@ -515,7 +515,7 @@ export async function createSim(
 
       tracers?.begin();
       for (let s = 0; s < substeps; s++) {
-        recordSubstep(enc, p, buffer, s, plans[s]);
+        recordSubstep(enc, p, buffer, s, plans[s]!);
         swapAdvectBuffers();
         // Tracers ride the velocity this substep produced.
         if (tracers && p.showTracers) {

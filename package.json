@@ -3,29 +3,32 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite build --config vite.scene.config.js && vite",
-    "build": "vite build --config vite.scene.config.js && vite build",
+    "dev": "vite",
+    "build": "vite build",
     "preview": "vite preview",
     "start": "npm run dev",
-    "lint": "eslint src",
-    "verify": "npm run lint && npx tsc --noEmit && npm run build",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run build",
     "check:wgsl": "node scripts/validate-wgsl.mjs",
-    "check:pressure": "node scripts/check-pressure.mjs",
-    "check:volume-pressure": "node scripts/check-volume-pressure.mjs",
     "check:volume": "node scripts/volume-acceptance.mjs",
     "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure"
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",
+    "@types/node": "^22.12.0",
     "@typescript-eslint/eslint-plugin": "^8.31.0",
     "@typescript-eslint/parser": "^8.31.0",
     "@webgpu/types": "^0.1.71",
     "eslint": "^9.20.0",
     "globals": "^15.15.0",
     "typescript": "^5.7.0",
-    "vite": "^6.3.0"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.12.0"
   }
 }

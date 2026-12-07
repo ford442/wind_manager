@@ -109,7 +109,7 @@ export function airEmitter(x: number, z: number, partial: Partial<VolumeEmitter>
 /** Hero tree (index 4 in the shared layout) in metres. */
 export function heroTree(): { x: number; z: number; index: number } {
   const i = LAYOUT.trees.length - 1;
-  const t = LAYOUT.trees[i];
+  const t = LAYOUT.trees[i]!;
   return { x: t.xFrac * VOLUME_DOMAIN.w, z: t.zFrac * VOLUME_DOMAIN.d, index: i };
 }
 

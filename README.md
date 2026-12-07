@@ -12,7 +12,7 @@ The main app is a **WebGPU** coupled air / droplet / temperature solver. Drag em
 |---|---|
 | **Browser** | Chrome 113+, Edge 113+, or another Chromium browser with **WebGPU** enabled |
 | **GPU** | Any GPU with a working WebGPU adapter (most discrete and integrated GPUs from the last ~8 years) |
-| **Node.js** | 18+ (for development only — the built app is static) |
+| **Node.js** | 22.12+ (for development only — the built app is static). `.nvmrc` pins 22; `engines` and `.npmrc` (`engine-strict`) enforce the floor that Vite 8 and Vitest 5 need |
 
 **WebGPU check:** open the app. If you see *"WebGPU unavailable"*, try:
 
@@ -26,7 +26,7 @@ Safari 18+ has WebGPU on macOS; test before relying on it in production demos.
 ### Run locally
 
 ```bash
-npm install
+npm ci            # exact versions from package-lock.json (Vite 8, Vitest 5)
 npm run dev
 # open the URL shown (usually http://localhost:5173)
 ```
@@ -36,11 +36,12 @@ npm run dev
 | `npm run dev` | Hot-reload development server |
 | `npm run build` | Production build → `dist/` |
 | `npm run preview` | Serve the production build locally |
-| `npm run lint` | ESLint on `src/**/*.ts` (TypeScript-aware rules) |
-| `npm run verify` | Lint + `tsc --noEmit` + production build (pre-push / CI) |
+| `npm run lint` | ESLint on the whole repo: `src/`, `test/`, `tools/` (TypeScript-aware rules) and `scripts/` |
+| `npm run typecheck` | `tsc --noEmit` over `src/`, `test/`, `tools/`, `vite.config.ts` and `scripts/*.mjs` (`// @ts-check` + JSDoc) |
+| `npm test` | Vitest unit tests (`test/`); `npm run test:watch` re-runs on change |
+| `npm run verify` | Lint + typecheck + tests + production build (pre-push / CI) |
 | `npm run check:wgsl` | Validate every concatenated shader module with Naga (needs `naga`, see below) |
 | `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` + a C++17 compiler) |
-| `npm run check:volume-pressure` | CPU checks of the yard volume's pressure operator, multigrid levels and V-cycle convergence |
 | `npm run check:volume` | Headless acceptance run of the yard volume in Chromium + WebGPU (needs Playwright; see [Yard volume](#yard-volume-volumehtml)) |
 
 ### Verification
@@ -51,9 +52,11 @@ Before opening a PR or pushing to `main`, run:
 npm run verify
 ```
 
-This runs ESLint (`eslint.config.js`), TypeScript strict checking (`tsconfig.json` with `"strict": true`), and the Vite production build.
+This runs ESLint (`eslint.config.js`), TypeScript checking (`tsconfig.json`: `strict` plus `noUncheckedIndexedAccess`, `noImplicitOverride`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`), the Vitest suite and the Vite production build.
 
-`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `verify`, `check:volume-pressure` and `check:wgsl` in its `verify` job and `check:ref` in its `ref` job, on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/sim/params.ts`, or `ref/`.
+The CPU numerical checks of the pressure solvers live in the Vitest suite: `test/sim/pressure.test.ts` (operator `A = GᵀG`, Galerkin levels, wall constraints, V-cycle vs. the old 30-iteration Jacobi solve) and `test/volume/pressure.test.ts` (the yard volume's operator, levels and V-cycle settings, including the constants it shares with `vol_pressure.wgsl`). Beside them are tests for `sim/params`, `sim/state` (JSON and URL-hash round trips), `sim/advanced` and `sim/presets` clamping, `volume/grid` buffer tables and `volume/camera` matrices.
+
+`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref` in its `ref` job, on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/sim/params.ts`, or `ref/`.
 
 #### Shader validation (`npm run check:wgsl`)
 
@@ -129,7 +132,7 @@ The advanced **Pressure V-cycles** control replaces the old Jacobi iteration cou
 
 Velocities remain cell-centred. The pressure matrix is the actual collocated gradient's `GᵀG` operator, not a five-point approximation to its stride-two stencil. Restriction sums residuals within connected, same-parity fluid aggregates; prolongation injects their corrections, and coarse operators use `PᵀAP`. This preserves the centred stencil's parity subgrids and never joins fluid across a solid wall. Top ghost pressure is zero, side pressure is Neumann, and floor/wall-normal velocity components are constrained to zero.
 
-The status panel reports **Max |div u|** in s⁻¹ from the final velocity field using the same discrete divergence as projection, not the pre-solve RHS. `npm run check:pressure` checks operator/transfer consistency, wall constraints, even grids, diagnostics, and residual reduction against the previous 30-iteration five-point solve. For a hardware comparison, load **100 ft tree shake**, keep the grid/substeps and simulation time identical, and compare this value and FPS against the old revision; software rendering is not a 60-fps hardware benchmark.
+The status panel reports **Max |div u|** in s⁻¹ from the final velocity field using the same discrete divergence as projection, not the pre-solve RHS. `npm test` (`test/sim/pressure.test.ts`) checks operator/transfer consistency, wall constraints, even grids, diagnostics, and residual reduction against the previous 30-iteration five-point solve. For a hardware comparison, load **100 ft tree shake**, keep the grid/substeps and simulation time identical, and compare this value and FPS against the old revision; software rendering is not a 60-fps hardware benchmark.
 
 ### Solid obstacles
 
@@ -217,7 +220,7 @@ Each item below was found by running the volume. The slice is unchanged.
 | | Slice | Volume | Why |
 |---|---|---|---|
 | Projection | Exact GᵀG for the centred collocated gradient | Approximate projection: compact 7-point face Laplacian, cell velocities corrected by averaged face gradients | GᵀG splits the grid into independent parity subgrids (8 in 3D), each conserving its own mass. In 3D the ground outflow in row 0 came back through rows 2, 4, 6. |
-| Multigrid | 3 levels, parity-preserving aggregates, ω = ⅔, 2 + 2 sweeps | Up to 4 levels of 2 × 2 × 2 aggregates (Galerkin), ω = 6/7, 4 + 4 sweeps, 1.8× coarse correction, p warm-started across substeps | Aggregation is stable but slow on the 7-point stencil. These settings reach ~0.2 residual after one substep and < 0.01 after three on the default grid (`check:volume-pressure`). |
+| Multigrid | 3 levels, parity-preserving aggregates, ω = ⅔, 2 + 2 sweeps | Up to 4 levels of 2 × 2 × 2 aggregates (Galerkin), ω = 6/7, 4 + 4 sweeps, 1.8× coarse correction, p warm-started across substeps | Aggregation is stable but slow on the 7-point stencil. These settings reach ~0.2 residual after one substep and < 0.01 after three on the default grid (`test/volume/pressure.test.ts`). |
 | Buoyancy | Cell's own T_v | T_v weighted ¼ ½ ¼ in y | With the centred gradient, p(j−1) − p(j+1) integrates the buoyancy over [y(j−1), y(j+1)]. Unweighted, the floor row's cold air never reaches the pressure. |
 | Ground / wall impact | Whole drop to vapor + 12 % of its latent heat, splash `0.22 v` per drop | Impact only wets the ground (splash scaled by drop mass / cell air mass); wet ground evaporates at 5 mm/s × wetness × saturation deficit | A volume hose lands thousands of drops per second on a few cells: the slice's rule cooled the ground 24 K (below wet-bulb) and the unscaled splash fed a 40 m/s ground jet. |
 | Water flow | Drops per second per metre of depth | Parcels: each computational drop carries `dropsPerParcel` real drops | A point source spreads its outflow over a circle; it needs ~220 g/s (13 L/min, a hose on full) for a gust the slice gets from a line source. Parcels give that flow inside the same 200,000-drop cap. |
@@ -225,7 +228,7 @@ Each item below was found by running the volume. The slice is unchanged.
 ### Checking it
 
 ```bash
-npm run check:volume-pressure      # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings (runs in CI)
+npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings (test/volume/pressure.test.ts, runs in CI)
 npm run check:volume -- --shots shots   # headless Chromium + WebGPU acceptance run (local)
 ```
 
@@ -267,7 +270,7 @@ Schematic previews below — load the matching preset in-app for the full intera
 
 ## Legacy prototype vs current sim
 
-Both apps share the same **backyard layout** (`src/render/sceneData.ts`) — tree positions, houses, clouds, and emitter fractions align across the 32 m yard. The playground imports a bundled `public/scene-shared.js` built from the same TypeScript sources as the physics sim layers.
+Both apps share the same **backyard layout** (`src/render/sceneData.ts`) — tree positions, houses, clouds, and emitter fractions align across the 32 m yard. The playground imports a bundled `scene-shared.js` built from the same TypeScript sources as the physics sim layers.
 
 | | **Physics sim** (`index.html`) | **Art playground** (`prototype.html`) |
 |---|---|---|
@@ -283,7 +286,7 @@ Both apps share the same **backyard layout** (`src/render/sceneData.ts`) — tre
 2. **Physics sim second** — toggle **Stylized view** for the same painterly look, but driven by real velocity fields. Use temperature/humidity overlays to see *why* the trees sway.
 3. **Share arrangements** — copy emitter positions from the physics sim (Share panel). Layout fractions in presets match both apps.
 
-The playground remains at [`/prototype.html`](public/prototype.html). Shared drawing utilities live in `src/render/sceneCanvas.ts` and `src/render/sceneData.ts`; the playground loads `public/scene-shared.js` (built via `vite.scene.config.js`).
+The playground remains at [`/prototype.html`](public/prototype.html). Shared drawing utilities live in `src/render/sceneCanvas.ts` and `src/render/sceneData.ts`; the playground loads `./scene-shared.js`. That file is a build output, never committed: the `sceneShared()` plugin in `tools/sceneSharedPlugin.ts` bundles `src/render/sceneShared.ts` in memory, serves it from the dev server and emits it into `dist/` on `vite build`.
 
 **Migration path:** concepts from the prototype (emitter placement, backyard scene, tree shake demo) were reimplemented with real field data driving the environment layer.
 
@@ -311,17 +314,24 @@ src/
   shaders/      WGSL (?raw imports); wgsl.ts brands sources; vol_*.wgsl = yard volume
   volume/       yard volume (volume.html): grid + buffer table, params/presets, solids,
                 pressure hierarchy, fields, step, scene, camera, probe, main
-scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs, check-volume-pressure.mjs;
-               volume-acceptance.mjs (headless WebGPU run)
+test/          Vitest unit tests (CPU pressure checks, params, state, presets, grid, camera)
+tools/         Vite plugin that builds scene-shared.js
+scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
+               volume-acceptance.mjs (headless WebGPU run); type-checked via // @ts-check
 ref/           C++ scalar reference + golden-value test (CMake)
 index.html      app shell (slice); volume.html = yard volume
-eslint.config.js  ESLint flat config (TypeScript + browser globals)
+eslint.config.js  ESLint flat config (TypeScript + browser/Node globals)
+vite.config.ts  Vite + Vitest config
 public/         prototype.html (legacy), gallery/ (preset schematics)
 ```
 
 ### TypeScript quality
 
-The `src/` tree uses **`strict: true`** (`tsconfig.json`), ESLint with `@typescript-eslint` (`npm run lint`), and `npm run verify` (lint + `tsc` + build). CI runs the same via `.github/workflows/ci.yml`.
+Everything TypeScript uses **`strict: true`** plus `noUncheckedIndexedAccess`, `noImplicitOverride`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax` (`tsconfig.json`), ESLint with `@typescript-eslint` (`npm run lint`), and `npm run verify` (lint + typecheck + tests + build). Typed-array indexing in the CPU grid code asserts in-range access with `!`; tests read through the bounds-checked `at()` helper in `test/helpers.ts`. CI runs the same via `.github/workflows/ci.yml`.
+
+### Deploying
+
+`.github/workflows/pages.yml` publishes `dist/` to GitHub Pages on every push to `main` (enable **Settings → Pages → Source: GitHub Actions** once). The build uses relative asset URLs (`base: './'`), so the same `dist/` also works from any static folder or sub-path.
 
 | Area | Module(s) | Notes |
 |---|---|---|

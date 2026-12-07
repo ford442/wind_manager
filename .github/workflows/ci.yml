@@ -18,13 +18,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # .nvmrc is the single source for the Node version (engines: >=22.12).
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm audit --audit-level=high || true
+      # Fails the job on a high/critical advisory in any dependency.
+      - run: npm audit --audit-level=high
+      # Lint (src, test, tools, scripts) + tsc + Vitest (CPU pressure/multigrid
+      # checks, params, state, presets, grid, camera) + production build.
       - run: npm run verify
-      # Yard-volume pressure operator, Galerkin levels and V-cycle settings (CPU only).
-      - run: npm run check:volume-pressure
 
       # Validate every concatenated shader module (common.wgsl + <shader>.wgsl,
       # plus the generated MAX_EMITTERS prelude) with Naga. No GPU needed.
@@ -47,5 +49,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - run: npm run check:ref

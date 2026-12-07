@@ -95,7 +95,7 @@ function createGpuTimer(device: GPUDevice) {
         readBuf.unmap();
         pending = false;
         const ms = (a: bigint, b: bigint) => Math.max(0, Number(b - a) / 1e6);
-        done({ solver: solverTimed ? ms(t[0], t[1]) : 0, scene: ms(t[2], t[3]) });
+        done({ solver: solverTimed ? ms(t[0]!, t[1]!) : 0, scene: ms(t[2]!, t[3]!) });
       }).catch(() => { pending = false; });
     },
   };
@@ -523,7 +523,7 @@ async function init(): Promise<void> {
           b.destroy();
           return out;
         };
-        const lv = fields.pressure[0];
+        const lv = fields.pressure[0]!;
         return {
           vel: await read(fields.vel0, fields.n * 16),
           T: await read(fields.T0, fields.n * 4),

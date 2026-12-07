@@ -7,15 +7,26 @@
     // loose function types across the WebGPU sim + UI. Prefer typed helpers over
     // @ts-expect-error; use the latter only when @webgpu/types lags the runtime API.
     "strict": true,
+    // Beyond strict: indexed access yields T | undefined, overrides must say so,
+    // optional props cannot be set to undefined by accident, and type-only
+    // imports/exports must be written as such (matches isolatedModules bundling).
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["@webgpu/types"],
+    // Plain JS under scripts/ is type-checked via // @ts-check + JSDoc.
+    "allowJs": true,
+    "checkJs": true,
+    "types": ["@webgpu/types", "node"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/**/*.ts", "vite.config.js"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "tools/**/*.ts", "scripts/**/*.mjs", "vite.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

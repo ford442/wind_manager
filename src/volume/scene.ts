@@ -43,7 +43,7 @@ export interface DrawArgs {
   time: number;
   dt: number;
   /** Optional GPU timestamps: start of the scene update, end of the overlay pass. */
-  timing?: PassTiming;
+  timing?: PassTiming | undefined;
 }
 
 const N_TREES = 5;
@@ -134,14 +134,14 @@ export async function createYardRenderer(device: GPUDevice, format: GPUTextureFo
   };
   const render = (
     label: string, vs: string, fs: string, depth: GPUDepthStencilState | undefined,
-    opts: { blend?: GPUBlendState; topology?: GPUPrimitiveTopology; overlay?: boolean } = {},
+    opts: { blend?: GPUBlendState | undefined; topology?: GPUPrimitiveTopology; overlay?: boolean } = {},
   ) => device.createRenderPipeline({
     label,
     layout: opts.overlay ? overlayPL : opaquePL,
     vertex: { module, entryPoint: vs },
-    fragment: { module, entryPoint: fs, targets: [{ format, blend: opts.blend }] },
+    fragment: { module, entryPoint: fs, targets: [{ format, ...(opts.blend && { blend: opts.blend }) }] },
     primitive: { topology: opts.topology ?? 'triangle-list' },
-    depthStencil: depth,
+    ...(depth && { depthStencil: depth }),
   });
 
   const pipes = await withValidationScope(device, 'vol scene', () => ({
@@ -285,7 +285,7 @@ export async function createYardRenderer(device: GPUDevice, format: GPUTextureFo
 
       const cpass = a.enc.beginComputePass({
         label: 'scene_update',
-        timestampWrites: a.timing && { querySet: a.timing.querySet, beginningOfPassWriteIndex: a.timing.begin },
+        ...(a.timing && { timestampWrites: { querySet: a.timing.querySet, beginningOfPassWriteIndex: a.timing.begin } }),
       });
       cpass.setPipeline(pipes.update);
       cpass.setBindGroup(0, computeGroup(f));
@@ -322,7 +322,7 @@ export async function createYardRenderer(device: GPUDevice, format: GPUTextureFo
 
       const over = a.enc.beginRenderPass({
         label: 'yard overlay',
-        timestampWrites: a.timing && { querySet: a.timing.querySet, endOfPassWriteIndex: a.timing.end },
+        ...(a.timing && { timestampWrites: { querySet: a.timing.querySet, endOfPassWriteIndex: a.timing.end } }),
         colorAttachments: [{ view: a.target, loadOp: 'load', storeOp: 'store' }],
       });
       over.setBindGroup(0, group);

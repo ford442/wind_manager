@@ -9,7 +9,7 @@ export function mul(a: Mat4, b: Mat4): Mat4 {
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {
       let s = 0;
-      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      for (let k = 0; k < 4; k++) s += a[k * 4 + r]! * b[c * 4 + k]!;
       o[c * 4 + r] = s;
     }
   }
@@ -49,9 +49,20 @@ export function lookAt(eye: V3, target: V3, up: V3 = [0, 1, 0]): Mat4 {
   ]);
 }
 
+type Tuple16 = [
+  number, number, number, number, number, number, number, number,
+  number, number, number, number, number, number, number, number,
+];
+
+/** A matrix as a 16-tuple: literal indices are statically in range. */
+function elements(m: Mat4): Tuple16 {
+  if (m.length !== 16) throw new Error(`expected a 4×4 matrix, got ${m.length} elements`);
+  return Array.from(m) as Tuple16;
+}
+
 export function invert(m: Mat4): Mat4 {
-  const inv = new Float32Array(16);
-  const a = m;
+  const a = elements(m);
+  const inv = Array(16).fill(0) as Tuple16;
   inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
   inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
   inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
@@ -70,8 +81,7 @@ export function invert(m: Mat4): Mat4 {
   inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
   const det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
   const s = det !== 0 ? 1 / det : 0;
-  for (let i = 0; i < 16; i++) inv[i] *= s;
-  return inv;
+  return new Float32Array(inv.map((v) => v * s));
 }
 
 export const EYE_HEIGHT = 1.7;
@@ -160,10 +170,10 @@ export class YardCamera {
   /** World ray through a viewport point (`ndc` in [-1, 1]). */
   ray(ndcX: number, ndcY: number, aspect: number): { o: V3; d: V3 } {
     const { invViewProj, eye } = this.viewProj(aspect);
-    const v = [ndcX, ndcY, 1, 1];
-    const w = [0, 0, 0, 0];
-    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) w[r] += invViewProj[c * 4 + r] * v[c];
-    const far: V3 = [w[0] / w[3], w[1] / w[3], w[2] / w[3]];
+    const v = [ndcX, ndcY, 1, 1] as const;
+    const row = (r: number) => v.reduce((sum, vc, c) => sum + invViewProj[c * 4 + r]! * vc, 0);
+    const w = row(3);
+    const far: V3 = [row(0) / w, row(1) / w, row(2) / w];
     return { o: eye, d: norm(sub(far, eye)) };
   }
 }

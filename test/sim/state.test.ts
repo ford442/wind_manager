@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_EMITTERS, createEmitter } from '../../src/sim/emitters';
+import { defaultParams } from '../../src/sim/params';
+import {
+  STATE_VERSION,
+  applySavedState,
+  decodeStateHash,
+  encodeStateHash,
+  exportStateJson,
+  importStateJson,
+  parseSavedState,
+  serializeState,
+} from '../../src/sim/state';
+
+/** Params that differ from the defaults in every kind of field. */
+function customParams() {
+  const p = defaultParams();
+  p.tAmb = 21.5;
+  p.rhAmb = 64;
+  p.latentOn = false;
+  p.solidObstacles = false;
+  p.showClouds = false;
+  p.grassStiffness = 0.4;
+  p.emitters = [
+    createEmitter('water', 6, 0.5, { angleDeg: -12, rate: 4200 }),
+    createEmitter('air', 20, 1.5, { speed: 14 }),
+  ];
+  p.selectedEmitterId = p.emitters[1]?.id ?? null;
+  return p;
+}
+
+describe('state JSON', () => {
+  it('round-trips through export/import', () => {
+    const p = customParams();
+    const parsed = importStateJson(exportStateJson(p));
+    expect(parsed).toEqual({ state: serializeState(p) });
+  });
+
+  it('serializes the selected emitter by index, not id', () => {
+    expect(serializeState(customParams()).selectedEmitter).toBe(1);
+  });
+
+  it('rejects invalid syntax, non-objects and other versions', () => {
+    expect(importStateJson('{nope')).toEqual({ error: 'Invalid JSON syntax' });
+    expect(importStateJson('null')).toHaveProperty('error');
+    expect(importStateJson('3')).toHaveProperty('error');
+    const wrong = importStateJson(JSON.stringify({ v: STATE_VERSION + 1 }));
+    expect(wrong).toHaveProperty('error');
+    expect((wrong as { error: string }).error).toContain('Unsupported state version');
+  });
+
+  it('fills missing and mistyped fields from the defaults', () => {
+    const defs = defaultParams();
+    const parsed = parseSavedState({ v: STATE_VERSION, tAmb: 'hot', rhAmb: Number.NaN, latentOn: 1 });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    expect(parsed.state.tAmb).toBe(defs.tAmb);
+    expect(parsed.state.rhAmb).toBe(defs.rhAmb);
+    expect(parsed.state.latentOn).toBe(defs.latentOn);
+    // Links made before obstacles existed default to obstacles on.
+    expect(parsed.state.solidObstacles).toBe(true);
+    expect(parsed.state.emitters).toEqual([]);
+  });
+
+  it('drops emitters of unknown type and fills emitter defaults by type', () => {
+    const parsed = parseSavedState({
+      v: STATE_VERSION,
+      emitters: [{ type: 'steam' }, 7, null, { type: 'air', x: 3 }],
+    });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    expect(parsed.state.emitters).toHaveLength(1);
+    expect(parsed.state.emitters[0]).toMatchObject({ type: 'air', x: 3, y: 0, spreadDeg: 22, speed: 9, rate: 5000 });
+  });
+});
+
+describe('URL hash', () => {
+  it('round-trips through encode/decode', () => {
+    const p = customParams();
+    const hash = encodeStateHash(p);
+    expect(hash.startsWith('#s=')).toBe(true);
+    expect(decodeStateHash(hash)).toEqual({ state: serializeState(p) });
+  });
+
+  it('is URL-safe base64 (no +, / or = padding)', () => {
+    const hash = encodeStateHash(customParams());
+    expect(hash.slice(3)).toMatch(/^[A-Za-z0-9_-]+$/);
+  });
+
+  it('survives non-ASCII text in the payload', () => {
+    // The encoder goes through UTF-8 bytes; the JSON itself is ASCII, so check the layer directly.
+    const state = { ...serializeState(defaultParams()), note: 'ñ → ☂' };
+    const hash = `#s=${Buffer.from(JSON.stringify(state), 'utf8').toString('base64url')}`;
+    expect(decodeStateHash(hash)).toHaveProperty('state');
+  });
+
+  it('reports a missing prefix and undecodable payloads', () => {
+    expect(decodeStateHash('')).toEqual({ error: 'No share hash in URL' });
+    expect(decodeStateHash('#x=abc')).toEqual({ error: 'No share hash in URL' });
+    expect(decodeStateHash('#s=***not base64***')).toEqual({ error: 'Could not decode URL hash' });
+  });
+});
+
+describe('applySavedState', () => {
+  it('restores the saved configuration into params', () => {
+    const src = customParams();
+    const saved = serializeState(src);
+    const target = defaultParams();
+    const result = applySavedState(target, saved);
+    expect(result.needsGridRebuild).toBe(false);
+    expect(target.tAmb).toBe(21.5);
+    expect(target.latentOn).toBe(false);
+    expect(target.emitters.map((e) => [e.type, e.x, e.y])).toEqual([['water', 6, 0.5], ['air', 20, 1.5]]);
+    expect(target.selectedEmitterId).toBe(target.emitters[1]?.id);
+  });
+
+  it('truncates emitters beyond the maximum and warns', () => {
+    const saved = serializeState(defaultParams());
+    saved.emitters = Array.from({ length: MAX_EMITTERS + 3 }, () => ({ ...serializeState(customParams()).emitters[0]! }));
+    const target = defaultParams();
+    const result = applySavedState(target, saved);
+    expect(target.emitters).toHaveLength(MAX_EMITTERS);
+    expect(result.warnings.some((w) => w.includes('Truncated 3'))).toBe(true);
+  });
+
+  it('clamps emitters into the domain and the selection into range', () => {
+    const saved = serializeState(customParams());
+    saved.emitters = [{ ...saved.emitters[0]!, x: -50, y: 900 }];
+    saved.selectedEmitter = 9;
+    const target = defaultParams();
+    applySavedState(target, saved);
+    const em = target.emitters[0]!;
+    expect(em.x).toBeGreaterThan(0);
+    expect(em.y).toBeLessThan(target.domainH);
+    expect(target.selectedEmitterId).toBe(em.id);
+  });
+
+  it('snaps a changed grid and flags a rebuild', () => {
+    const saved = serializeState(defaultParams());
+    saved.nx = 250;
+    saved.ny = 100;
+    const target = defaultParams();
+    const result = applySavedState(target, saved);
+    expect(target.nx % 8).toBe(0);
+    expect(target.ny % 8).toBe(0);
+    expect(result.needsGridRebuild).toBe(true);
+    expect(result.adjusted.length).toBeGreaterThan(0);
+  });
+});

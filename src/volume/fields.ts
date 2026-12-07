@@ -101,7 +101,7 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     f.solids = solids;
     queue.writeBuffer(f.solid, 0, solids.mask);
     volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, solids.mask).forEach((lv, i) => {
-      queue.writeBuffer(pressure[i].graph, 0, lv.nodes);
+      queue.writeBuffer(pressure[i]!.graph, 0, lv.nodes);
     });
   }
 
