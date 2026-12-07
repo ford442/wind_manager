@@ -124,7 +124,7 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
   let airBG: GPUBindGroup;
   let parity: [Parity, Parity];
   let parity0Vel: GPUBuffer;
-  let multigrid: { smooth: [GPUBindGroup, GPUBindGroup]; restrict?: GPUBindGroup; prolong?: GPUBindGroup }[];
+  let multigrid: { smooth: [GPUBindGroup, GPUBindGroup]; restrict: GPUBindGroup | undefined; prolong: GPUBindGroup | undefined }[];
 
   function buildParity(
     vel0: GPUBuffer, vel1: GPUBuffer, T0: GPUBuffer, T1: GPUBuffer, q0: GPUBuffer, q1: GPUBuffer,
@@ -147,9 +147,9 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
       buoy: bg(pipes.buoy, 'vol_buoyancy', [U, e(1, vel1), e(2, T1), e(3, q1), e(4, f.solid)]),
       bound: bg(pipes.bound, 'vol_boundaries', [U, e(1, vel1), e(2, T1), e(3, q1), e(4, f.solid)]),
       div: bg(pipes.div, 'vol_divergence', [
-        U, e(1, vel1), e(2, f.pressure[0].rhs), e(5, f.solid),
+        U, e(1, vel1), e(2, f.pressure[0]!.rhs), e(5, f.solid),
       ]),
-      proj: bg(pipes.proj, 'vol_project', [U, e(1, vel1), e(3, f.pressure[0].p0), e(5, f.solid)]),
+      proj: bg(pipes.proj, 'vol_project', [U, e(1, vel1), e(3, f.pressure[0]!.p0), e(5, f.solid)]),
     };
   }
 
@@ -187,13 +187,13 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
   }
 
   function vCycle(pass: GPUComputePassEncoder, index: number): void {
-    const lv = fields.pressure[index];
-    const g = multigrid[index];
+    const lv = fields.pressure[index]!;
+    const g = multigrid[index]!;
     const grid = wg3(lv.nx, lv.ny, lv.nz);
     const smooth = (count: number) => {
       pass.setPipeline(pipes.smooth);
       for (let i = 0; i < count; i++) {
-        pass.setBindGroup(0, g.smooth[i % 2]);
+        pass.setBindGroup(0, g.smooth[i % 2]!);
         pass.dispatchWorkgroups(...grid);
       }
     };
@@ -245,7 +245,7 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
     const b = f.vel0 === parity0Vel ? parity[0] : parity[1];
     const g = f.grid;
     const grid = wg3(g.nx, g.ny, g.nz);
-    const pass = enc.beginComputePass({ label: 'vol substep', timestampWrites });
+    const pass = enc.beginComputePass({ label: 'vol substep', ...(timestampWrites && { timestampWrites }) });
     if (pl.water > 0) {
       pass.setPipeline(pipes.emit);
       pass.setBindGroup(0, emitBG);
@@ -311,11 +311,11 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
         const writes: GPUComputePassTimestampWrites | undefined = timing && (s === 0 || s === n - 1)
           ? {
             querySet: timing.querySet,
-            beginningOfPassWriteIndex: s === 0 ? timing.begin : undefined,
-            endOfPassWriteIndex: s === n - 1 ? timing.end : undefined,
+            ...(s === 0 && { beginningOfPassWriteIndex: timing.begin }),
+            ...(s === n - 1 && { endOfPassWriteIndex: timing.end }),
           }
           : undefined;
-        recordSubstep(enc, p, buffer, s, plans[s], writes);
+        recordSubstep(enc, p, buffer, s, plans[s]!, writes);
         swap();
       }
       time += n * p.dt;

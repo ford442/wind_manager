@@ -91,9 +91,9 @@ export function analyse(
   let minT = Infinity;
   let maxSpeed = 0;
   for (let c = 0; c < f.n; c++) {
-    const vx = vel[c * 4], vy = vel[c * 4 + 1], vz = vel[c * 4 + 2];
-    if (!Number.isFinite(vx + vy + vz + T[c])) { finite = false; continue; }
-    minT = Math.min(minT, T[c]);
+    const vx = vel[c * 4]!, vy = vel[c * 4 + 1]!, vz = vel[c * 4 + 2]!;
+    if (!Number.isFinite(vx + vy + vz + T[c]!)) { finite = false; continue; }
+    minT = Math.min(minT, T[c]!);
     maxSpeed = Math.max(maxSpeed, Math.hypot(vx, vy, vz));
   }
 
@@ -102,7 +102,7 @@ export function analyse(
   const sk = src ? Math.min(nz - 1, Math.floor(src.z / h[2])) : Math.floor(nz / 2);
   /** Ground-layer velocity component `axis` at (i, k): mean of rows 0 and 1. */
   const ground = (i: number, k: number, axis: number) =>
-    0.5 * (vel[idx(i, 0, k) * 4 + axis] + vel[idx(i, 1, k) * 4 + axis]);
+    0.5 * (vel[idx(i, 0, k) * 4 + axis]! + vel[idx(i, 1, k) * 4 + axis]!);
   const isSolid = (i: number, j: number, k: number) =>
     i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && solid[idx(i, j, k)] !== 0;
 
@@ -132,7 +132,7 @@ export function analyse(
   const r = 1.5;
   for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
     if (Math.hypot((i - si) * h[0], (k - sk) * h[2]) > r) continue;
-    cooling = Math.max(cooling, p.tAmb - T[idx(i, 0, k)]);
+    cooling = Math.max(cooling, p.tAmb - T[idx(i, 0, k)]!);
   }
 
   const tree = heroTree();
@@ -146,8 +146,8 @@ export function analyse(
     return Math.max(0, i - 1);
   };
   const ti = besideTrunk(tj);
-  const twx = vel[idx(ti, tj, tk) * 4];
-  const twz = vel[idx(ti, tj, tk) * 4 + 2];
+  const twx = vel[idx(ti, tj, tk) * 4]!;
+  const twz = vel[idx(ti, tj, tk) * 4 + 2]!;
   const gi = besideTrunk(0);
   const hs = tree.index * 4;
   const rx = tree.x - (src?.x ?? tree.x - 1);
@@ -160,10 +160,10 @@ export function analyse(
     const c = idx(i, j, k);
     if (solid[c]) {
       cells++;
-      maxInside = Math.max(maxInside, Math.hypot(vel[c * 4], vel[c * 4 + 1], vel[c * 4 + 2]));
+      maxInside = Math.max(maxInside, Math.hypot(vel[c * 4]!, vel[c * 4 + 1]!, vel[c * 4 + 2]!));
       continue;
     }
-    const v = [vel[c * 4], vel[c * 4 + 1], vel[c * 4 + 2]];
+    const v = [vel[c * 4]!, vel[c * 4 + 1]!, vel[c * 4 + 2]!] as const;
     if (isSolid(i + 1, j, k)) maxIntoFace = Math.max(maxIntoFace, v[0]);
     if (isSolid(i - 1, j, k)) maxIntoFace = Math.max(maxIntoFace, -v[0]);
     if (isSolid(i, j + 1, k)) maxIntoFace = Math.max(maxIntoFace, v[1]);
@@ -173,7 +173,7 @@ export function analyse(
   }
 
   let liveDrops = 0;
-  for (let d = 7; d < drops.length; d += 8) if (drops[d] > 0) liveDrops++;
+  for (let d = 7; d < drops.length; d += 8) if (drops[d]! > 0) liveDrops++;
 
   return {
     time,
@@ -187,7 +187,7 @@ export function analyse(
     tree: {
       ground: radial(ground(gi, tk, 0), ground(gi, tk, 2)),
       wind: radial(twx, twz),
-      sway: radial(state[hs + 2], state[hs + 3]),
+      sway: radial(state[hs + 2]!, state[hs + 3]!),
     },
     solid: { cells, maxInside, maxIntoFace },
     liveDrops,

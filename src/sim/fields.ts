@@ -74,6 +74,7 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     };
   });
 
+  const finest = pressure[0]!;
   const fields: Fields = {
     n,
     vel0: mk(n * 8),
@@ -82,9 +83,9 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     T1: mk(n * 4),
     q0: mk(n * 4),
     q1: mk(n * 4),
-    p0: pressure[0].p0,
-    p1: pressure[0].p1,
-    div: pressure[0].rhs,
+    p0: finest.p0,
+    p1: finest.p1,
+    div: finest.rhs,
     pressure,
     accQT: mk(n * 8),
     accM: mk(n * 8),
@@ -100,13 +101,13 @@ export function createFields(device: GPUDevice, p: Params): Fields {
   };
 
   function writeSolids(queue: GPUQueue, params: Params): void {
-    if (params.nx !== pressure[0].nx || params.ny !== pressure[0].ny) {
+    if (params.nx !== finest.nx || params.ny !== finest.ny) {
       throw new Error('writeSolids: grid size changed; rebuild Fields first');
     }
     fields.solids = rasterizeSolids(params);
     queue.writeBuffer(fields.solid, 0, fields.solids.mask);
     pressureHierarchy(params.nx, params.ny, fields.solids.mask).forEach((level, i) => {
-      queue.writeBuffer(fields.pressure[i].graph, 0, level.nodes);
+      queue.writeBuffer(fields.pressure[i]!.graph, 0, level.nodes);
     });
   }
 

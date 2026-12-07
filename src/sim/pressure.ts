@@ -29,9 +29,9 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
   const fluid = (x: number, y: number) =>
     x >= 0 && x < nx && y >= 0 && y < ny && solid[y * nx + x] === 0;
   function edge(a: number, b: number, axis: number): void {
-    f[a * 8 + axis] += 0.25;
-    f[a * 8 + 4] += 0.25;
-    f[b * 8 + 4] += 0.25;
+    f[a * 8 + axis]! += 0.25;
+    f[a * 8 + 4]! += 0.25;
+    f[b * 8 + 4]! += 0.25;
   }
   for (let y = 0; y < ny; y++) {
     for (let x = 0; x < nx; x++) {
@@ -44,7 +44,7 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
       }
       if (y > 0 && fluid(x, y - 1) && (y === ny - 1 || fluid(x, y + 1))) {
         const a = k - nx;
-        if (y === ny - 1) f[a * 8 + 4] += 0.25;
+        if (y === ny - 1) f[a * 8 + 4]! += 0.25;
         else edge(a, k + nx, 3);
       }
     }
@@ -53,7 +53,7 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
   const levels = [fine];
   // Grid controls snap to multiples of eight; never create an odd-sized level.
   while (levels.length < 3) {
-    const prev = levels[levels.length - 1];
+    const prev = levels[levels.length - 1]!;
     if (prev.nx % 4 !== 0 || prev.ny % 4 !== 0) break;
     const coarse = make(prev.nx / 2, prev.ny / 2);
     const a = new Float32Array(prev.nodes);
@@ -72,12 +72,12 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
         const k = fy * prev.nx + fx;
         const children = [k, k + 2, k + 2 * prev.nx, k + 2 * prev.nx + 2];
         let members = 0;
-        for (let j = 0; j < 4; j++) if (active[children[j] * 8 + 5]) members |= 1 << j;
+        for (let j = 0; j < 4; j++) if (active[children[j]! * 8 + 5]) members |= 1 << j;
         let reached = members & -members;
-        const links = [[0, 1, 2], [2, 3, 2], [0, 2, 3], [1, 3, 3]];
+        const links: [number, number, number][] = [[0, 1, 2], [2, 3, 2], [0, 2, 3], [1, 3, 3]];
         for (let it = 0; it < 4; it++) {
           for (const [from, to, axis] of links) {
-            if (a[children[from] * 8 + axis] > 0 && (reached & ((1 << from) | (1 << to)))) {
+            if (a[children[from]! * 8 + axis]! > 0 && (reached & ((1 << from) | (1 << to)))) {
               reached |= (1 << from) | (1 << to);
             }
           }
@@ -90,19 +90,19 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
     const offsets = [1, prev.nx, 2, 2 * prev.nx];
     for (let k = 0; k < prev.nx * prev.ny; k++) {
       const pk = parent(k);
-      if (cActive[pk * 8 + 5]) c[pk * 8 + 4] += a[k * 8 + 4];
+      if (cActive[pk * 8 + 5]) c[pk * 8 + 4]! += a[k * 8 + 4]!;
       for (let d = 0; d < 4; d++) {
-        const w = a[k * 8 + d];
+        const w = a[k * 8 + d]!;
         if (w === 0) continue;
-        const pn = parent(k + offsets[d]);
+        const pn = parent(k + offsets[d]!);
         if (!cActive[pk * 8 + 5] || !cActive[pn * 8 + 5]) continue;
-        if (pk === pn) c[pk * 8 + 4] -= 2 * w;
+        if (pk === pn) c[pk * 8 + 4]! -= 2 * w;
         else {
           const first = Math.min(pk, pn);
           const distance = Math.abs(pn - pk);
           const axis = distance === 1 ? 0 : distance === coarse.nx ? 1 :
             distance === 2 ? 2 : 3;
-          c[first * 8 + axis] += w;
+          c[first * 8 + axis]! += w;
         }
       }
     }
@@ -119,10 +119,10 @@ export function projectedDivergence(
     x >= 0 && y >= 0 && x < nx && y < ny && solid[y * nx + x] === 0;
   const vx = (x: number, y: number) =>
     fluid(x, y) && (x === 0 || fluid(x - 1, y)) && (x === nx - 1 || fluid(x + 1, y))
-      ? velocity[(y * nx + x) * 2] : 0;
+      ? velocity[(y * nx + x) * 2]! : 0;
   const vy = (x: number, y: number) =>
     fluid(x, y) && y > 0 && fluid(x, y - 1) && (y === ny - 1 || fluid(x, y + 1))
-      ? velocity[(y * nx + x) * 2 + 1] : 0;
+      ? velocity[(y * nx + x) * 2 + 1]! : 0;
   let max = 0;
   for (let y = 0; y < ny; y++) {
     for (let x = 0; x < nx; x++) {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Validate every WGSL shader module exactly as the app assembles it, with Naga.
 //
 // Why this exists: `createSim`, `initTracerPipelines` and `createRenderer` do not
@@ -33,7 +34,17 @@ const COMMON = 'common.wgsl';
  * - `entryPoints`: the names pipelines are created with. Naga happily validates
  *   a module with no entry points, so a dropped `@compute` would otherwise pass.
  */
+/**
+ * @typedef {object} ShaderModule
+ * @property {string} name Shader file stem in src/shaders.
+ * @property {string} consumer TypeScript file that builds the module.
+ * @property {boolean} generated Whether the MAX_EMITTERS prelude is prepended.
+ * @property {string[]} entryPoints
+ * @property {string[]} [extra] Shared parts after common.wgsl.
+ * @property {string} [composer] File that adds the shared parts, when not `consumer`.
+ */
 const VOL = 'src/volume/shaderParts.ts';
+/** @type {ShaderModule[]} */
 const MODULES = [
   { name: 'droplets', consumer: 'src/sim/step.ts', generated: true, entryPoints: ['emit', 'update', 'air_inject'] },
   { name: 'apply_scatter', consumer: 'src/sim/step.ts', generated: true, entryPoints: ['apply', 'apply_wet'] },
@@ -78,8 +89,11 @@ const MODULES = [
   },
 ];
 
+/** @param {string} path */
 const read = (path) => readFileSync(path, 'utf8');
+/** @type {string[]} */
 const problems = [];
+/** @param {string} msg */
 const fail = (msg) => problems.push(msg);
 
 // --- Source of truth for the generated prelude --------------------------------
@@ -90,7 +104,10 @@ function maxEmitters() {
   return Number(m[1]);
 }
 
-/** Must match the `generated` part in createSim (src/sim/step.ts). */
+/**
+ * Must match the `generated` part in createSim (src/sim/step.ts).
+ * @param {number} n
+ */
 const generatedPrelude = (n) => `const MAX_EMITTERS : u32 = ${n}u;`;
 
 // --- Manifest <-> repository consistency --------------------------------------
@@ -105,7 +122,7 @@ function checkManifest() {
   // `composer` (optional) is the file that adds the shared parts and prelude.
   for (const consumer of new Set(MODULES.map((m) => m.consumer))) {
     const mine = MODULES.filter((m) => m.consumer === consumer);
-    const composer = mine[0].composer ?? consumer;
+    const composer = mine[0]?.composer ?? consumer;
     const ts = read(join(ROOT, consumer));
     const tsShared = read(join(ROOT, composer));
     for (const m of mine) {
@@ -129,8 +146,13 @@ function checkManifest() {
 
 // --- Composition + Naga --------------------------------------------------------
 
-/** parts: [{ name, code }] joined with "\n", as compileShaderModule does. */
+/**
+ * parts: [{ name, code }] joined with "\n", as compileShaderModule does.
+ * @param {ShaderModule} m
+ * @param {number} emitters
+ */
 function compose(m, emitters) {
+  /** @type {{ name: string, code: string }[]} */
   const parts = [];
   if (m.generated) parts.push({ name: 'generated', code: generatedPrelude(emitters) });
   for (const file of [COMMON, ...(m.extra ?? [])]) parts.push({ name: file, code: read(join(SHADER_DIR, file)) });
@@ -138,9 +160,14 @@ function compose(m, emitters) {
   return { parts, code: parts.map((p) => p.code).join('\n') };
 }
 
+/** @param {string} s */
 const lineCount = (s) => s.split('\n').length;
 
-/** 1-based line in the joined module -> `part:line` (mirror of locate() in webgpu.ts). */
+/**
+ * 1-based line in the joined module -> `part:line` (mirror of locate() in webgpu.ts).
+ * @param {{ name: string, code: string }[]} parts
+ * @param {number} line
+ */
 function locate(parts, line) {
   let start = 1;
   for (const p of parts) {
@@ -148,7 +175,7 @@ function locate(parts, line) {
     if (line < start + n) return `${p.name}:${line - start + 1}`;
     start += n;
   }
-  return `${parts.at(-1).name}:${line}`;
+  return `${parts.at(-1)?.name}:${line}`;
 }
 
 function findNaga() {
@@ -165,6 +192,12 @@ function findNaga() {
   return { bin, version: r.stdout.trim() };
 }
 
+/**
+ * @param {{ bin: string }} naga
+ * @param {string} dir
+ * @param {ShaderModule} m
+ * @param {{ parts: { name: string, code: string }[], code: string }} composed
+ */
 function runNaga(naga, dir, m, composed) {
   const file = join(dir, `${m.name}.module.wgsl`);
   writeFileSync(file, composed.code);
@@ -183,10 +216,13 @@ function runNaga(naga, dir, m, composed) {
 
 // --- Entry points --------------------------------------------------------------
 
-/** Entry points declared in WGSL source: `@compute|@vertex|@fragment ... fn name`. */
+/**
+ * Entry points declared in WGSL source: `@compute|@vertex|@fragment ... fn name`.
+ * @param {string} src
+ */
 function declaredEntryPoints(src) {
   const noComments = src.replace(/\/\/[^\n]*/g, '');
-  return [...noComments.matchAll(/@(?:compute|vertex|fragment)\b[^{;]*?\bfn\s+(\w+)/g)].map((x) => x[1]);
+  return [...noComments.matchAll(/@(?:compute|vertex|fragment)\b[^{;]*?\bfn\s+(\w+)/g)].map((x) => x[1] ?? '');
 }
 
 function checkEntryPoints() {
@@ -230,6 +266,7 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
+/** @param {ShaderModule} m */
 function generatedLabel(m) {
   return m.generated ? 'generated + ' : '';
 }

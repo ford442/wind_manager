@@ -78,15 +78,15 @@ function scanMappedFields(
   let hasNaN = false;
 
   for (let i = 0; i < diagN; i++) {
-    const ti = t[i];
+    const ti = t[i]!;
     if (!Number.isFinite(ti)) {
       hasNaN = true;
       break;
     }
     if (ti < minTemperature) minTemperature = ti;
     if (ti > maxTemperature) maxTemperature = ti;
-    const vx = v[2 * i];
-    const vy = v[2 * i + 1];
+    const vx = v[2 * i]!;
+    const vy = v[2 * i + 1]!;
     if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
       hasNaN = true;
       break;
