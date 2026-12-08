@@ -1,24 +1,18 @@
-import type { Params } from './sim/params';
-import { defaultParams } from './sim/params';
-import type { Fields } from './sim/fields';
+import { defaultParams, type Params } from './sim/params';
 import { createFields } from './sim/fields';
-import type { Droplets } from './sim/droplets';
-import { createDroplets } from './sim/droplets';
-import type { TracerSystem } from './sim/tracers';
-import { createTracerSystem } from './sim/tracers';
-import type { Sim } from './sim/step';
-import { createSim } from './sim/step';
-import type { Renderer } from './render/overlays';
-import { createRenderer } from './render/overlays';
+import { createDroplets, type Droplets } from './sim/droplets';
+import { createTracerSystem, type TracerSystem } from './sim/tracers';
+import { createSim, type Sim } from './sim/step';
+import { createRenderer, type Renderer } from './render/overlays';
 import {
   createFieldDiagnosticsBuffers,
   sampleFieldDiagnostics,
   type FieldDiagnosticsBuffers,
 } from './render/fieldDiagnostics';
-import { configureWebGPUCanvas, getWebGPUContext } from './render/webgpu';
+import { createEnvironmentRenderer, type EnvironmentRenderer } from './render/environment';
 import { setupControls } from './ui/controls';
 import { setupPresets } from './ui/presets';
-import { setupAdvanced, type AdvancedControls } from './ui/advanced';
+import { setupAdvanced } from './ui/advanced';
 import { setupEmitterInteraction } from './ui/emitter';
 import { setupEmitterPanel, syncEmitterPanelUI } from './ui/emitterPanel';
 import { setupBurst, syncBurstUI } from './ui/burst';
@@ -26,29 +20,64 @@ import { setupShare } from './ui/share';
 import { setupHelp } from './ui/help';
 import { applySavedState, loadStateFromHash, type ApplyStateResult } from './sim/state';
 import { tickBurst } from './sim/burst';
-import { createEnvironmentRenderer, type EnvironmentRenderer } from './render/environment';
-import { setupCanvasResize } from './render/canvasSize';
-import { requestGpuDevice, type GpuContext } from './render/gpuDevice';
+import { requiredLimits } from './sim/limits';
+import { GpuApp, type FrameContext, type GpuAppState } from './gpu/app';
+import { formatSpanTimes } from './gpu/profiler';
+import { bindGpuStatusPanel } from './gpu/statusPanel';
+import { installSliceHarness } from './sliceHarness';
 import { $, $button, setText, setTextClass } from './ui/dom';
 
+/**
+ * The slice app (index.html): parameters and UI live here for the page's
+ * lifetime; everything on the GPU is a `SliceGpu`, which `GpuApp` builds on
+ * start and again on a new device after a loss.
+ *
+ * `?harness` renders offscreen without a frame loop and exposes
+ * `window.__wmSlice` (src/sliceHarness.ts) for scripts/parity.mjs.
+ */
+
 const DIAG_INTERVAL = 30;
+const HARNESS = new URLSearchParams(location.search).has('harness');
 
-function fail(msg: string): void {
-  const el = document.getElementById('gpu-error');
-  if (el) {
-    el.style.display = 'block';
-    const msgEl = el.querySelector('.msg');
-    if (msgEl) msgEl.textContent = msg;
-  }
-  setText('status', 'unavailable');
+/** Every GPU resource of the slice on one device. */
+export interface SliceGpu {
+  device: GPUDevice;
+  drops: Droplets;
+  tracers: TracerSystem;
+  sim: Sim;
+  renderer: Renderer;
+  env: EnvironmentRenderer;
+  diagnostics: FieldDiagnosticsBuffers;
 }
 
-function formatInitError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+async function buildSliceGpu(device: GPUDevice, format: GPUTextureFormat, params: Params): Promise<SliceGpu> {
+  const fields = createFields(device, params);
+  const drops = createDroplets(device, params);
+  const tracers = await createTracerSystem(device);
+  const sim = await createSim(device, fields, drops, tracers, params);
+  const renderer = await createRenderer(device, format, fields, drops, tracers, params);
+  const env = await createEnvironmentRenderer(device, format);
+  const diagnostics = createFieldDiagnosticsBuffers(device, params.nx * params.ny);
+  return { device, drops, tracers, sim, renderer, env, diagnostics };
 }
 
-async function init(): Promise<void> {
+function destroySliceGpu(r: SliceGpu): void {
+  r.sim.getFields().destroy();
+  r.drops.destroy();
+  r.tracers.destroy();
+  r.diagnostics.destroy();
+}
+
+const STATUS_TEXT: Record<GpuAppState, string> = {
+  starting: 'initializing',
+  running: 'running',
+  idle: HARNESS ? 'harness' : 'paused (tab hidden)',
+  recovering: 'recovering GPU…',
+  stopped: 'stopped (GPU error)',
+  failed: 'unavailable',
+};
+
+function main(): void {
   const params: Params = defaultParams();
   const hashState = loadStateFromHash();
   let loadedFromHash = false;
@@ -60,58 +89,44 @@ async function init(): Promise<void> {
     hashError = hashState.error;
   }
 
-  let simRunning = false;
-  let rafId = 0;
-  let gpuReady = false;
-  let device: GPUDevice | null = null;
-  let fields: Fields | null = null;
-  let drops: Droplets | null = null;
-  let sim: Sim | null = null;
-  let renderer: Renderer | null = null;
-  let env: EnvironmentRenderer | null = null;
-  let diagnostics: FieldDiagnosticsBuffers | null = null;
-  let advanced: AdvancedControls | null = null;
-  let cleanupCanvasResize: (() => void) | null = null;
+  const canvas = $<HTMLCanvasElement>('c');
+  const app: GpuApp<SliceGpu> = new GpuApp<SliceGpu>({
+    label: 'wind_manager',
+    canvas,
+    container: document.querySelector('.canvas-wrap') as HTMLElement,
+    offscreen: HARNESS ? { width: 1200, height: 400 } : null,
+    limits: () => requiredLimits(params),
+    spans: ['solver', 'render'],
+    build: (gpu, format) => buildSliceGpu(gpu.device, format, params),
+    destroy: destroySliceGpu,
+    // A new device starts from t = 0 with the current parameters.
+    onReady: resetSim,
+    frame: recordFrame,
+    afterFrame: updateHud,
+    onState: (state, message) => {
+      showPanel(state, message);
+      setText('status', STATUS_TEXT[state]);
+      if (state === 'failed' || state === 'stopped') window.__wmSliceError = message;
+    },
+    onGpuError: () => {
+      setText('nan-status', 'GPU error (see console)');
+      setTextClass('nan-status', 'bad', true);
+      return 'stop';
+    },
+  });
+  const showPanel = bindGpuStatusPanel($('gpu-error'), app);
 
-  function pauseSim(): void {
-    params.paused = true;
-    $button('pause').textContent = 'Resume';
-  }
-
-  function stopFrameLoop(): void {
-    simRunning = false;
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-  }
-
-  function handleGpuFatal(msg: string): void {
-    stopFrameLoop();
-    fail(msg);
-  }
-
-  async function rebuildGridIfNeeded(): Promise<void> {
-    if (!gpuReady || !device || !fields || !sim || !renderer || !diagnostics) return;
-    const need = fields.n !== params.nx * params.ny;
-    if (!need) return;
-    fields.destroy();
-    fields = createFields(device, params);
-    sim.setFields(fields);
-    renderer.rebuildBindGroups(fields);
-    diagnostics.resize(device, params.nx * params.ny);
-  }
-
-  async function applySimulationChanges(result?: ApplyStateResult): Promise<void> {
-    if (!gpuReady || !device || !fields || !sim || !renderer || !diagnostics) return;
-    if (result?.needsGridRebuild) {
+  /** Rebuild the grid buffers if nx×ny changed, then reset. No-op without a device. */
+  function applySimulationChanges(result?: ApplyStateResult): void {
+    const r = app.resources;
+    if (!r) return;
+    const fields = r.sim.getFields();
+    if (result?.needsGridRebuild || fields.n !== params.nx * params.ny) {
       fields.destroy();
-      fields = createFields(device, params);
-      sim.setFields(fields);
-      renderer.rebuildBindGroups(fields);
-      diagnostics.resize(device, params.nx * params.ny);
-    } else {
-      await rebuildGridIfNeeded();
+      const next = createFields(r.device, params);
+      r.sim.setFields(next);
+      r.renderer.rebuildBindGroups(next);
+      r.diagnostics.resize(r.device, params.nx * params.ny);
     }
     resetSim();
     syncEmitterPanelUI(params);
@@ -119,8 +134,14 @@ async function init(): Promise<void> {
   }
 
   function resetSim(): void {
-    sim?.reset(params);
-    env?.reset();
+    const r = app.resources;
+    r?.sim.reset(params);
+    r?.env.reset();
+  }
+
+  function pauseSim(): void {
+    params.paused = true;
+    $button('pause').textContent = 'Resume';
   }
 
   setupControls(params, {
@@ -128,190 +149,102 @@ async function init(): Promise<void> {
     // Rewrite the mask in place (no reset): the next substep's boundary pass
     // clears velocity inside the new solids.
     onSolidObstacles: () => {
-      if (device && fields) fields.writeSolids(device.queue, params);
+      const r = app.resources;
+      r?.sim.getFields().writeSolids(r.device.queue, params);
       share.notifyChange();
     },
   });
   const share = setupShare(params, {
-    onApply: (result: ApplyStateResult) => {
-      void applySimulationChanges(result);
-    },
+    onApply: (result: ApplyStateResult) => applySimulationChanges(result),
     loadedFromHash,
     hashError,
   });
   setupPresets(params, {
     onApply: () => {
-      void applySimulationChanges();
+      applySimulationChanges();
       share.notifyChange();
     },
   });
-  advanced = setupAdvanced(params, {
+  const advanced = setupAdvanced(params, {
     onPause: pauseSim,
     onApply: (result: ApplyStateResult) => {
-      void applySimulationChanges(result);
+      applySimulationChanges(result);
       share.notifyChange();
     },
   });
   setupEmitterPanel(params);
   setupBurst(params);
   setupHelp();
-
-  // Throws with a readable message (missing WebGPU, no adapter, or the name of
-  // an unmet limit); `init().catch` below surfaces it in the error panel.
-  const gpu: GpuContext = await requestGpuDevice(params);
-  device = gpu.device;
-  // `gpu.timestampQuery` reports whether GPU timing is available; absence is fine.
-  device.lost.then((info) => {
-    handleGpuFatal(`GPU device lost (${info.reason}). Reload the page to restart.`);
-  });
-  device.addEventListener('uncapturederror', (event: GPUUncapturedErrorEvent) => {
-    console.error('[wind_manager] WebGPU error:', event.error.message);
-    setText('nan-status', 'GPU error (see console)');
-    setTextClass('nan-status', 'bad', true);
-    handleGpuFatal(`GPU error: ${event.error.message}. Reload the page to restart.`);
-  });
-
-  const canvas = $<HTMLCanvasElement>('c');
-  const canvasWrap = document.querySelector('.canvas-wrap') as HTMLElement;
-  const gpuContext: GPUCanvasContext = getWebGPUContext(canvas);
-  const format: GPUTextureFormat = navigator.gpu.getPreferredCanvasFormat();
-  configureWebGPUCanvas(gpuContext, device, format);
-
-  fields = createFields(device, params);
-  drops = createDroplets(device, params);
-  const tracers: TracerSystem = await createTracerSystem(device);
-  sim = await createSim(device, fields, drops, tracers, params);
-  renderer = await createRenderer(device, format, fields, drops, tracers, params);
-  env = await createEnvironmentRenderer(device, format);
-
-  diagnostics = createFieldDiagnosticsBuffers(device, params.nx * params.ny);
-
   setupEmitterInteraction(canvas, params, () => {
     syncEmitterPanelUI(params);
     syncBurstUI(params);
     share.notifyChange();
   });
 
-  cleanupCanvasResize = setupCanvasResize({
-    container: canvasWrap,
-    canvases: [canvas],
-    onResize: () => {
-      configureWebGPUCanvas(gpuContext, device!, format);
-    },
-  });
+  // --- frames ------------------------------------------------------------------
 
-  resetSim();
-  gpuReady = true;
-
-  let diagBusy = false;
-
-  async function runDiagnostics(): Promise<void> {
-    if (!device || !diagnostics || !sim || !drops) return;
-    diagBusy = true;
-    try {
-      const sample = await sampleFieldDiagnostics(device, diagnostics, sim.getFields(), drops);
-      const nanEl = $('nan-status');
-      if (sample.hasNaN) {
-        nanEl.textContent = 'NaN DETECTED';
-        nanEl.classList.add('bad');
-        advanced?.notifyInstability('Non-finite field values detected.');
-      } else {
-        nanEl.textContent = 'fields finite';
-        nanEl.classList.remove('bad');
-        setText(
-          't-range',
-          `${sample.minTemperature.toFixed(2)} … ${sample.maxTemperature.toFixed(2)} °C`,
-        );
-        setText('max-speed', `${Math.sqrt(sample.maxSpeedSquared).toFixed(2)} m/s`);
-        setTextClass('max-speed', 'bad', sample.maxSpeedSquared > 3600);
-        setText('max-divergence', `${sample.maxDivergence.toExponential(2)} /s`);
-      }
-      setText('emitted', sample.emitted.toLocaleString());
-    } finally {
-      diagBusy = false;
-    }
-  }
-
-  let lastFps = performance.now();
-  let framesSinceFps = 0;
-  let lastFrame = performance.now();
   let wasBursting = false;
 
-  function frame(): void {
-    if (!simRunning || !sim || !renderer || !env || !fields || !device) return;
-    const now = performance.now();
-    const dt = Math.min(0.05, (now - lastFrame) / 1000);
-    lastFrame = now;
-
-    // One command buffer per frame: sim substeps (+ tracers), environment
-    // state update, then the field + environment render pass. The environment
-    // binds the post-step velocity buffer directly; nothing is mapped.
-    const enc = device.createCommandEncoder({ label: 'frame' });
+  /**
+   * One command buffer per frame: sim substeps (+ tracers), environment state
+   * update, then the field + environment render pass. The environment binds
+   * the post-step velocity buffer directly; nothing is mapped.
+   */
+  function recordFrame(r: SliceGpu, f: FrameContext): void {
     if (!params.paused) {
-      tickBurst(params, dt);
-      sim.step(params, enc);
+      tickBurst(params, f.dt);
+      r.sim.step(params, f.enc, f.timing('solver'));
     }
     const bursting = params.burstRemaining > 0;
     if (bursting || wasBursting) syncBurstUI(params);
     wasBursting = bursting;
 
-    const currentFields = sim.getFields();
-    renderer.rebuildBindGroups(currentFields);
-    env.update(enc, params, currentFields, sim.time, dt, canvas.width, canvas.height);
-    const stylized = env;
-    renderer.draw(
-      enc,
-      gpuContext.getCurrentTexture().createView(),
-      params,
-      currentFields,
-      canvas.width,
-      canvas.height,
-      (pass) => stylized.draw(pass, params),
+    const fields = r.sim.getFields();
+    r.renderer.rebuildBindGroups(fields);
+    r.env.update(f.enc, params, fields, r.sim.time, f.dt, f.width, f.height);
+    const env = r.env;
+    r.renderer.draw(
+      f.enc, f.view, params, fields, f.width, f.height,
+      (pass) => env.draw(pass, params),
+      f.timing('render'),
     );
-    device.queue.submit([enc.finish()]);
-
-    framesSinceFps++;
-    if (now - lastFps > 500) {
-      setText('fps', ((framesSinceFps * 1000) / (now - lastFps)).toFixed(0));
-      framesSinceFps = 0;
-      lastFps = now;
-    }
-    setText('sim-time', `${sim.time.toFixed(1)} s`);
-
-    if (sim.frame % DIAG_INTERVAL === 0 && !diagBusy && !params.paused) {
-      runDiagnostics().catch((error: unknown) => {
-        console.error('diagnostics failed', error);
-      });
-    }
-    rafId = requestAnimationFrame(frame);
   }
 
-  function startFrameLoop(): void {
-    if (simRunning || document.hidden) return;
-    simRunning = true;
-    rafId = requestAnimationFrame(frame);
+  let diagBusy = false;
+
+  function updateHud(r: SliceGpu): void {
+    setText('fps', app.stats.fps.toFixed(0));
+    setText('sim-time', `${r.sim.time.toFixed(1)} s`);
+    setText('gpu-time', formatSpanTimes(app.profiler));
+    if (r.sim.frame % DIAG_INTERVAL === 0 && !diagBusy && !params.paused) {
+      diagBusy = true;
+      runDiagnostics(r)
+        .catch((error: unknown) => console.error('diagnostics failed', error))
+        .finally(() => { diagBusy = false; });
+    }
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      stopFrameLoop();
+  async function runDiagnostics(r: SliceGpu): Promise<void> {
+    const sample = await sampleFieldDiagnostics(r.device, r.diagnostics, r.sim.getFields(), r.drops);
+    const nanEl = $('nan-status');
+    if (sample.hasNaN) {
+      nanEl.textContent = 'NaN DETECTED';
+      nanEl.classList.add('bad');
+      advanced.notifyInstability('Non-finite field values detected.');
     } else {
-      startFrameLoop();
+      nanEl.textContent = 'fields finite';
+      nanEl.classList.remove('bad');
+      setText('t-range', `${sample.minTemperature.toFixed(2)} … ${sample.maxTemperature.toFixed(2)} °C`);
+      setText('max-speed', `${Math.sqrt(sample.maxSpeedSquared).toFixed(2)} m/s`);
+      setTextClass('max-speed', 'bad', sample.maxSpeedSquared > 3600);
+      setText('max-divergence', `${sample.maxDivergence.toExponential(2)} /s`);
     }
-  });
+    setText('emitted', sample.emitted.toLocaleString());
+  }
 
-  window.addEventListener('beforeunload', () => {
-    cleanupCanvasResize?.();
-    fields?.destroy();
-    drops?.destroy();
-    tracers.destroy();
-  });
-
-  setText('status', 'running');
-  startFrameLoop();
+  window.addEventListener('beforeunload', () => app.dispose());
+  if (HARNESS) installSliceHarness(app, params, { applySimulationChanges, resetSim });
+  void app.start();
 }
 
-init().catch((error: unknown) => {
-  console.error(error);
-  fail(formatInitError(error));
-});
+main();

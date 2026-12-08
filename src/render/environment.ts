@@ -4,15 +4,10 @@ import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
 import { LAYOUT } from './sceneData';
 import { N_SOLIDS, SOLID_DEF_FLOATS, packSolidDefs, type SolidLayout } from '../sim/solids';
-import {
-  blendedColorTarget,
-  compileShaderModule,
-  withValidationScope,
-  workgroups1d,
-} from './webgpu';
+import { blendedColorTarget, workgroups1d } from './webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
 
-import commonSrc from '../shaders/common.wgsl?raw';
-import environmentSrc from '../shaders/environment.wgsl?raw';
+import { environmentModule } from '../shaders/modules';
 
 /**
  * Stylized backyard (sky, ground, grass, trees, houses, clouds, mist) drawn in
@@ -161,11 +156,8 @@ export async function createEnvironmentRenderer(
   device: GPUDevice,
   format: GPUTextureFormat,
 ): Promise<EnvironmentRenderer> {
-  const module = await compileShaderModule(device, 'environment', [
-    { name: 'generated', code: `const MAX_EMITTERS : u32 = ${MAX_EMITTERS}u;` },
-    { name: 'common.wgsl', code: commonSrc },
-    { name: 'environment.wgsl', code: environmentSrc },
-  ]);
+  const spec = environmentModule();
+  const module = await compileShaderModule(device, spec.name, spec.parts);
 
   const V = GPUShaderStage.VERTEX;
   const F = GPUShaderStage.FRAGMENT;

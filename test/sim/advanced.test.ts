@@ -34,7 +34,7 @@ describe('sanitizeAdvancedParams', () => {
     expect(p.dt).toBe(1 / 40);
     expect(p.damp).toBe(0.12);
     expect(p.relax).toBe(0.002);
-    expect(result.adjusted).toEqual(expect.arrayContaining(['Timestep capped at 25 ms', 'Damping capped at 0.12']));
+    expect(result.adjusted).toEqual(expect.arrayContaining(['Timestep capped at 25 ms', 'Damping capped at 0.120']));
     p.dt = 1e-6;
     sanitizeAdvancedParams(p);
     expect(p.dt).toBe(1 / 480);

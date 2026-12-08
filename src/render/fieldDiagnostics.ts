@@ -1,6 +1,6 @@
 import type { Droplets } from '../sim/droplets';
 import type { Fields } from '../sim/fields';
-import { createReadbackBuffer } from './webgpu';
+import { createReadbackBuffer } from '../gpu/readback';
 import { projectedDivergence } from '../sim/pressure';
 
 /**

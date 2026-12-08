@@ -1,9 +1,10 @@
 import type { UniformWriter } from '../sim/uniformWriter';
 import { MAX_EMITTERS } from '../sim/emitters';
-import { volumeGrid, volumeQAmb, volumeSpacing, type VolumeEmitter, type VolumeParams } from './params';
+import { volumeGrid, volumeSpacing, type VolumeEmitter, type VolumeParams } from './params';
+import { writePhysicsUniform } from '../physics/params';
 
 /**
- * `VParams` in vol_common.wgsl — 64 bytes.
+ * `Params` in dim3.wgsl — 64 bytes.
  *
  * | Offset | Field         | Type  |
  * |-------:|---------------|-------|
@@ -24,7 +25,7 @@ export const VOL_PARAMS_LAYOUT = {
 } as const;
 
 /**
- * `VEmitter` in vol_droplets.wgsl — 64-byte stride.
+ * `Emitter` in dim3.wgsl — 64-byte stride.
  *
  * | Offset | Field | | Offset | Field |
  * |---:|---|---|---:|---|
@@ -72,15 +73,10 @@ export function packVolParams(
   w.f32(base + L.h, h[0]);
   w.f32(base + L.h + 4, h[1]);
   w.f32(base + L.h + 8, h[2]);
-  w.f32(base + L.dt, p.dt);
-  w.f32(base + L.tAmb, p.tAmb);
-  w.f32(base + L.qAmb, volumeQAmb(p));
-  w.f32(base + L.latentOn, p.latentOn ? 1 : 0);
+  writePhysicsUniform(w, base, L, p);
   w.f32(base + L.time, time);
   w.u32(base + L.seed, seed);
   w.u32(base + L.emitterCount, emitterCount);
-  w.f32(base + L.relax, p.relax);
-  w.f32(base + L.damp, p.damp);
 }
 
 export function packVolEmitter(w: UniformWriter, base: number, d: VolEmitterDispatch): void {

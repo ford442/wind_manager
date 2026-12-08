@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PRESSURE_COARSE_SMOOTHS,
+  PRESSURE_OMEGA,
   PRESSURE_CYCLES_DEFAULT,
   PRESSURE_SMOOTHS,
   pressureHierarchy,
@@ -41,7 +42,7 @@ function smooth(level: PressureGrid, b: Float64Array, p: Float64Array, count: nu
     const ap = matrix(level, p);
     p = Float64Array.from(p, (v, k) =>
       at(flags, k * W + FLUID) && at(a, k * W + DIAG) > 0
-        ? v + (2 / 3) * (at(b, k) - at(ap, k)) / at(a, k * W + DIAG)
+        ? v + PRESSURE_OMEGA * (at(b, k) - at(ap, k)) / at(a, k * W + DIAG)
         : 0);
   }
   return p;

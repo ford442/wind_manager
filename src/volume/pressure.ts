@@ -14,14 +14,14 @@
  *   and the open x/z sides, zero ghost pressure above the top), which couples
  *   every cell to its neighbours;
  * - each cell velocity is corrected by the average of its two face gradients
- *   (`vol_project`), and wall-normal components next to a solid are clamped.
+ *   (`project_face`), and wall-normal components next to a solid are clamped.
  * - coarse levels are 2×2×2 aggregates with Galerkin operators.
  *
  * The face divergence D_f(u_f − G_f p) is then zero to solver tolerance; the
  * cell-centred velocity is divergence-free up to the averaging. Weights are
  * in units of `h.x`: a face normal to axis a weighs `(h.x / h_a)²`.
  *
- * Mirrors `VPressureNode` in `vol_pressure.wgsl`: 8 words per node,
+ * Mirrors `PressureNode` in `dim3.wgsl` (read by pressure.wgsl): 8 words per node,
  * `[x+1, y+1, z+1, unused ×3, diagonal, fluid]`.
  */
 export const VOL_PRESSURE_NODE_BYTES = 32;
@@ -30,8 +30,8 @@ const DIAG = 6;
 const FLUID = 7;
 export const VOL_PRESSURE_LEVELS = 4;
 /**
- * V-cycle settings, shared with vol_pressure.wgsl / step.ts and pinned by
- * test/volume/pressure.test.ts. Piecewise-constant aggregates with a
+ * V-cycle settings. The volume variant (src/solver/variant.ts) compiles them
+ * into pressure.wgsl; test/volume/pressure.test.ts pins them. Piecewise-constant aggregates with a
  * Galerkin operator are stable but slow on the 7-point Laplacian; weighted
  * Jacobi at ω = 6/7 (the 3D optimum), four sweeps a side and a 1.8× coarse
  * correction bring it to ~0.3–0.4 residual reduction per cycle. p is
@@ -159,7 +159,7 @@ function coarsen(prev: VolPressureGrid): VolPressureGrid {
 
 /**
  * Largest |D_f u_f| (1/s): the face divergence the solve drives to zero, with
- * the same face rules as `vol_divergence`. What the HUD and the probe report.
+ * the same face rules as `divergence_face`. What the HUD and the probe report.
  */
 export function volProjectedDivergence(
   vel: Float32Array, solid: Uint32Array, nx: number, ny: number, nz: number, h: Spacing,

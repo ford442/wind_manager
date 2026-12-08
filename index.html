@@ -128,6 +128,7 @@
       border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 13px;
     }
     #gpu-error .msg { white-space: pre-wrap; font-family: ui-monospace, monospace; }
+    #gpu-error .restart { margin-left: 8px; }
     .hint { font-size: 11px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
     a { color: var(--accent); }
     .checks { display: flex; gap: 14px; font-size: 12px; margin-top: 6px; }
@@ -280,7 +281,7 @@
       </div>
     </header>
 
-    <div id="gpu-error"><strong>WebGPU unavailable.</strong> <span class="msg"></span></div>
+    <div id="gpu-error" role="alert"><strong class="title">WebGPU unavailable.</strong> <span class="msg"></span> <button class="restart" type="button" hidden>Restart GPU</button></div>
 
     <div class="layout">
       <div class="canvas-col">
@@ -552,11 +553,11 @@
           <div class="label">Ambient</div>
           <div class="slider">
             <div class="row"><span>Temperature</span><span id="t-amb-val"></span></div>
-            <input type="range" id="t-amb" min="5" max="45" step="1" value="30">
+            <input type="range" id="t-amb" value="30">
           </div>
           <div class="slider">
             <div class="row"><span>Relative humidity</span><span id="rh-amb-val"></span></div>
-            <input type="range" id="rh-amb" min="5" max="95" step="1" value="20">
+            <input type="range" id="rh-amb" value="20">
           </div>
         </div>
 
@@ -571,23 +572,23 @@
             <div class="advanced-body">
               <div class="slider">
                 <div class="row"><span>Timestep dt</span><span id="adv-dt-val"></span></div>
-                <input type="range" id="adv-dt" min="0.002083" max="0.025" step="0.002083" value="0.00833">
+                <input type="range" id="adv-dt" value="0.00833">
               </div>
               <div class="slider">
                 <div class="row"><span>Substeps / frame</span><span id="adv-substeps-val"></span></div>
-                <input type="range" id="adv-substeps" min="1" max="8" step="1" value="2">
+                <input type="range" id="adv-substeps" value="2">
               </div>
               <div class="slider">
                 <div class="row"><span>Pressure V-cycles</span><span id="adv-pressure-val"></span></div>
-                <input type="range" id="adv-pressure" min="1" max="4" step="1" value="2">
+                <input type="range" id="adv-pressure" value="2">
               </div>
               <div class="slider">
                 <div class="row"><span>Velocity damp</span><span id="adv-damp-val"></span></div>
-                <input type="range" id="adv-damp" min="0" max="0.12" step="0.005" value="0.02">
+                <input type="range" id="adv-damp" value="0.02">
               </div>
               <div class="slider">
                 <div class="row"><span>T/q relax</span><span id="adv-relax-val"></span></div>
-                <input type="range" id="adv-relax" min="0.002" max="0.1" step="0.002" value="0.00833">
+                <input type="range" id="adv-relax" value="0.00833">
               </div>
               <div class="slider">
                 <div class="row"><span>Domain width</span><span id="adv-domain-w-val"></span></div>
@@ -617,6 +618,7 @@
             <span class="k">Status</span><span class="v" id="status">initializing</span>
             <span class="k">Sim time</span><span class="v" id="sim-time">0.0 s</span>
             <span class="k">FPS</span><span class="v" id="fps">—</span>
+            <span class="k">GPU time</span><span class="v" id="gpu-time">—</span>
             <span class="k">T range</span><span class="v" id="t-range">—</span>
             <span class="k">Max speed</span><span class="v" id="max-speed">—</span>
             <span class="k">Max |div u|</span><span class="v" id="max-divergence">—</span>

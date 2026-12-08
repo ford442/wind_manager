@@ -1,23 +1,19 @@
 import type { Emitter } from './emitters';
 import { defaultEmitters } from './emitters';
-import { PRESSURE_CYCLES_DEFAULT } from './pressure';
+import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
 
-export interface Params {
+export { qSat } from '../physics/params';
+
+/**
+ * The slice's parameters: the shared physics (src/physics/params.ts: tAmb,
+ * rhAmb, latentOn, solidObstacles, dt, substeps, pressureCycles, relax, damp)
+ * plus the slice's grid, emitters and view settings.
+ */
+export interface Params extends PhysicsParams {
   nx: number;
   ny: number;
   domainW: number;
   domainH: number;
-  dt: number;
-  substeps: number;
-  pressureCycles: number;
-
-  tAmb: number;
-  rhAmb: number;
-
-  latentOn: boolean;
-
-  /** Houses and tree trunks block the flow and catch spray (solid mask). */
-  solidObstacles: boolean;
 
   emitters: Emitter[];
   selectedEmitterId: string | null;
@@ -30,9 +26,6 @@ export interface Params {
   burstRemaining: number;
 
   maxDroplets: number;
-
-  relax: number;
-  damp: number;
 
   paused: boolean;
   overlay: number;
@@ -60,30 +53,15 @@ export interface Params {
   stylizedView: boolean;
 }
 
-export function qSat(tC: number): number {
-  if (tC <= -243.0) return 0;
-  const es = 610.94 * Math.exp((17.625 * tC) / (tC + 243.04));
-  const p = 101325.0;
-  return (0.622 * es) / (p - 0.378 * es);
-}
-
 export function defaultParams(): Params {
   const domainW = 32.0;
   const emitters = defaultEmitters(domainW);
   return {
+    ...physicsDefaults('slice'),
     nx: 512,
     ny: 128,
     domainW,
     domainH: 8.0,
-    dt: 1 / 120,
-    substeps: 2,
-    pressureCycles: PRESSURE_CYCLES_DEFAULT,
-
-    tAmb: 30.0,
-    rhAmb: 20,
-
-    latentOn: true,
-    solidObstacles: true,
 
     emitters,
     selectedEmitterId: emitters[0]?.id ?? null,
@@ -93,9 +71,6 @@ export function defaultParams(): Params {
     burstRemaining: 0,
 
     maxDroplets: 200000,
-
-    relax: 1 / 120,
-    damp: 0.02,
 
     paused: false,
     overlay: 2,
@@ -127,5 +102,5 @@ export function cellSize(p: Params): number {
 }
 
 export function qAmb(p: Params): number {
-  return (p.rhAmb / 100) * qSat(p.tAmb);
+  return ambientHumidity(p);
 }

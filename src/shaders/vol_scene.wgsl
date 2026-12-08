@@ -67,7 +67,7 @@ struct VScene {
 @group(0) @binding(4) var<storage, read> wet : array<f32>;
 @group(0) @binding(5) var<storage, read> state : array<f32>;
 @group(0) @binding(6) var<storage, read> scene : VScene;
-@group(0) @binding(7) var<storage, read> drops : array<VDroplet>;
+@group(0) @binding(7) var<storage, read> drops : array<Droplet>;
 @group(0) @binding(9) var<storage, read_write> state_rw : array<f32>;
 @group(1) @binding(0) var depth_tex : texture_depth_2d;
 
@@ -75,24 +75,24 @@ fn dims() -> vec3i { return vec3i(S.n); }
 
 fn sample_vel(pos: vec3f) -> vec3f {
   let n = dims();
-  let t = tri_at(pos, S.h, n);
+  let st = stencil_at(pos, S.h, n);
   var v = vec3f(0.0);
-  for (var c = 0u; c < 8u; c++) { v += tri_weight(t, c) * vel[tri_corner(t, c, n)].xyz; }
+  for (var c = 0u; c < CORNERS; c++) { v += corner_weight(st, c) * vel[cell_idx(corner(st, c), n)].xyz; }
   return v;
 }
 
 fn sample_t(pos: vec3f) -> f32 {
   let n = dims();
-  let t = tri_at(pos, S.h, n);
+  let st = stencil_at(pos, S.h, n);
   var v = 0.0;
-  for (var c = 0u; c < 8u; c++) { v += tri_weight(t, c) * tf[tri_corner(t, c, n)]; }
+  for (var c = 0u; c < CORNERS; c++) { v += corner_weight(st, c) * tf[cell_idx(corner(st, c), n)]; }
   return v;
 }
 
 fn solid_cell(c: vec3i) -> bool {
   let n = dims();
-  if (!vinside(c.x, c.y, c.z, n)) { return false; }
-  return solid[vcell(c.x, c.y, c.z, n)] != 0u;
+  if (!inside(c, n)) { return false; }
+  return solid[cell_idx(c, n)] != 0u;
 }
 
 fn hash01(i: u32, k: u32) -> f32 {
@@ -226,11 +226,11 @@ fn sample_wet(xz: vec2f) -> f32 {
 @fragment
 fn fs_ground(in: GroundOut) -> @location(0) vec4f {
   let p = in.world.xz;
-  let inside = all(p >= vec2f(0.0)) && all(p <= S.domain.xz);
+  let in_yard = all(p >= vec2f(0.0)) && all(p <= S.domain.xz);
   var col = rgb(0x166534u);
   let stripe = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 0.9) * 1.3);
   col = mix(col, rgb(0x14532du), stripe * 0.35);
-  if (inside) {
+  if (in_yard) {
     let w = sample_wet(p);
     col = mix(col, vec3f(0.03, 0.16, 0.22), clamp(w, 0.0, 1.0) * 0.85);
     // Bottom-layer wind: the sheet lightens where the gust runs.
@@ -506,12 +506,12 @@ fn vs_drops(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
   o.uv = vec2f(0.0);
   if (ii >= S.max_drops || !has(F_DROPS)) { return o; }
   let d = drops[ii];
-  if (d.vel_a.w <= 0.0) { return o; } // w: parcel multiplicity, 0 = dead
+  if (d.mult <= 0.0) { return o; } // parcel multiplicity, 0 = dead
   var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
                           vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
-  let c = S.view_proj * vec4f(d.pos_r.xyz, 1.0);
+  let c = S.view_proj * vec4f(d.pos, 1.0);
   // Constant pixel size, slightly larger for large drops.
-  let px = 1.2 + clamp(d.pos_r.w / 4.0e-4, 0.0, 1.5);
+  let px = 1.2 + clamp(d.radius / 4.0e-4, 0.0, 1.5);
   let off = q[vi] * px / vec2f(S.side.y, S.side.z) * 2.0 * c.w;
   o.pos = vec4f(c.xy + off, c.z, c.w);
   o.uv = q[vi];

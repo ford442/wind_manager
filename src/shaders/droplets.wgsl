@@ -1,133 +1,149 @@
-@group(0) @binding(0) var<uniform> P : Params;
+// droplets.wgsl — emit, droplet update and air injection, for the slice
+// (DIM = 2) and the yard volume (DIM = 3). Per drop: the d² evaporation law,
+// latent cooling, semi-implicit Stokes drag with a Reynolds correction, and
+// two-way coupling through fixed-point scatter accumulators. What happens
+// when a drop reaches the ground or a wall is the `SPLASH_VAPORIZES` policy
+// (src/solver/variant.ts).
+
 @group(0) @binding(1) var<storage, read_write> drops : array<Droplet>;
 @group(0) @binding(2) var<storage, read_write> emit_counter : atomic<u32>;
-@group(0) @binding(3) var<storage, read> vel : array<vec2f>;
+@group(0) @binding(3) var<storage, read> vel : array<VelCell>;
 @group(0) @binding(4) var<storage, read> tf : array<f32>;
 @group(0) @binding(5) var<storage, read> qf : array<f32>;
-// Humidity and temperature scatter, interleaved [q, T] per cell.
+// [q, T] per cell, fixed point.
 @group(0) @binding(6) var<storage, read_write> acc_qt : array<atomic<i32>>;
-// Solid mask (0 fluid, id + 1 solid). `update` binds 8 storage buffers, the
-// WebGPU default per-stage limit (see requiredLimits in render/gpuDevice.ts).
+// `update` binds 8 storage buffers, the WebGPU default per-stage limit (see
+// src/sim/limits.ts and volumeLimits in src/volume/main.ts).
 @group(0) @binding(7) var<storage, read> solid : array<u32>;
+// DIM velocity components per cell, fixed point.
 @group(0) @binding(8) var<storage, read_write> acc_m : array<atomic<i32>>;
-// Wetness: nx ground columns, then N_SOLIDS * N_SOLID_FACES wall faces.
+// Wetness slots: slice — nx ground columns, then N_SOLIDS * N_SOLID_FACES wall
+// faces; volume — one per floor cell (floor_slot).
 @group(0) @binding(9) var<storage, read_write> acc_wet : array<atomic<i32>>;
 
-// Per-emitter parameters for this substep. Layout: EMITTER_PARAMS_LAYOUT in
-// src/sim/simParamsUniform.ts (48-byte stride). MAX_EMITTERS is injected by
-// step.ts from src/sim/emitters.ts. `emit` / `air_inject` dispatch with
+// Per-emitter parameters for this substep. `emit` / `air_inject` dispatch with
 // workgroup_id.y = emitter index, so every emitter in one pass reads its own row.
-struct EmitterParams {
-  x      : f32,
-  y      : f32,
-  angle  : f32,
-  spread : f32,
-  speed  : f32,
-  count  : u32,
-  kind   : u32,
-  r_min  : f32,
-  r_max  : f32,
-  seed   : u32,
-  _pad0  : u32,
-  _pad1  : u32,
-};
-@group(0) @binding(10) var<uniform> E : array<EmitterParams, MAX_EMITTERS>;
+@group(0) @binding(10) var<uniform> E : array<Emitter, MAX_EMITTERS>;
 
 fn fixed_pt(v: f32) -> i32 {
   return i32(clamp(round(v), -2.0e9, 2.0e9));
 }
 
-fn deposit(k: i32, w: f32, dq: f32, dtemp: f32, dvel: vec2f) {
+fn deposit_m(k: i32, w: f32, dvel: VecN) {
+  if (w <= 0.0) { return; }
+  for (var a = 0u; a < DIM; a++) {
+    atomicAdd(&acc_m[i32(DIM) * k + i32(a)], fixed_pt(w * dvel[a] * SCALE_M));
+  }
+}
+
+fn deposit(k: i32, w: f32, dq: f32, dtemp: f32, dvel: VecN) {
   if (w <= 0.0) { return; }
   atomicAdd(&acc_qt[2 * k], fixed_pt(w * dq * SCALE_Q));
   atomicAdd(&acc_qt[2 * k + 1], fixed_pt(w * dtemp * SCALE_T));
-  atomicAdd(&acc_m[2 * k], fixed_pt(w * dvel.x * SCALE_M));
-  atomicAdd(&acc_m[2 * k + 1], fixed_pt(w * dvel.y * SCALE_M));
+  deposit_m(k, w, dvel);
 }
 
-fn deposit_m(k: i32, w: f32, dvel: vec2f) {
-  if (w <= 0.0) { return; }
-  atomicAdd(&acc_m[2 * k], fixed_pt(w * dvel.x * SCALE_M));
-  atomicAdd(&acc_m[2 * k + 1], fixed_pt(w * dvel.y * SCALE_M));
+fn deposit_wet(slot: i32, w: f32, amount: f32) {
+  atomicAdd(&acc_wet[slot], fixed_pt(w * amount * SCALE_WET));
 }
 
-fn deposit_wet(i: i32, w: f32, amount: f32) {
-  atomicAdd(&acc_wet[i], fixed_pt(w * amount * SCALE_WET));
+fn corner_fluid(st: Stencil, n: VecNi) -> array<f32, CORNERS> {
+  var f : array<f32, CORNERS>;
+  for (var c = 0u; c < CORNERS; c++) {
+    f[c] = select(1.0, 0.0, solid[cell_idx(corner(st, c), n)] != 0u);
+  }
+  return f;
 }
 
-// Solid id at cell (i, j), or -1 for fluid / outside the grid.
-fn solid_id(i: i32, j: i32) -> i32 {
-  let nx = i32(P.nx);
-  if (i < 0 || j < 0 || i >= nx || j >= i32(P.ny)) { return -1; }
-  return i32(solid[cell_index(i, j, nx)]) - 1;
+// Interpolated scatter that only lands in fluid cells: air inside a house
+// never receives heat, vapor or momentum.
+fn deposit_fluid(pos: VecN, dq: f32, dtemp: f32, dvel: VecN) {
+  let n = grid_n();
+  let st = stencil_at(pos, cell_h(), n);
+  let w = fluid_weights(st, corner_fluid(st, n));
+  for (var c = 0u; c < CORNERS; c++) {
+    deposit(cell_idx(corner(st, c), n), w[c], dq, dtemp, dvel);
+  }
 }
 
-fn solid_at_pos(pos: vec2f) -> i32 {
-  return solid_id(i32(floor(pos.x / P.h)), i32(floor(pos.y / P.h)));
+// Momentum only (air sources): touches acc_m, never acc_qt.
+fn deposit_m_fluid(pos: VecN, dvel: VecN) {
+  let n = grid_n();
+  let st = stencil_at(pos, cell_h(), n);
+  let w = fluid_weights(st, corner_fluid(st, n));
+  for (var c = 0u; c < CORNERS; c++) {
+    deposit_m(cell_idx(corner(st, c), n), w[c], dvel);
+  }
 }
 
-fn corner_fluid(b: Bilin) -> vec4f {
-  return vec4f(
-    select(1.0, 0.0, solid_id(b.i0, b.j0) >= 0), select(1.0, 0.0, solid_id(b.i1, b.j0) >= 0),
-    select(1.0, 0.0, solid_id(b.i0, b.j1) >= 0), select(1.0, 0.0, solid_id(b.i1, b.j1) >= 0),
-  );
+// --- SPLASH_VAPORIZES = true (the slice) ---------------------------------------
+// A drop that lands turns into vapor at once, with 12 % of its latent heat
+// (GROUND_TEMP), and sheds GROUND_SPLASH of its velocity along the surface.
+
+// Ground impact at x: vapor, cooling and splash into the floor row and 40 % of
+// it into the row above, wetness into the ground columns, linear in x. (The
+// splash and wetness carry the column weight twice, as they always have.)
+fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
+  let dq = m_liquid / mcell;
+  var dtemp = 0.0;
+  if (P.latent_on > 0.5) {
+    dtemp = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
+  }
+  var splash = VecN(0.0);
+  splash.x = v.x * GROUND_SPLASH;
+  let n = grid_n();
+  let st = stencil_at(pos, cell_h(), n);
+  for (var c = 0u; c < CORNERS; c++) {
+    if ((c & 2u) != 0u) { continue; } // floor corners: y bit clear
+    let w = lateral_weight(st, c);
+    var g = corner(st, c);
+    g.y = 0;
+    let s = splash * w;
+    deposit(cell_idx(g, n), w, dq, dtemp, s);
+    g.y = 1;
+    deposit(cell_idx(g, n), w * 0.4, dq * 0.4, dtemp * 0.4, s * 0.4);
+    g.y = 0;
+    deposit_wet(floor_slot(g, n), w, wet_amt * w);
+  }
 }
 
-// Bilinear scatter that only lands in fluid cells: air inside a house never
-// receives heat, vapor or momentum.
-fn deposit_fluid(pos: vec2f, dq: f32, dtemp: f32, dvel: vec2f) {
-  let nx = i32(P.nx);
-  let b = bilin_at(pos, P.h, nx, i32(P.ny));
-  let w = fluid_weights(b, corner_fluid(b));
-  deposit(cell_index(b.i0, b.j0, nx), w.x, dq, dtemp, dvel);
-  deposit(cell_index(b.i1, b.j0, nx), w.y, dq, dtemp, dvel);
-  deposit(cell_index(b.i0, b.j1, nx), w.z, dq, dtemp, dvel);
-  deposit(cell_index(b.i1, b.j1, nx), w.w, dq, dtemp, dvel);
-}
-
-fn deposit_m_fluid(pos: vec2f, dvel: vec2f) {
-  let nx = i32(P.nx);
-  let b = bilin_at(pos, P.h, nx, i32(P.ny));
-  let w = fluid_weights(b, corner_fluid(b));
-  deposit_m(cell_index(b.i0, b.j0, nx), w.x, dvel);
-  deposit_m(cell_index(b.i1, b.j0, nx), w.y, dvel);
-  deposit_m(cell_index(b.i0, b.j1, nx), w.z, dvel);
-  deposit_m(cell_index(b.i1, b.j1, nx), w.w, dvel);
-}
-
-// A drop that ends a substep inside a solid: leave its water on the face it
-// struck, like the floor does in `update` (vapor, a little latent cooling,
-// along-surface splash momentum), run some down to the ground, then die.
-// `p_from` is the last fluid position, `p_to` where the drop entered solid `id`.
-fn wall_contact(p_from: vec2f, p_to: vec2f, id: i32, v: vec2f, r: f32, mcell: f32) {
-  let m_liquid = RHO_W * (4.0 / 3.0) * PI * r * r * r;
+// A drop that ends a substep inside a solid leaves its water on the face it
+// struck (vapor, a little latent cooling, splash along the face), runs some
+// down to the ground column at the foot of the wall, then dies. `p_from` is
+// the last fluid position, `p_to` where the drop entered solid `id`. The faces
+// are the slice's: left / right walls and roofs (wall wetness slots).
+fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
   if (m_liquid <= 1.0e-15) { return; }
   let nx = i32(P.nx);
-  let fi = i32(floor(p_from.x / P.h));
-  let fj = i32(floor(p_from.y / P.h));
-  let ti = i32(floor(p_to.x / P.h));
-  let tj = i32(floor(p_to.y / P.h));
+  let h = cell_h();
+  let fc = VecNi(floor(p_from / h));
+  let tc = VecNi(floor(p_to / h));
   // Which face: the axis whose step alone enters the solid. A drop dropping
   // onto a roof or trunk top crosses a horizontal face; one flying into a
   // wall crosses a vertical face.
   var side_hit = abs(p_to.x - p_from.x) * 1.0001 >= abs(p_to.y - p_from.y);
-  if (ti != fi && tj == fj) { side_hit = true; }
-  if (tj != fj && ti == fi) { side_hit = false; }
-  if (ti != fi && tj != fj) {
-    side_hit = solid_id(ti, fj) >= 0 && solid_id(fi, tj) < 0;
+  if (tc.x != fc.x && tc.y == fc.y) { side_hit = true; }
+  if (tc.y != fc.y && tc.x == fc.x) { side_hit = false; }
+  if (tc.x != fc.x && tc.y != fc.y) {
+    var across = fc;
+    across.x = tc.x;
+    var down = fc;
+    down.y = tc.y;
+    side_hit = solid_id(across) >= 0 && solid_id(down) < 0;
   }
 
-  let dq_w = m_liquid / mcell;
-  var dtemp_w = 0.0;
+  let dq = m_liquid / mcell;
+  var dtemp = 0.0;
   if (P.latent_on > 0.5) {
-    dtemp_w = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
+    dtemp = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
   }
-  let wet_amt = clamp(dq_w / 2.0e-4, 0.02, 0.55);
-  var splash = vec2f(v.x * GROUND_SPLASH, 0.0);
+  var splash = VecN(0.0);
+  splash.x = v.x * GROUND_SPLASH;
   let sid = u32(id);
   if (side_hit) {
     // Water runs up/down the wall; the cooled, splashed air leaves along it.
-    splash = vec2f(0.0, v.y * WALL_SPLASH);
+    splash = VecN(0.0);
+    splash.y = v.y * WALL_SPLASH;
     let face = select(1u, 0u, p_to.x > p_from.x);
     deposit_wet(solid_face_slot(nx, sid, face), 1.0 - WALL_DRAIN, wet_amt);
   } else {
@@ -136,20 +152,36 @@ fn wall_contact(p_from: vec2f, p_to: vec2f, id: i32, v: vec2f, r: f32, mcell: f3
     deposit_wet(solid_face_slot(nx, sid, 0u), half_wet, wet_amt);
     deposit_wet(solid_face_slot(nx, sid, 1u), half_wet, wet_amt);
   }
-  deposit_fluid(p_from, dq_w, dtemp_w, splash);
-  deposit_wet(clamp(fi, 0, nx - 1), WALL_DRAIN, wet_amt);
+  deposit_fluid(p_from, dq, dtemp, splash);
+  deposit_wet(clamp(fc.x, 0, nx - 1), WALL_DRAIN, wet_amt);
 }
 
-fn deposit_ground(
-  i: i32, nx: i32, w: f32,
-  dq: f32, dtemp: f32, dvel_h: vec2f, wet_amt: f32,
-) {
-  let k0 = cell_index(i, 0, nx);
-  deposit(k0, w, dq, dtemp, dvel_h);
-  let k1 = cell_index(i, 1, nx);
-  deposit(k1, w * 0.4, dq * 0.4, dtemp * 0.4, dvel_h * 0.4);
-  deposit_wet(i, w, wet_amt);
+// --- SPLASH_VAPORIZES = false (the volume) -------------------------------------
+// Water only wets the ground; apply_wet_evaporate (apply_scatter.wgsl)
+// evaporates it later, limited by the air's saturation deficit. A volume hose
+// lands thousands of drops per second on a few cells: vaporizing them on
+// impact cools the ground without bound.
+
+// Splash momentum into the fluid floor cells and wetness on the floor slots,
+// interpolated along the lateral axes.
+fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
+  let n = grid_n();
+  let st = stencil_at(pos, cell_h(), n);
+  for (var c = 0u; c < CORNERS; c++) {
+    if ((c & 2u) != 0u) { continue; } // floor corners: y bit clear
+    let w = lateral_weight(st, c);
+    if (w <= 0.0) { continue; }
+    var g = corner(st, c);
+    g.y = 0;
+    let k = cell_idx(g, n);
+    if (solid[k] == 0u) {
+      deposit(k, w, 0.0, 0.0, splash);
+    }
+    deposit_wet(floor_slot(g, n), w, wet_amt);
+  }
 }
+
+// --- kernels -----------------------------------------------------------------
 
 @compute @workgroup_size(64)
 fn emit(@builtin(global_invocation_id) gid: vec3u) {
@@ -159,21 +191,11 @@ fn emit(@builtin(global_invocation_id) gid: vec3u) {
   var seed = pcg(em.seed ^ (gid.x * 0x9E3779B9u + 1u));
 
   let slot = atomicAdd(&emit_counter, 1u) % P.max_droplets;
-
-  let a = em.angle + (rand01(&seed) - 0.5) * 2.0 * em.spread;
-  let dir = vec2f(sin(a), cos(a));
+  let dir = emit_dir(em, &seed);
   let speed = em.speed * (0.8 + 0.4 * rand01(&seed));
   let r = em.r_min * pow(em.r_max / em.r_min, rand01(&seed));
-
-  let jx = (rand01(&seed) - 0.5) * 0.04;
-  let jy = (rand01(&seed) - 0.5) * 0.04;
-
-  var d : Droplet;
-  d.pos = vec2f(em.x + jx, em.y + jy);
-  d.vel = dir * speed;
-  d.radius = r;
-  d.alive = 1u;
-  drops[slot] = d;
+  let origin = emit_origin(em, &seed);
+  drops[slot] = new_drop(origin, dir * speed, r, em);
 }
 
 @compute @workgroup_size(128)
@@ -181,134 +203,143 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
   let di = gid.x;
   if (di >= P.max_droplets) { return; }
   var d = drops[di];
-  if (d.alive == 0u) { return; }
+  if (!drop_alive(d)) { return; }
 
-  let nx = i32(P.nx);
-  let ny = i32(P.ny);
+  // Real drops this parcel stands for (1 in the slice).
+  let mult = drop_mult(d);
+  let n = grid_n();
+  let h = cell_h();
+  let pos = d.pos;
+  let vd = d.vel;
+  let radius = d.radius;
 
-  let b = bilin_at(d.pos, P.h, nx, ny);
-  let k00 = cell_index(b.i0, b.j0, nx);
-  let k10 = cell_index(b.i1, b.j0, nx);
-  let k01 = cell_index(b.i0, b.j1, nx);
-  let k11 = cell_index(b.i1, b.j1, nx);
-  let ua = mix(mix(vel[k00], vel[k10], b.fx), mix(vel[k01], vel[k11], b.fx), b.fy);
-  let ta = mix(mix(tf[k00], tf[k10], b.fx), mix(tf[k01], tf[k11], b.fx), b.fy);
-  let qa = mix(mix(qf[k00], qf[k10], b.fx), mix(qf[k01], qf[k11], b.fx), b.fy);
+  let st = stencil_at(pos, h, n);
+  var us : array<VecN, CORNERS>;
+  var ts : array<f32, CORNERS>;
+  var qs : array<f32, CORNERS>;
+  for (var c = 0u; c < CORNERS; c++) {
+    let k = cell_idx(corner(st, c), n);
+    us[c] = narrow(vel[k]);
+    ts[c] = tf[k];
+    qs[c] = qf[k];
+  }
+  let ua = blend_v(st, us);
+  let ta = blend(st, ts);
+  let qa = blend(st, qs);
 
-  let rel = length(ua - d.vel);
-  let re = 2.0 * d.radius * rel / NU_AIR;
+  let rel = length(ua - vd);
+  let re = 2.0 * radius * rel / NU_AIR;
 
   let sh = 2.0 + 0.6 * sqrt(re) * pow(SC_AIR, 1.0 / 3.0);
   let deficit = max(0.0, q_sat(ta) - qa);
   let dr2 = -(2.0 * DV_H2O * sh * RHO_AIR / RHO_W) * deficit;
-  let r_new = sqrt(max(0.0, d.radius * d.radius + dr2 * P.dt));
+  let r_new = sqrt(max(0.0, radius * radius + dr2 * P.dt));
   let dm = RHO_W * (4.0 / 3.0) * PI
-         * max(0.0, d.radius * d.radius * d.radius - r_new * r_new * r_new);
+         * max(0.0, radius * radius * radius - r_new * r_new * r_new);
 
-  var tau = RHO_W * (2.0 * d.radius) * (2.0 * d.radius) / (18.0 * MU_AIR);
+  var tau = RHO_W * (2.0 * radius) * (2.0 * radius) / (18.0 * MU_AIR);
   tau = tau / (1.0 + 0.15 * pow(max(re, 0.0), 0.687));
   tau = max(tau, 1.0e-5);
-  let gvec = vec2f(0.0, -G_ACC);
-  let vel_new = (d.vel + P.dt * (ua / tau + gvec)) / (1.0 + P.dt / tau);
+  var gvec = VecN(0.0);
+  gvec.y = -G_ACC;
+  let vel_new = (vd + P.dt * (ua / tau + gvec)) / (1.0 + P.dt / tau);
 
-  let mcell = RHO_AIR * P.h * P.h;
-  let dq = dm / mcell;
+  let mcell = cell_air_mass();
+  let dq = mult * dm / mcell;
   var dtemp = 0.0;
   if (P.latent_on > 0.5) {
-    dtemp = -(L_VAP * dm) / (mcell * CP_AIR);
+    dtemp = -(L_VAP * mult * dm) / (mcell * CP_AIR);
+  }
+  let m_drop = RHO_W * (4.0 / 3.0) * PI * radius * radius * radius;
+  let dvel = -(mult * m_drop * (vel_new - vd - gvec * P.dt)) / mcell;
+
+  let w = fluid_weights(st, corner_fluid(st, n));
+  for (var c = 0u; c < CORNERS; c++) {
+    deposit(cell_idx(corner(st, c), n), w[c], dq, dtemp, dvel);
   }
 
-  let m_drop = RHO_W * (4.0 / 3.0) * PI * d.radius * d.radius * d.radius;
-  let dvel = -(m_drop * (vel_new - d.vel - gvec * P.dt)) / mcell;
-
-  let w = fluid_weights(b, corner_fluid(b));
-  deposit(k00, w.x, dq, dtemp, dvel);
-  deposit(k10, w.y, dq, dtemp, dvel);
-  deposit(k01, w.z, dq, dtemp, dvel);
-  deposit(k11, w.w, dq, dtemp, dvel);
-
-  let pos_prev = d.pos;
+  let pos_new = pos + vel_new * P.dt;
   d.vel = vel_new;
-  d.pos = d.pos + vel_new * P.dt;
+  d.pos = pos_new;
   d.radius = r_new;
 
-  // Solid contact. Test the midpoint too so a fast drop cannot skip a
-  // two-cell trunk in one substep.
-  var hit = -1;
-  var hit_at = d.pos;
-  let mid = 0.5 * (pos_prev + d.pos);
-  let hit_mid = solid_at_pos(mid);
-  if (hit_mid >= 0) {
-    hit = hit_mid;
-    hit_at = mid;
-  } else {
-    hit = solid_at_pos(d.pos);
+  let m_liquid = mult * RHO_W * (4.0 / 3.0) * PI * r_new * r_new * r_new;
+  let wet_amt = clamp((m_liquid / mcell) / 2.0e-4, 0.02, 0.55);
+
+  // Solid contact (house or trunk). The midpoint is tested too so a fast drop
+  // cannot skip a thin trunk in one substep.
+  let mid = 0.5 * (pos + pos_new);
+  let hit_mid = solid_at(mid);
+  var hit = hit_mid;
+  var hit_at = mid;
+  if (hit_mid < 0) {
+    hit = solid_at(pos_new);
+    hit_at = pos_new;
   }
-  if (hit >= 0 && d.pos.y > 0.0) {
-    var last_fluid = pos_prev;
+  if (hit >= 0 && pos_new.y > 0.0) {
+    var last_fluid = pos;
     if (hit_mid < 0) { last_fluid = mid; }
-    wall_contact(last_fluid, hit_at, hit, vel_new, r_new, mcell);
-    d.alive = 0u;
+    if (SPLASH_VAPORIZES) {
+      vaporize_on_wall(last_fluid, hit_at, hit, vel_new, m_liquid, mcell, wet_amt);
+    } else if (m_liquid > 1.0e-15) {
+      // The water runs down the wall and wets the ground at its foot.
+      wet_ground(last_fluid, VecN(0.0), wet_amt);
+    }
+    kill_drop(&d);
     drops[di] = d;
     return;
   }
 
-  let dom_w = f32(nx) * P.h;
-  let ht = f32(ny) * P.h;
-  let oob = d.pos.y >= ht || d.pos.x <= 0.0 || d.pos.x >= dom_w;
-
-  if (d.pos.y <= 0.0) {
-    let m_liquid = RHO_W * (4.0 / 3.0) * PI * r_new * r_new * r_new;
-    if (m_liquid > 1.0e-15) {
-      let dq_g = m_liquid / mcell;
-      var dtemp_g = 0.0;
-      if (P.latent_on > 0.5) {
-        dtemp_g = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
-      }
-      let splash = vec2f(vel_new.x * GROUND_SPLASH, 0.0);
-      let wet_amt = clamp(dq_g / 2.0e-4, 0.02, 0.55);
-
-      let gx = clamp(d.pos.x / P.h - 0.5, 0.0, f32(nx - 1) - 1.0e-4);
-      let i0 = i32(floor(gx));
-      let i1 = min(i0 + 1, nx - 1);
-      let fx = gx - f32(i0);
-      deposit_ground(i0, nx, 1.0 - fx, dq_g, dtemp_g, splash * (1.0 - fx), wet_amt * (1.0 - fx));
-      deposit_ground(i1, nx, fx, dq_g, dtemp_g, splash * fx, wet_amt * fx);
-    }
-    d.alive = 0u;
-  } else if (r_new < R_KILL || oob) {
-    d.alive = 0u;
+  let dom = VecN(n) * h;
+  var oob = pos_new.y >= dom.y;
+  for (var a = 0u; a < DIM; a++) {
+    if (a != 1u && (pos_new[a] <= 0.0 || pos_new[a] >= dom[a])) { oob = true; }
   }
 
+  if (pos_new.y <= 0.0) {
+    if (m_liquid > 1.0e-15) {
+      if (SPLASH_VAPORIZES) {
+        vaporize_on_ground(pos_new, vel_new, m_liquid, mcell, wet_amt);
+      } else {
+        // Splash: a share of the drop's horizontal momentum per unit cell air
+        // mass (a per-drop GROUND_SPLASH * v at a hose's drop rate runs away
+        // into a ground jet).
+        var horiz = vel_new;
+        horiz.y = 0.0;
+        wet_ground(pos_new, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt);
+      }
+    }
+    kill_drop(&d);
+  } else if (r_new < R_KILL || oob) {
+    kill_drop(&d);
+  }
   drops[di] = d;
 }
 
+// Pure momentum injection: no droplets, mass, humidity or latent heat.
 @compute @workgroup_size(64)
-// Pure momentum injection — no droplets, mass, humidity, or latent heat.
 fn air_inject(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.y >= P.emitter_count) { return; }
   let em = E[gid.y];
   if (em.kind != 1u || gid.x >= em.count) { return; }
   var seed = pcg(em.seed ^ (gid.x * 0x9E3779B9u + 77u));
 
-  let a = em.angle + (rand01(&seed) - 0.5) * 2.0 * em.spread;
-  let dir = vec2f(sin(a), cos(a));
+  let dir = emit_dir(em, &seed);
   let speed = em.speed * (0.75 + 0.5 * rand01(&seed));
   let reach = 0.08 + rand01(&seed) * 0.38;
-  let jx = (rand01(&seed) - 0.5) * 0.05;
-  let jy = (rand01(&seed) - 0.5) * 0.05;
-  let origin = vec2f(em.x + jx, em.y + jy);
-  if (solid_at_pos(origin) >= 0) { return; } // nozzle inside a house
+  let origin = emit_origin(em, &seed);
+  if (solid_at(origin) >= 0) { return; } // nozzle inside a house
 
   // Walk out along the jet in half-cell steps and stop in front of the first
   // solid: an air stream pushes on a wall, it does not reach the far side.
-  var pos = origin;
-  let steps = u32(ceil(reach / (0.5 * P.h)));
+  let step_len = 0.5 * min_h();
+  var at = origin;
+  let steps = u32(ceil(reach / step_len));
   for (var s = 1u; s <= steps; s++) {
-    let next = origin + dir * min(reach, f32(s) * 0.5 * P.h);
-    if (solid_at_pos(next) >= 0) { break; }
-    pos = next;
+    let next = origin + dir * min(reach, f32(s) * step_len);
+    if (solid_at(next) >= 0) { break; }
+    at = next;
   }
 
-  deposit_m_fluid(pos, dir * speed * 0.22);
+  deposit_m_fluid(at, dir * speed * 0.22);
 }

@@ -1,13 +1,16 @@
 import { clampEmitterPosition } from './emitters';
 import { cellSize, type Params } from './params';
-import { PRESSURE_CYCLES_DEFAULT } from './pressure';
+import { clampPhysics, physicsDefaults } from '../physics/params';
 
+const PHYSICS = physicsDefaults('slice');
+
+/** What "Reset advanced" restores: the solver settings and the grid. */
 export const ADVANCED_DEFAULTS = {
-  dt: 1 / 120,
-  substeps: 2,
-  pressureCycles: PRESSURE_CYCLES_DEFAULT,
-  damp: 0.02,
-  relax: 1 / 120,
+  dt: PHYSICS.dt,
+  substeps: PHYSICS.substeps,
+  pressureCycles: PHYSICS.pressureCycles,
+  damp: PHYSICS.damp,
+  relax: PHYSICS.relax,
   domainW: 32.0,
   domainH: 8.0,
   nx: 512,
@@ -53,33 +56,9 @@ export function sanitizeAdvancedParams(
   p.domainW = Math.max(8, Math.min(40, p.domainW));
   p.domainH = Math.max(4, Math.min(12, p.domainH));
 
-  if (p.dt > 1 / 40) {
-    p.dt = 1 / 40;
-    adjusted.push('Timestep capped at 25 ms');
-  }
-  if (p.dt < 1 / 480) {
-    p.dt = 1 / 480;
-    adjusted.push('Timestep raised to ~2.1 ms minimum');
-  }
-
-  p.substeps = Math.max(1, Math.min(8, Math.round(p.substeps)));
-
-  const cycles = p.pressureCycles;
-  p.pressureCycles = Number.isFinite(cycles) ? Math.max(1, Math.min(4, Math.round(cycles))) :
-    PRESSURE_CYCLES_DEFAULT;
-  if (cycles !== p.pressureCycles) adjusted.push(`Pressure cycles set to ${p.pressureCycles}`);
-
-  if (p.damp > 0.12) {
-    p.damp = 0.12;
-    adjusted.push('Damping capped at 0.12');
-  }
-  p.damp = Math.max(0, p.damp);
-
-  if (p.relax > 0.1) {
-    p.relax = 0.1;
-    adjusted.push('T/q relaxation capped at 0.10');
-  }
-  p.relax = Math.max(0.002, p.relax);
+  // Shared physics ranges (src/physics/params.ts): dt, substeps, pressure
+  // cycles, relaxation, damping, ambient T and RH.
+  adjusted.push(...clampPhysics(p, 'slice'));
 
   const h = cellSize(p);
   const cflDt = h / 22;

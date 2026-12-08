@@ -14,7 +14,8 @@
     "verify": "npm run lint && npm run typecheck && npm test && npm run build",
     "check:wgsl": "node scripts/validate-wgsl.mjs",
     "check:volume": "node scripts/volume-acceptance.mjs",
-    "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure"
+    "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure",
+    "parity": "node scripts/parity.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",

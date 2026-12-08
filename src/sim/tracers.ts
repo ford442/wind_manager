@@ -1,8 +1,8 @@
 import { cellSize, type Params } from './params';
-import { compileShaderModule, computePipeline, withValidationScope } from '../render/webgpu';
+import { computePipeline } from '../render/webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
 
-import commonSrc from '../shaders/common.wgsl?raw';
-import tracersSrc from '../shaders/tracers.wgsl?raw';
+import { tracersModule } from '../shaders/modules';
 
 export const TRACER_STRIDE = 32;
 export const TRACER_POOL_CAP = 65536;
@@ -70,10 +70,8 @@ export async function createTracerSystem(device: GPUDevice): Promise<TracerSyste
 }
 
 async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Promise<void> {
-  const module = await compileShaderModule(device, 'tracers', [
-    { name: 'common.wgsl', code: commonSrc },
-    { name: 'tracers.wgsl', code: tracersSrc },
-  ]);
+  const spec = tracersModule();
+  const module = await compileShaderModule(device, spec.name, spec.parts);
 
   const { seedPipe, updatePipe } = await withValidationScope(device, 'tracers', () => ({
     seedPipe: computePipeline(device, {

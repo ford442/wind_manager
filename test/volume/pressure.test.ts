@@ -1,9 +1,8 @@
 // CPU checks of the yard-volume pressure topology (src/volume/pressure.ts)
-// that vol_pressure.wgsl consumes: the operator is the compact face
+// that pressure.wgsl consumes (face projection): the operator is the compact face
 // Laplacian -D_f G_f with the shader's boundary rules, the coarse levels are
 // Galerkin, and the V-cycle the shader runs converges. No solve runs on the
 // CPU in the app.
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { VOLUME_GRIDS, levelDims } from '../../src/volume/grid';
 import {
@@ -16,6 +15,7 @@ import {
   volPressureHierarchy,
   type VolPressureGrid,
 } from '../../src/volume/pressure';
+import { solverPrelude, VOLUME_VARIANT } from '../../src/solver/variant';
 import { at, l2, maxAbs } from '../helpers';
 
 // Node layout: 3 edge weights, diagonal, fluid flag, padding (VOL_PRESSURE_NODE_BYTES = 32).
@@ -23,16 +23,21 @@ const W = 8, DIAG = 6, FLUID = 7;
 
 type Spacing = [number, number, number];
 
-describe('constants shared with vol_pressure.wgsl', () => {
-  // The shader hard-codes the same numbers.
-  const wgsl = readFileSync(new URL('../../src/shaders/vol_pressure.wgsl', import.meta.url), 'utf8');
-  const wgslConst = (name: string) => Number(new RegExp(`const ${name} : f32 = ([0-9.]+);`).exec(wgsl)?.[1]);
+describe('constants shared with pressure.wgsl', () => {
+  // The shader reads them from the volume variant's generated prelude.
+  const prelude = solverPrelude(VOLUME_VARIANT);
+  const wgslConst = (name: string) => Number(new RegExp(`const ${name} : f32 = ([0-9.]+);`).exec(prelude)?.[1]);
 
-  it('VOL_OMEGA matches VOL_PRESSURE_OMEGA', () => {
-    expect(Math.abs(wgslConst('VOL_OMEGA') - VOL_PRESSURE_OMEGA)).toBeLessThan(1e-6);
+  it('MG_OMEGA matches VOL_PRESSURE_OMEGA', () => {
+    expect(Math.fround(wgslConst('MG_OMEGA'))).toBe(Math.fround(VOL_PRESSURE_OMEGA));
   });
-  it('VOL_OVERCORRECT matches VOL_PRESSURE_OVERCORRECT', () => {
-    expect(wgslConst('VOL_OVERCORRECT')).toBe(VOL_PRESSURE_OVERCORRECT);
+  it('MG_OVERCORRECT matches VOL_PRESSURE_OVERCORRECT', () => {
+    expect(wgslConst('MG_OVERCORRECT')).toBe(VOL_PRESSURE_OVERCORRECT);
+  });
+  it('the variant runs the V-cycle checked here', () => {
+    expect(VOLUME_VARIANT.multigrid).toMatchObject({
+      stride: 1, smooths: VOL_PRESSURE_SMOOTHS, coarseSmooths: VOL_PRESSURE_COARSE_SMOOTHS,
+    });
   });
   it('smoothing counts finish in p0 (even)', () => {
     expect(VOL_PRESSURE_SMOOTHS % 2).toBe(0);
@@ -42,7 +47,7 @@ describe('constants shared with vol_pressure.wgsl', () => {
 
 const cells = (level: VolPressureGrid) => level.nx * level.ny * level.nz;
 
-/** A p, as vol_pressure_smooth applies it (positive-direction edges on the lower node). */
+/** A p, as pressure_smooth applies it (positive-direction edges on the lower node). */
 function matrix(level: VolPressureGrid, p: Float64Array): Float64Array {
   const a = new Float32Array(level.nodes);
   const n = cells(level);
@@ -78,7 +83,7 @@ const parentOf = (fine: VolPressureGrid, coarse: VolPressureGrid) => (k: number)
   return ((z >> 1) * coarse.ny + (y >> 1)) * coarse.nx + (x >> 1);
 };
 
-/** The V-cycle vol_pressure runs (vCycle in src/volume/step.ts). */
+/** The V-cycle pressure.wgsl runs (vCycle in src/solver/solver.ts). */
 function cycle(levels: VolPressureGrid[], b: Float64Array, p: Float64Array, index = 0): Float64Array {
   const level = at(levels, index);
   if (index === levels.length - 1) return smooth(level, b, p, VOL_PRESSURE_COARSE_SMOOTHS);
@@ -98,7 +103,7 @@ function cycle(levels: VolPressureGrid[], b: Float64Array, p: Float64Array, inde
   return smooth(level, b, p, VOL_PRESSURE_SMOOTHS);
 }
 
-/** h.x² |G_f p|² over every face vol_project uses (interior fluid faces + the open top). */
+/** h.x² |G_f p|² over every face project_face uses (interior fluid faces + the open top). */
 function faceEnergy(p: Float64Array, solid: Uint32Array, [nx, ny, nz]: Spacing, h: Spacing): number {
   const idx = (x: number, y: number, z: number) => (z * ny + y) * nx + x;
   const fluid = (x: number, y: number, z: number) =>
