@@ -4,6 +4,10 @@ export const PRESSURE_CYCLES_DEFAULT = 2;
 // Even counts leave each level's solution in p0 for restriction and projection.
 export const PRESSURE_SMOOTHS = 2;
 export const PRESSURE_COARSE_SMOOTHS = 12;
+/** Weighted-Jacobi weight of the smoother (the 2D optimum). */
+export const PRESSURE_OMEGA = 2 / 3;
+/** Scale on each prolongated coarse correction (plain correction). */
+export const PRESSURE_OVERCORRECT = 1;
 
 export interface PressureGrid {
   nx: number;

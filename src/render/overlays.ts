@@ -7,8 +7,7 @@ import { blendedColorTarget, opaqueColorTarget, renderPipeline } from './webgpu'
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import type { PassTiming } from '../gpu/profiler';
 
-import commonSrc from '../shaders/common.wgsl?raw';
-import renderSrc from '../shaders/render.wgsl?raw';
+import { sliceRenderModule } from '../shaders/modules';
 
 const RPARAM_BYTES = 64;
 const EMITTER_VIS_BYTES = 32;
@@ -50,10 +49,8 @@ export async function createRenderer(
   tracers: TracerSystem,
   _params: Params,
 ): Promise<Renderer> {
-  const module = await compileShaderModule(device, 'render', [
-    { name: 'common.wgsl', code: commonSrc },
-    { name: 'render.wgsl', code: renderSrc },
-  ]);
+  const spec = sliceRenderModule();
+  const module = await compileShaderModule(device, spec.name, spec.parts);
 
   const {
     overlayPipe,

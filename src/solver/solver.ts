@@ -1,0 +1,394 @@
+import { UniformWriter } from '../sim/uniformWriter';
+import { solverModule } from '../shaders/modules';
+import { compilePasses, PassScheduler, type ComputePass, type Workgroups } from './graph';
+import type { SolverVariant } from './variant';
+
+/** One multigrid level (the finest is the simulation grid). */
+export interface SolverPressureLevel {
+  readonly nx: number;
+  readonly ny: number;
+  /** Absent in 2D. */
+  readonly nz?: number;
+  readonly p0: GPUBuffer;
+  readonly p1: GPUBuffer;
+  readonly rhs: GPUBuffer;
+  readonly graph: GPUBuffer;
+  readonly uniform: GPUBuffer;
+}
+
+/**
+ * The buffers the solver works on; both apps' field sets have this shape.
+ * `vel0/T0/q0` is the current half of the ping-pong: each substep advects
+ * into `vel1/T1/q1` and the solver then swaps the two in place.
+ */
+export interface SolverFields {
+  readonly n: number;
+  vel0: GPUBuffer;
+  vel1: GPUBuffer;
+  T0: GPUBuffer;
+  T1: GPUBuffer;
+  q0: GPUBuffer;
+  q1: GPUBuffer;
+  readonly solid: GPUBuffer;
+  readonly accQT: GPUBuffer;
+  readonly accM: GPUBuffer;
+  /** Wetness slots (one f32 each; the slot count is its size / 4). */
+  readonly wet: GPUBuffer;
+  readonly accWet: GPUBuffer;
+  /** Surface-humidity integral, for `splashVaporizes` variants. */
+  readonly qDep?: GPUBuffer;
+  readonly pressure: readonly SolverPressureLevel[];
+}
+
+export interface SolverDroplets {
+  readonly pool: GPUBuffer;
+  readonly counter: GPUBuffer;
+}
+
+/** Byte layout of one substep's upload slot (params, then the emitter array). */
+export interface SubstepUploadLayout {
+  readonly STRIDE: number;
+  readonly params: number;
+  readonly emitters: number;
+}
+
+export interface SolverOptions {
+  readonly label: string;
+  readonly variant: SolverVariant;
+  readonly paramsBytes: number;
+  readonly emitterBytes: number;
+  readonly upload: SubstepUploadLayout;
+}
+
+/** What a substep dispatches besides the grid passes (from the emitter plan). */
+export interface SubstepDispatch {
+  /** Rows of the emitter array (the `y` workgroup count of emit / air_inject). */
+  readonly entries: number;
+  /** Largest drop count of any water row (0: no `emit`). */
+  readonly maxWater: number;
+  /** Largest parcel count of any air row (0: no `air_inject`). */
+  readonly maxAir: number;
+  /** Drop pool capacity (`update` threads). */
+  readonly maxDroplets: number;
+  readonly pressureCycles: number;
+}
+
+export interface Solver {
+  readonly variant: SolverVariant;
+  /** The live `Params` uniform the kernels read. */
+  readonly params: GPUBuffer;
+  /** Point the solver at a new buffer set (grid rebuild); prebuilds its bind groups. */
+  setFields: (fields: SolverFields, drops: SolverDroplets) => void;
+  /**
+   * The writer for a frame of `substeps` slots: pack slot s at
+   * `s * upload.STRIDE`, then {@link Solver.upload} once.
+   */
+  staging: (substeps: number) => UniformWriter;
+  /** Queue the packed slots (one write per frame, before the frame is submitted). */
+  upload: (substeps: number) => void;
+  /**
+   * Record substep `slot` into `enc`: copy its slot into the live uniforms,
+   * then one compute pass with every stage, then swap the ping-pong halves.
+   */
+  recordSubstep: (
+    enc: GPUCommandEncoder,
+    slot: number,
+    d: SubstepDispatch,
+    timestampWrites?: GPUComputePassTimestampWrites,
+  ) => void;
+}
+
+/** Buffers of one ping-pong parity: read `*0`, advect into `*1`. */
+interface SubstepView {
+  readonly params: GPUBuffer;
+  readonly emitters: GPUBuffer;
+  readonly drops: GPUBuffer;
+  readonly dropCounter: GPUBuffer;
+  readonly vel0: GPUBuffer;
+  readonly T0: GPUBuffer;
+  readonly q0: GPUBuffer;
+  readonly vel1: GPUBuffer;
+  readonly T1: GPUBuffer;
+  readonly q1: GPUBuffer;
+  readonly solid: GPUBuffer;
+  readonly accQT: GPUBuffer;
+  readonly accM: GPUBuffer;
+  readonly wet: GPUBuffer;
+  readonly accWet: GPUBuffer;
+  readonly qDep: GPUBuffer | undefined;
+  /** Finest pressure level: divergence writes its rhs (and p0), project reads p0. */
+  readonly rhs: GPUBuffer;
+  readonly p: GPUBuffer;
+}
+
+/** One multigrid level; `pIn`/`pOut` select the smoother's ping-pong. */
+interface LevelView {
+  readonly level: SolverPressureLevel;
+  readonly coarse: SolverPressureLevel | undefined;
+  readonly pIn: GPUBuffer;
+  readonly pOut: GPUBuffer;
+}
+
+interface SubstepGrid extends SubstepDispatch {
+  readonly n: readonly [number, number, number];
+  readonly cells: number;
+  readonly wetSlots: number;
+}
+
+type Dims = readonly [number, number, number];
+
+const wg1 = (count: number, size: number): number => Math.ceil(count / size);
+
+function need<T>(x: T | undefined, what: string): T {
+  if (x === undefined) throw new Error(`solver: this pass needs ${what}`);
+  return x;
+}
+
+const levelDims = (l: SolverPressureLevel): Dims => [l.nx, l.ny, l.nz ?? 1];
+
+/**
+ * The substep both apps run, as a pass graph: emit → air_inject → update →
+ * apply → wetness → advect → buoyancy → boundaries → divergence → V-cycles →
+ * project. The variant picks the WGSL build (dimension, policies) and the
+ * entry points where the two discretizations differ.
+ */
+export async function createSolver(device: GPUDevice, opts: SolverOptions): Promise<Solver> {
+  const { variant: v, upload: layout } = opts;
+  const [wx, wy, wz] = v.workgroup;
+  const grid = (n: Dims): Workgroups => [Math.ceil(n[0] / wx), Math.ceil(n[1] / wy), Math.ceil(n[2] / wz)];
+
+  const drops = solverModule(v, 'droplets');
+  const scatter = solverModule(v, 'apply_scatter');
+  const advect = solverModule(v, 'advect');
+  const buoyancy = solverModule(v, 'buoyancy');
+  const pressure = solverModule(v, 'pressure');
+
+  type SP = ComputePass<SubstepView, SubstepGrid>;
+  type LP = ComputePass<LevelView, LevelView>;
+  const cellsPass = (name: string, module: SP['module'], entry: string, bindings: SP['bindings']): SP =>
+    ({ name, module, entry, bindings, dispatch: (g) => grid(g.n) });
+
+  const wetPass: SP = v.policies.splashVaporizes
+    ? {
+        name: 'apply_wet', module: scatter, entry: 'apply_wet',
+        bindings: (b) => ({ 0: b.params, 3: b.q0, 7: b.wet, 8: b.accWet, 9: need(b.qDep, 'a qDep buffer') }),
+        dispatch: (g) => [wg1(g.wetSlots, 64)],
+      }
+    : {
+        name: 'apply_wet_evaporate', module: scatter, entry: 'apply_wet_evaporate',
+        bindings: (b) => ({ 0: b.params, 2: b.T0, 3: b.q0, 5: b.solid, 7: b.wet, 8: b.accWet }),
+        dispatch: (g) => [wg1(g.wetSlots, 64)],
+      };
+  const centred = v.projection === 'centred';
+
+  const passes = await compilePasses(device, `${opts.label} compute`, {
+    emit: {
+      name: 'emit', module: drops, entry: 'emit',
+      bindings: (b) => ({ 0: b.params, 10: b.emitters, 1: b.drops, 2: b.dropCounter }),
+      dispatch: (g) => [wg1(g.maxWater, 64), g.entries],
+    } satisfies SP,
+    air: {
+      name: 'air_inject', module: drops, entry: 'air_inject',
+      bindings: (b) => ({ 0: b.params, 10: b.emitters, 7: b.solid, 8: b.accM }),
+      dispatch: (g) => [wg1(g.maxAir, 64), g.entries],
+    } satisfies SP,
+    update: {
+      name: 'update', module: drops, entry: 'update',
+      bindings: (b) => ({
+        0: b.params, 1: b.drops, 3: b.vel0, 4: b.T0, 5: b.q0,
+        6: b.accQT, 7: b.solid, 8: b.accM, 9: b.accWet,
+      }),
+      dispatch: (g) => [wg1(g.maxDroplets, 128)],
+    } satisfies SP,
+    apply: {
+      name: 'apply', module: scatter, entry: 'apply',
+      bindings: (b) => ({ 0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 4: b.accQT, 5: b.solid, 6: b.accM }),
+      dispatch: (g) => [wg1(g.cells, 64)],
+    } satisfies SP,
+    wet: wetPass,
+    advect: cellsPass('advect', advect, 'advect', (b) => ({
+      0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 4: b.vel1, 5: b.T1, 6: b.q1, 7: b.solid,
+    })),
+    // Buoyancy, boundaries and the projection act on the advected half,
+    // which the swap then makes current.
+    buoyancy: cellsPass('buoyancy', buoyancy, 'buoyancy', (b) => ({
+      0: b.params, 1: b.vel1, 2: b.T1, 3: b.q1, 4: b.solid,
+    })),
+    // Edge and wall conditions go before the projection, never after it.
+    boundaries: cellsPass('boundaries', buoyancy, 'boundaries', (b) => ({
+      0: b.params, 1: b.vel1, 2: b.T1, 3: b.q1, 4: b.solid,
+    })),
+    divergence: centred
+      ? cellsPass('divergence_centred', pressure, 'divergence_centred', (b) => ({
+          0: b.params, 1: b.vel1, 2: b.rhs, 4: b.p, 5: b.solid,
+        }))
+      : cellsPass('divergence_face', pressure, 'divergence_face', (b) => ({
+          0: b.params, 1: b.vel1, 2: b.rhs, 5: b.solid,
+        })),
+    project: cellsPass(centred ? 'project_centred' : 'project_face', pressure,
+      centred ? 'project_centred' : 'project_face', (b) => ({
+        0: b.params, 1: b.vel1, 3: b.p, 5: b.solid,
+      })),
+    smooth: {
+      name: 'pressure_smooth', module: pressure, entry: 'pressure_smooth',
+      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.pIn, 4: l.pOut }),
+      dispatch: (l) => grid(levelDims(l.level)),
+    } satisfies LP,
+    restrict: {
+      name: 'restrict_residual', module: pressure, entry: 'restrict_residual',
+      bindings: (l) => ({
+        6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.level.p0,
+        9: need(l.coarse, 'a coarser level').rhs, 10: need(l.coarse, 'a coarser level').p0,
+      }),
+      dispatch: (l) => grid(levelDims(l.level).map((d) => d / 2) as unknown as Dims),
+    } satisfies LP,
+    prolong: {
+      name: 'prolongate', module: pressure, entry: 'prolongate',
+      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 4: l.level.p0, 8: need(l.coarse, 'a coarser level').p0 }),
+      dispatch: (l) => grid(levelDims(l.level)),
+    } satisfies LP,
+  });
+
+  const paramsUniform = device.createBuffer({
+    label: `${opts.label} params`,
+    size: opts.paramsBytes,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const emitterUniform = device.createBuffer({
+    label: `${opts.label} emitters`,
+    size: opts.emitterBytes,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+
+  // Staging ring: one slot per substep in the frame; grows with substeps.
+  let stagingSlots = 0;
+  let staging: GPUBuffer | null = null;
+  let writer: UniformWriter | null = null;
+  function ensureStaging(slots: number): { buffer: GPUBuffer; writer: UniformWriter } {
+    if (!staging || !writer || slots > stagingSlots) {
+      staging?.destroy();
+      stagingSlots = Math.max(slots, 4);
+      const size = stagingSlots * layout.STRIDE;
+      staging = device.createBuffer({
+        label: `${opts.label} upload staging`,
+        size,
+        usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      });
+      writer = new UniformWriter(size);
+    }
+    return { buffer: staging, writer };
+  }
+
+  const scheduler = new PassScheduler(device);
+  let fields: SolverFields | null = null;
+  /** [0]: the current `fields.vel0` is the read side; [1]: swapped. */
+  let views: [SubstepView, SubstepView] | null = null;
+  let parity0Vel: GPUBuffer | null = null;
+  /** Per level: smoother views (p0 → p1, p1 → p0); the restrict / prolong view. */
+  let levels: { smooth: [LevelView, LevelView]; transfer: LevelView }[] = [];
+
+  function setFields(f: SolverFields, d: SolverDroplets): void {
+    fields = f;
+    scheduler.reset();
+    const finest = f.pressure[0];
+    if (!finest) throw new Error('solver: no pressure levels');
+    const view = (vel0: GPUBuffer, vel1: GPUBuffer, T0: GPUBuffer, T1: GPUBuffer, q0: GPUBuffer, q1: GPUBuffer): SubstepView => ({
+      params: paramsUniform, emitters: emitterUniform, drops: d.pool, dropCounter: d.counter,
+      vel0, T0, q0, vel1, T1, q1,
+      solid: f.solid, accQT: f.accQT, accM: f.accM, wet: f.wet, accWet: f.accWet, qDep: f.qDep,
+      rhs: finest.rhs, p: finest.p0,
+    });
+    views = [view(f.vel0, f.vel1, f.T0, f.T1, f.q0, f.q1), view(f.vel1, f.vel0, f.T1, f.T0, f.q1, f.q0)];
+    parity0Vel = f.vel0;
+    levels = f.pressure.map((level, i) => {
+      const coarse = f.pressure[i + 1];
+      return {
+        smooth: [
+          { level, coarse, pIn: level.p0, pOut: level.p1 },
+          { level, coarse, pIn: level.p1, pOut: level.p0 },
+        ],
+        transfer: { level, coarse, pIn: level.p0, pOut: level.p0 },
+      };
+    });
+    // Build every bind group now: none are created inside the substep loop.
+    for (const b of views) {
+      for (const p of substepPasses()) scheduler.bindGroup(p, b);
+    }
+    levels.forEach((l, i) => {
+      for (const s of l.smooth) scheduler.bindGroup(passes.smooth, s);
+      if (i + 1 < levels.length) {
+        scheduler.bindGroup(passes.restrict, l.transfer);
+        scheduler.bindGroup(passes.prolong, l.transfer);
+      }
+    });
+  }
+
+  function substepPasses() {
+    return [
+      passes.emit, passes.air, passes.update, passes.apply, passes.wet,
+      passes.advect, passes.buoyancy, passes.boundaries, passes.divergence, passes.project,
+    ];
+  }
+
+  function swap(f: SolverFields): void {
+    [f.vel0, f.vel1] = [f.vel1, f.vel0];
+    [f.T0, f.T1] = [f.T1, f.T0];
+    [f.q0, f.q1] = [f.q1, f.q0];
+  }
+
+  function vCycle(pass: GPUComputePassEncoder, index: number): void {
+    const l = levels[index]!;
+    const smooth = (count: number) => {
+      for (let i = 0; i < count; i++) scheduler.run(pass, passes.smooth, l.smooth[i % 2]!, l.smooth[i % 2]!);
+    };
+    if (index + 1 >= levels.length) {
+      smooth(v.multigrid.coarseSmooths);
+      return;
+    }
+    smooth(v.multigrid.smooths);
+    scheduler.run(pass, passes.restrict, l.transfer, l.transfer);
+    vCycle(pass, index + 1);
+    scheduler.run(pass, passes.prolong, l.transfer, l.transfer);
+    smooth(v.multigrid.smooths);
+  }
+
+  return {
+    variant: v,
+    params: paramsUniform,
+    setFields,
+    staging: (substeps) => ensureStaging(substeps).writer,
+    upload(substeps) {
+      const { buffer, writer: w } = ensureStaging(substeps);
+      device.queue.writeBuffer(buffer, 0, w.buffer, 0, substeps * layout.STRIDE);
+    },
+    recordSubstep(enc, slot, d, timestampWrites) {
+      if (!fields || !views || !staging) throw new Error('solver: setFields and staging come first');
+      const f = fields;
+      const base = slot * layout.STRIDE;
+      enc.copyBufferToBuffer(staging, base + layout.params, paramsUniform, 0, opts.paramsBytes);
+      enc.copyBufferToBuffer(staging, base + layout.emitters, emitterUniform, 0, opts.emitterBytes);
+
+      const b = f.vel0 === parity0Vel ? views[0] : views[1];
+      const finest = f.pressure[0]!;
+      const g: SubstepGrid = {
+        ...d,
+        n: levelDims(finest),
+        cells: f.n,
+        wetSlots: f.wet.size / 4,
+      };
+      const pass = enc.beginComputePass({
+        label: `${opts.label} substep`,
+        ...(timestampWrites && { timestampWrites }),
+      });
+      if (d.maxWater > 0) scheduler.run(pass, passes.emit, b, g);
+      if (d.maxAir > 0) scheduler.run(pass, passes.air, b, g);
+      for (const p of [passes.update, passes.apply, passes.wet, passes.advect, passes.buoyancy, passes.boundaries, passes.divergence]) {
+        scheduler.run(pass, p, b, g);
+      }
+      for (let i = 0; i < d.pressureCycles; i++) vCycle(pass, 0);
+      scheduler.run(pass, passes.project, b, g);
+      pass.end();
+      swap(f);
+    },
+  };
+}

@@ -1,5 +1,10 @@
-// common.wgsl — shared constants, structs and helpers.
-// Prepended to every other shader at pipeline-creation time.
+// common.wgsl — physical constants and dimension-free helpers (q_sat,
+// virtual temperature, RNG, the slice's 2D index and bilinear sampling for
+// its render passes). Part of every shader module of both apps.
+//
+// The solver's buffer layouts live in the dimension layers (dim2.wgsl for the
+// slice, dim3.wgsl for the yard volume) and its grid helpers in grid.wgsl;
+// src/solver/shaders.ts says how each module is assembled.
 
 const PI      : f32 = 3.14159265359;
 const G_ACC   : f32 = 9.81;
@@ -36,35 +41,6 @@ const N_SOLID_FACES : u32 = 2u;
 const WALL_SPLASH : f32 = 0.3;
 const WALL_DRAIN  : f32 = 0.35;
 
-struct Params {
-  // Global per-substep values. Layout: SIM_PARAMS_LAYOUT in
-  // src/sim/simParamsUniform.ts (64 bytes). Per-emitter data lives in
-  // `EmitterParams` (droplets.wgsl), not here.
-  nx           : u32,
-  ny           : u32,
-  h            : f32,
-  dt           : f32,
-  t_amb        : f32,
-  q_amb        : f32,
-  latent_on    : f32,
-  time         : f32,
-  max_droplets : u32,
-  seed         : u32,
-  relax        : f32,
-  damp         : f32,
-  emitter_count: u32,
-  _pad0        : u32,
-  _pad1        : u32,
-  _pad2        : u32,
-};
-
-struct Droplet {
-  pos    : vec2f,
-  vel    : vec2f,
-  radius : f32,
-  alive  : u32,
-};
-
 struct Tracer {
   pos       : vec2f,
   prev_pos  : vec2f,
@@ -86,22 +62,6 @@ fn cell_index(i: i32, j: i32, nx: i32) -> i32 {
 
 fn solid_face_slot(nx: i32, id: u32, face: u32) -> i32 {
   return nx + i32(id * N_SOLID_FACES + face);
-}
-
-// Bilinear corner weights (w00, w10, w01, w11) with solid corners dropped and
-// the rest renormalized. `fluid` holds 1.0 per fluid corner, same order. All
-// zero when every corner is solid. Callers read the mask from their own binding.
-fn fluid_weights(b: Bilin, fluid: vec4f) -> vec4f {
-  let w = vec4f(
-    (1.0 - b.fx) * (1.0 - b.fy), b.fx * (1.0 - b.fy),
-    (1.0 - b.fx) * b.fy, b.fx * b.fy,
-  ) * fluid;
-  let s = w.x + w.y + w.z + w.w;
-  if (s > 1.0e-6) { return w / s; }
-  // Only corners with ~zero weight are fluid: split evenly among them.
-  let c = fluid.x + fluid.y + fluid.z + fluid.w;
-  if (c > 0.0) { return fluid / c; }
-  return vec4f(0.0);
 }
 
 fn q_sat(t_c: f32) -> f32 {

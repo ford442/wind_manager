@@ -7,11 +7,10 @@ import type { VolumeFields } from './fields';
 import { VOLUME_DOMAIN, spacing } from './grid';
 import type { VolumeParams } from './params';
 import { packVolumeSolids, VOL_SOLID_FLOATS, type VolumeSolids } from './solids';
-import { volumeShaderParts } from './shaderParts';
+import { volumeSceneModule } from '../shaders/modules';
 import type { YardCamera } from './camera';
 import type { PassTiming } from '../gpu/profiler';
 
-import volSceneSrc from '../shaders/vol_scene.wgsl?raw';
 
 /**
  * Draws the yard from the volume's buffers (vol_scene.wgsl). Nothing is read
@@ -85,7 +84,8 @@ export function viewports(p: VolumeParams, w: number, h: number): Viewports {
 
 export async function createYardRenderer(device: GPUDevice, format: GPUTextureFormat): Promise<YardRenderer> {
   if (LAYOUT.trees.length !== N_TREES) throw new Error('vol_scene.wgsl expects 5 trees');
-  const module = await compileShaderModule(device, 'vol_scene', volumeShaderParts('vol_scene', volSceneSrc));
+  const spec = volumeSceneModule();
+  const module = await compileShaderModule(device, spec.name, spec.parts);
 
   const V = GPUShaderStage.VERTEX;
   const F = GPUShaderStage.FRAGMENT;
