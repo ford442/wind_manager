@@ -41,7 +41,7 @@ export const VOL_BYTES = {
   accQT: 8,
   /** `[vx, vy, vz]` fixed-point scatter. */
   accM: 12,
-  /** `VDroplet`: two `vec4f`. */
+  /** `Droplet` in dim3.wgsl: pos, radius, vel, mult (32 bytes). */
   droplet: 32,
   /** `VPressureNode` (src/volume/pressure.ts). */
   pressureNode: 32,

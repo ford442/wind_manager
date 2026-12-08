@@ -15,6 +15,7 @@ import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } 
 import { createYardRenderer, viewports, type YardRenderer } from './scene';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
+import { formatPhysics, physicsRange } from '../ui/physicsRange';
 
 /**
  * Yard volume app (volume.html). One canvas, one command buffer per frame:
@@ -45,7 +46,7 @@ export interface VolumeGpu {
 /** Limits the volume's shaders and buffers depend on (same policy as the slice). */
 function volumeLimits(largest: number, maxDroplets: number): Record<NumericLimit, number> {
   return {
-    // vol_update binds 8 storage buffers; scene vertex/fragment stages bind 7.
+    // `update` (droplets.wgsl) binds 8 storage buffers; scene vertex/fragment stages bind 7.
     maxStorageBuffersPerShaderStage: 8,
     maxStorageBufferBindingSize: largest,
     maxBufferSize: largest,
@@ -312,8 +313,10 @@ function main(): void {
       params.solidObstacles = v;
       writeSolids();
     }),
-    bindRange('tamb', () => params.tAmb, (v) => { params.tAmb = v; }, (v) => `${v} °C`),
-    bindRange('rh', () => params.rhAmb, (v) => { params.rhAmb = v; }, (v) => `${v} %`),
+    bindRange(physicsRange($<HTMLInputElement>('tamb'), 'tAmb').id, () => params.tAmb,
+      (v) => { params.tAmb = v; }, (v) => formatPhysics('tAmb', v)),
+    bindRange(physicsRange($<HTMLInputElement>('rh'), 'rhAmb').id, () => params.rhAmb,
+      (v) => { params.rhAmb = v; }, (v) => formatPhysics('rhAmb', v)),
     bindSelect('grid', () => params.gridId, (v) => {
       const prev = params.gridId;
       params.gridId = v;

@@ -30,7 +30,7 @@ export interface VolumeSolids {
 
 /** Floats per box for `vol_scene.wgsl` `VSolid` (three vec4f). */
 export const VOL_SOLID_FLOATS = 12;
-/** Cells kept clear of the open sides and top (see `vol_boundaries`). */
+/** Cells kept clear of the open sides and top (see `boundaries` in buoyancy.wgsl). */
 const EDGE_CLEAR = 3;
 
 function trunkWidthM(depth: number): number {

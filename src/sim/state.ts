@@ -7,6 +7,7 @@ import {
 } from './emitters';
 import { sanitizeAdvancedParams } from './advanced';
 import { defaultParams, type Params } from './params';
+import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/params';
 
 export const STATE_VERSION = 1;
 const HASH_PREFIX = '#s=';
@@ -23,22 +24,17 @@ export interface SavedEmitter {
   rMaxUm: number;
 }
 
-export interface SavedState {
+/**
+ * A saved slice state / share link. The shared physics fields
+ * (src/physics/params.ts) are optional in the JSON: a missing one takes the
+ * default (links made before obstacles existed get `solidObstacles: true`).
+ */
+export interface SavedState extends PhysicsParams {
   v: typeof STATE_VERSION;
   nx: number;
   ny: number;
   domainW: number;
   domainH: number;
-  dt: number;
-  substeps: number;
-  pressureCycles: number;
-  tAmb: number;
-  rhAmb: number;
-  latentOn: boolean;
-  /** Optional in saved JSON / links made before obstacles existed (default true). */
-  solidObstacles: boolean;
-  relax: number;
-  damp: number;
   overlay: number;
   showArrows: boolean;
   showDroplets: boolean;
@@ -174,16 +170,11 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
     ny: num(o.ny, defs.ny),
     domainW: num(o.domainW, defs.domainW),
     domainH: num(o.domainH, defs.domainH),
-    dt: num(o.dt, defs.dt),
-    substeps: num(o.substeps, defs.substeps),
-    // Older v1 links only have jacobiIters; use the safe multigrid default.
-    pressureCycles: num(o.pressureCycles, defs.pressureCycles),
-    tAmb: num(o.tAmb, defs.tAmb),
-    rhAmb: num(o.rhAmb, defs.rhAmb),
-    latentOn: bool(o.latentOn, defs.latentOn),
-    solidObstacles: bool(o.solidObstacles, defs.solidObstacles),
-    relax: num(o.relax, defs.relax),
-    damp: num(o.damp, defs.damp),
+    // The shared physics, typed by src/physics/params.ts (wrong types and
+    // missing keys take the defaults; applySavedState clamps the ranges).
+    // Older v1 links only have jacobiIters: pressureCycles takes its default,
+    // and links made before obstacles existed get solidObstacles on.
+    ...decodePhysics(o, 'slice'),
     overlay: num(o.overlay, defs.overlay),
     showArrows: bool(o.showArrows, defs.showArrows),
     showDroplets: bool(o.showDroplets, defs.showDroplets),
@@ -216,15 +207,7 @@ export function applySavedState(target: Params, saved: SavedState): ApplyStateRe
   target.ny = saved.ny;
   target.domainW = saved.domainW;
   target.domainH = saved.domainH;
-  target.dt = saved.dt;
-  target.substeps = saved.substeps;
-  target.pressureCycles = saved.pressureCycles;
-  target.tAmb = saved.tAmb;
-  target.rhAmb = saved.rhAmb;
-  target.latentOn = saved.latentOn;
-  target.solidObstacles = saved.solidObstacles;
-  target.relax = saved.relax;
-  target.damp = saved.damp;
+  Object.assign(target, Object.fromEntries(PHYSICS_KEYS.map((k) => [k, saved[k]])));
   target.overlay = saved.overlay;
   target.showArrows = saved.showArrows;
   target.showDroplets = saved.showDroplets;

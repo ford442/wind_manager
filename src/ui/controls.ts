@@ -1,6 +1,7 @@
 import type { Params } from '../sim/params';
 import { syncAdvancedUI } from './advanced';
 import { $, $button, $input } from './dom';
+import { formatPhysics, physicsRange } from './physicsRange';
 
 type SliderParamKey =
   | 'tracerDensity'
@@ -41,6 +42,7 @@ function bindSlider(
 
 function syncSlider(params: Params, id: string, key: SliderParamKey, fmt: (v: number) => string): void {
   const el = $input(id);
+  if (key === 'tAmb' || key === 'rhAmb') physicsRange(el, key);
   const label = $<HTMLElement>(`${id}-val`);
   el.value = String(params[key]);
   label.textContent = fmt(params[key]);
@@ -120,8 +122,10 @@ export function setupControls(
     (v) => (params.showGroundMoisture = v),
   );
 
-  bindSlider(params, 't-amb', 'tAmb', (v) => `${v.toFixed(0)} °C`);
-  bindSlider(params, 'rh-amb', 'rhAmb', (v) => `${v.toFixed(0)} %`);
+  physicsRange($input('t-amb'), 'tAmb');
+  physicsRange($input('rh-amb'), 'rhAmb');
+  bindSlider(params, 't-amb', 'tAmb', (v) => formatPhysics('tAmb', v));
+  bindSlider(params, 'rh-amb', 'rhAmb', (v) => formatPhysics('rhAmb', v));
   bindSlider(params, 'grass-density', 'grassDensity', (v) => `${Math.round(v)} blades`, onGrassDensity);
   bindSlider(params, 'grass-stiffness', 'grassStiffness', (v) => `${(v * 100).toFixed(0)}%`);
 
@@ -171,8 +175,8 @@ export function syncControlsUI(params: Params): void {
   $input('show-wet-ground').checked = params.showWetGround;
   $input('show-ground-moisture').checked = params.showGroundMoisture;
 
-  syncSlider(params, 't-amb', 'tAmb', (v) => `${v.toFixed(0)} °C`);
-  syncSlider(params, 'rh-amb', 'rhAmb', (v) => `${v.toFixed(0)} %`);
+  syncSlider(params, 't-amb', 'tAmb', (v) => formatPhysics('tAmb', v));
+  syncSlider(params, 'rh-amb', 'rhAmb', (v) => formatPhysics('rhAmb', v));
   syncSlider(params, 'grass-density', 'grassDensity', (v) => `${Math.round(v)} blades`);
   syncSlider(params, 'grass-stiffness', 'grassStiffness', (v) => `${(v * 100).toFixed(0)}%`);
 

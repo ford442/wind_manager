@@ -5,6 +5,7 @@ import {
   type AdvancedKey,
 } from '../sim/advanced';
 import type { Params } from '../sim/params';
+import { PHYSICS_SCHEMA, type NumericPhysicsKey } from '../physics/params';
 
 type SliderSpec = {
   id: string;
@@ -15,47 +16,18 @@ type SliderSpec = {
   fmt: (v: number, p: Params) => string;
 };
 
+/** A slider for one of the shared physics settings: range, step and format from the schema. */
+const physics = (id: string, key: AdvancedKey & NumericPhysicsKey): SliderSpec => {
+  const s = PHYSICS_SCHEMA[key];
+  return { id, key, min: s.min, max: s.max, step: s.step, fmt: (v) => s.format(v) };
+};
+
 const SLIDERS: SliderSpec[] = [
-  {
-    id: 'adv-dt',
-    key: 'dt',
-    min: 1 / 480,
-    max: 1 / 40,
-    step: 1 / 480,
-    fmt: (v) => `${(v * 1000).toFixed(2)} ms`,
-  },
-  {
-    id: 'adv-substeps',
-    key: 'substeps',
-    min: 1,
-    max: 8,
-    step: 1,
-    fmt: (v) => `${v}`,
-  },
-  {
-    id: 'adv-pressure',
-    key: 'pressureCycles',
-    min: 1,
-    max: 4,
-    step: 1,
-    fmt: (v) => `${v}`,
-  },
-  {
-    id: 'adv-damp',
-    key: 'damp',
-    min: 0,
-    max: 0.12,
-    step: 0.005,
-    fmt: (v) => v.toFixed(3),
-  },
-  {
-    id: 'adv-relax',
-    key: 'relax',
-    min: 0.002,
-    max: 0.1,
-    step: 0.002,
-    fmt: (v) => `${v.toFixed(3)} /s`,
-  },
+  physics('adv-dt', 'dt'),
+  physics('adv-substeps', 'substeps'),
+  physics('adv-pressure', 'pressureCycles'),
+  physics('adv-damp', 'damp'),
+  physics('adv-relax', 'relax'),
   {
     id: 'adv-domain-w',
     key: 'domainW',
@@ -109,10 +81,18 @@ function showMessages(warnings: string[], adjusted: string[], extra?: string): v
   el.classList.toggle('has-warn', warnings.length > 0 || adjusted.length > 0 || !!extra);
 }
 
+/** The input's range comes from the spec (before any value is written: a value is snapped to the step). */
+function applyRange(el: HTMLInputElement, spec: SliderSpec): void {
+  el.min = String(spec.min);
+  el.max = String(spec.max);
+  el.step = String(spec.step);
+}
+
 export function syncAdvancedUI(params: Params): void {
   for (const spec of SLIDERS) {
     const el = document.getElementById(spec.id) as HTMLInputElement;
     const label = document.getElementById(spec.id + '-val')!;
+    applyRange(el, spec);
     const val = params[spec.key];
     el.value = String(val);
     label.textContent = spec.fmt(val, params);
@@ -135,6 +115,7 @@ export function setupAdvanced(
   for (const spec of SLIDERS) {
     const el = document.getElementById(spec.id) as HTMLInputElement;
     const label = document.getElementById(spec.id + '-val')!;
+    applyRange(el, spec);
     el.addEventListener('input', () => {
       const raw = parseFloat(el.value);
       const value =

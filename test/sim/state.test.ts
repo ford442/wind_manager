@@ -144,4 +144,15 @@ describe('applySavedState', () => {
     expect(result.needsGridRebuild).toBe(true);
     expect(result.adjusted.length).toBeGreaterThan(0);
   });
+
+  it('pulls out-of-range physics from a link into the shared ranges and says so', () => {
+    const parsed = parseSavedState({ ...serializeState(defaultParams()), tAmb: 500, rhAmb: -1, substeps: 40 });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    const target = defaultParams();
+    const result = applySavedState(target, parsed.state);
+    expect([target.tAmb, target.rhAmb, target.substeps]).toEqual([45, 5, 8]);
+    expect(result.adjusted).toEqual(expect.arrayContaining([
+      'Ambient temperature capped at 45 °C', 'Ambient humidity raised to 5 %', 'Substeps capped at 8',
+    ]));
+  });
 });

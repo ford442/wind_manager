@@ -1,6 +1,5 @@
-import { qSat } from '../sim/params';
 import { MAX_EMITTERS } from '../sim/emitters';
-import { VOL_PRESSURE_CYCLES } from './pressure';
+import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
 import { LAYOUT } from '../render/sceneData';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
 
@@ -39,17 +38,9 @@ export type ViewMode = 'yard' | 'side' | 'split';
 export type CameraMode = 'orbit' | 'walk';
 export type SideField = 'temp' | 'speed';
 
-export interface VolumeParams {
+/** The shared physics (src/physics/params.ts) plus the yard's grid, sources and view. */
+export interface VolumeParams extends PhysicsParams {
   gridId: string;
-  dt: number;
-  substeps: number;
-  pressureCycles: number;
-  tAmb: number;
-  rhAmb: number;
-  latentOn: boolean;
-  solidObstacles: boolean;
-  relax: number;
-  damp: number;
   maxDroplets: number;
   emitters: VolumeEmitter[];
   paused: boolean;
@@ -121,16 +112,8 @@ export function defaultHose(): VolumeEmitter {
 
 export function defaultVolumeParams(): VolumeParams {
   return {
+    ...physicsDefaults('volume'),
     gridId: DEFAULT_VOLUME_GRID,
-    dt: 1 / 120,
-    substeps: 2,
-    pressureCycles: VOL_PRESSURE_CYCLES,
-    tAmb: 32,
-    rhAmb: 18,
-    latentOn: true,
-    solidObstacles: true,
-    relax: 1 / 120,
-    damp: 0.02,
     maxDroplets: VOLUME_MAX_DROPLETS,
     emitters: [defaultHose()],
     paused: false,
@@ -155,7 +138,7 @@ export function volumeSpacing(p: VolumeParams): [number, number, number] {
 }
 
 export function volumeQAmb(p: VolumeParams): number {
-  return (p.rhAmb / 100) * qSat(p.tAmb);
+  return ambientHumidity(p);
 }
 
 /** Keep a source inside the yard and above the floor. */
@@ -225,7 +208,7 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
 
 export const VOLUME_EMITTER_LIMIT = MAX_EMITTERS;
 
-/** Mean drop mass (kg) for radii log-uniform in [rMin, rMax] (how `vol_emit` samples them). */
+/** Mean drop mass (kg) for radii log-uniform in [rMin, rMax] (how `emit` in droplets.wgsl samples them). */
 export function meanDropMass(em: VolumeEmitter): number {
   const a = em.rMinUm * 1e-6;
   const b = em.rMaxUm * 1e-6;

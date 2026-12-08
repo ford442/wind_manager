@@ -1,10 +1,11 @@
-import { cellSize, qAmb, type Params } from './params';
+import { cellSize, type Params } from './params';
+import { writePhysicsUniform } from '../physics/params';
 import { MAX_EMITTERS, type Emitter } from './emitters';
 import type { UniformWriter } from './uniformWriter';
 
 /**
  * GPU uniform `Params` — global per-substep values shared by every sim kernel.
- * Must match `struct Params` in `src/shaders/common.wgsl`. Total **64 bytes**.
+ * Must match `struct Params` in `src/shaders/dim2.wgsl`. Total **64 bytes**.
  *
  * | Offset | WGSL field     | Type | CPU source                          |
  * |-------:|----------------|------|-------------------------------------|
@@ -13,7 +14,7 @@ import type { UniformWriter } from './uniformWriter';
  * |      8 | h              | f32  | `cellSize(params)`                  |
  * |     12 | dt             | f32  | `params.dt`                         |
  * |     16 | t_amb          | f32  | `params.tAmb`                       |
- * |     20 | q_amb          | f32  | `qAmb(params)`                      |
+ * |     20 | q_amb          | f32  | `ambientHumidity(params)`           |
  * |     24 | latent_on      | f32  | `params.latentOn ? 1 : 0`           |
  * |     28 | time           | f32  | simulation time (s)                 |
  * |     32 | max_droplets   | u32  | `params.maxDroplets`                |
@@ -41,7 +42,7 @@ export const SIM_PARAMS_LAYOUT = {
 } as const;
 
 /**
- * One element of `E : array<EmitterParams, MAX_EMITTERS>` in `droplets.wgsl`.
+ * One element of `E : array<Emitter, MAX_EMITTERS>` in `droplets.wgsl` (`struct Emitter` in `dim2.wgsl`).
  * Stride **48 bytes** (uniform array stride must be a multiple of 16).
  *
  * | Offset | WGSL field | Type | CPU source                         |
@@ -110,15 +111,10 @@ export function packSimParams(
   w.u32(base + L.nx, params.nx);
   w.u32(base + L.ny, params.ny);
   w.f32(base + L.h, cellSize(params));
-  w.f32(base + L.dt, params.dt);
-  w.f32(base + L.tAmb, params.tAmb);
-  w.f32(base + L.qAmb, qAmb(params));
-  w.f32(base + L.latentOn, params.latentOn ? 1 : 0);
+  writePhysicsUniform(w, base, L, params);
   w.f32(base + L.time, simTime);
   w.u32(base + L.maxDroplets, params.maxDroplets);
   w.u32(base + L.seed, seed);
-  w.f32(base + L.relax, params.relax);
-  w.f32(base + L.damp, params.damp);
   w.u32(base + L.emitterCount, emitterCount);
 }
 
