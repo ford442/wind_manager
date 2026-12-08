@@ -3,13 +3,9 @@ import type { Droplets } from '../sim/droplets';
 import type { Fields } from '../sim/fields';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { tracerPoolSize, type TracerSystem } from '../sim/tracers';
-import {
-  blendedColorTarget,
-  compileShaderModule,
-  opaqueColorTarget,
-  renderPipeline,
-  withValidationScope,
-} from './webgpu';
+import { blendedColorTarget, opaqueColorTarget, renderPipeline } from './webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
+import type { PassTiming } from '../gpu/profiler';
 
 import commonSrc from '../shaders/common.wgsl?raw';
 import renderSrc from '../shaders/render.wgsl?raw';
@@ -33,6 +29,8 @@ export interface Renderer {
     canvasW: number,
     canvasH: number,
     drawAfter?: (pass: GPURenderPassEncoder) => void,
+    /** Optional GPU timestamps around this render pass. */
+    timing?: PassTiming,
   ) => void;
 }
 
@@ -207,7 +205,7 @@ export async function createRenderer(
   return {
     rebuildBindGroups,
 
-    draw(enc, view, p, f, canvasW, canvasH, drawAfter) {
+    draw(enc, view, p, f, canvasW, canvasH, drawAfter, timing) {
       let o = 0;
       dv.setUint32(o, p.nx, true); o += 4;
       dv.setUint32(o, p.ny, true); o += 4;
@@ -248,6 +246,7 @@ export async function createRenderer(
           storeOp: 'store',
           clearValue: { r: 0.03, g: 0.04, b: 0.06, a: 1 },
         }],
+        ...(timing && { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.begin, endOfPassWriteIndex: timing.end } }),
       });
 
       pass.setPipeline(overlayPipe);

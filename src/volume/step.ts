@@ -1,6 +1,8 @@
 import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
-import { compileShaderModule, withValidationScope, workgroups1d } from '../render/webgpu';
+import { workgroups1d } from '../render/webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
+import { passTimestamps, type PassTiming } from '../gpu/profiler';
 import { volumeShaderParts } from './shaderParts';
 import { VOL_PRESSURE_COARSE_SMOOTHS, VOL_PRESSURE_SMOOTHS } from './pressure';
 import type { VolumeFields } from './fields';
@@ -32,12 +34,6 @@ export interface VolumeSim {
    * pass (`begin`) and the end of the last (`end`).
    */
   step: (p: VolumeParams, enc: GPUCommandEncoder, timing?: PassTiming) => void;
-}
-
-export interface PassTiming {
-  querySet: GPUQuerySet;
-  begin: number;
-  end: number;
 }
 
 interface Parity {
@@ -308,14 +304,7 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
       }
       device.queue.writeBuffer(buffer, 0, w.buffer, 0, n * VOL_SUBSTEP_LAYOUT.STRIDE);
       for (let s = 0; s < n; s++) {
-        const writes: GPUComputePassTimestampWrites | undefined = timing && (s === 0 || s === n - 1)
-          ? {
-            querySet: timing.querySet,
-            ...(s === 0 && { beginningOfPassWriteIndex: timing.begin }),
-            ...(s === n - 1 && { endOfPassWriteIndex: timing.end }),
-          }
-          : undefined;
-        recordSubstep(enc, p, buffer, s, plans[s]!, writes);
+        recordSubstep(enc, p, buffer, s, plans[s]!, passTimestamps(timing, s === 0, s === n - 1));
         swap();
       }
       time += n * p.dt;

@@ -1,11 +1,11 @@
-import { GpuLimitError, requestGpuDeviceWithLimits, type NumericLimit } from '../render/gpuDevice';
-import { configureWebGPUCanvas, getWebGPUContext } from '../render/webgpu';
-import { setupCanvasResize } from '../render/canvasSize';
+import { GpuLimitError, requestGpuDeviceWithLimits, type GpuContext, type NumericLimit } from '../gpu/device';
+import { GpuApp, type FrameContext, type GpuAppState } from '../gpu/app';
+import { formatSpanTimes } from '../gpu/profiler';
+import { bindGpuStatusPanel } from '../gpu/statusPanel';
 import { YardCamera } from './camera';
 import { createVolumeFields, type VolumeFields } from './fields';
 import {
   VOLUME_GRIDS, checkVolumeBuffers, formatBytes, gridById, largestVolumeBuffer, volumeBufferTable,
-  type BufferRow,
 } from './grid';
 import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, defaultVolumeParams, waterEmitter, waterFlowGs,
@@ -14,13 +14,17 @@ import {
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
 import { createYardRenderer, viewports, type YardRenderer } from './scene';
 import { createVolumeSim, type VolumeSim } from './step';
+import { installVolumeHarness } from './harness';
 
 /**
  * Yard volume app (volume.html). One canvas, one command buffer per frame:
  * solver substeps, tree-sway update, opaque yard pass, raymarch + side view.
+ * Parameters, camera and UI live for the page's lifetime; the GPU side is a
+ * `VolumeGpu` that `GpuApp` builds on start and again after a device loss.
  *
  * `?harness` renders into an offscreen texture, does not start the frame loop
- * and exposes `window.__wmVolume` for scripts/volume-acceptance.mjs.
+ * and exposes `window.__wmVolume` (src/volume/harness.ts) for
+ * scripts/volume-acceptance.mjs and scripts/parity.mjs.
  */
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -29,11 +33,13 @@ const $ = <T extends HTMLElement>(id: string): T => {
   return el as T;
 };
 
-function fail(msg: string): void {
-  const el = $('gpu-error');
-  el.style.display = 'block';
-  el.querySelector('.msg')!.textContent = msg;
-  $('hud').textContent = 'unavailable';
+/** Every GPU resource of the yard volume on one device. */
+export interface VolumeGpu {
+  device: GPUDevice;
+  fields: VolumeFields;
+  sim: VolumeSim;
+  renderer: YardRenderer;
+  probe: ProbeBuffers;
 }
 
 /** Limits the volume's shaders and buffers depend on (same policy as the slice). */
@@ -51,217 +57,155 @@ function volumeLimits(largest: number, maxDroplets: number): Record<NumericLimit
   };
 }
 
-interface HarnessApi {
-  params: VolumeParams;
-  bufferTable: () => BufferRow[];
-  applyPreset: (id: string) => void;
-  set: (patch: Partial<VolumeParams>) => Promise<void>;
-  reset: () => void;
-  /** Advance `frames` frames (solver + scene update + draw), then wait for the GPU. */
-  run: (frames: number) => Promise<void>;
-  probe: () => Promise<VolumeProbe>;
-  snapshot: () => Promise<string>;
-  adapter: () => string;
-  /** Raw readback of the current velocity (xyz + pad) and temperature, for debugging. */
-  dump: () => Promise<Record<string, number[]>>;
-}
-
-declare global {
-  interface Window { __wmVolume?: HarnessApi; __wmVolumeError?: string }
-}
-
-/** Two timestamp pairs (solver, scene), resolved and read back every ~30 frames. */
-function createGpuTimer(device: GPUDevice) {
-  const querySet = device.createQuerySet({ type: 'timestamp', count: 4 });
-  const resolveBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-  const readBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  let frame = 0;
-  let pending = false;
-  let solverTimed = false;
-  return {
-    solver: { querySet, begin: 0, end: 1 },
-    scene: { querySet, begin: 2, end: 3 },
-    ready: () => !pending && ++frame % 30 === 0,
-    resolve(enc: GPUCommandEncoder, withSolver: boolean) {
-      solverTimed = withSolver;
-      enc.resolveQuerySet(querySet, 0, 4, resolveBuf, 0);
-      enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 32);
-      pending = true;
-    },
-    read(done: (ms: { solver: number; scene: number }) => void) {
-      if (!pending || readBuf.mapState !== 'unmapped') return;
-      readBuf.mapAsync(GPUMapMode.READ).then(() => {
-        const t = new BigInt64Array(readBuf.getMappedRange().slice(0));
-        readBuf.unmap();
-        pending = false;
-        const ms = (a: bigint, b: bigint) => Math.max(0, Number(b - a) / 1e6);
-        done({ solver: solverTimed ? ms(t[0]!, t[1]!) : 0, scene: ms(t[2]!, t[3]!) });
-      }).catch(() => { pending = false; });
-    },
-  };
-}
-
-async function init(): Promise<void> {
-  const harness = new URLSearchParams(location.search).has('harness');
-  const params = defaultVolumeParams();
-  const camera = new YardCamera();
-
-  let running = false;
-  let raf = 0;
+/**
+ * Ask for buffer limits that fit the largest offered grid, so the grid select
+ * can switch without a new device; if the adapter cannot, settle for the
+ * selected grid. Every buffer of the selected grid is checked before anything
+ * is allocated.
+ */
+async function requestVolumeDevice(params: VolumeParams): Promise<GpuContext> {
   const largest = largestVolumeBuffer(params.maxDroplets);
-  let adapterInfo = '';
-  const gpu = await requestGpuDeviceWithLimits(
-    volumeLimits(largest, params.maxDroplets),
-    (limits) => {
-      // Every buffer of the selected grid, checked before anything is allocated.
+  try {
+    return await requestGpuDeviceWithLimits(volumeLimits(largest, params.maxDroplets), (limits) => {
       const problem = checkVolumeBuffers(volumeBufferTable(gridById(params.gridId), params.maxDroplets), limits);
       if (problem) throw new GpuLimitError(problem.limit, problem.row.bytes, problem.available);
-    },
-  ).catch(async (e: unknown) => {
-    // The largest offered grid may not fit: retry with the selected grid only.
+    });
+  } catch (e) {
     if (!(e instanceof GpuLimitError) || e.limit !== 'maxStorageBufferBindingSize' && e.limit !== 'maxBufferSize') throw e;
     const own = Math.max(...volumeBufferTable(gridById(params.gridId), params.maxDroplets).map((r) => r.bytes));
     if (own >= largest) throw e;
     return requestGpuDeviceWithLimits(volumeLimits(own, params.maxDroplets));
-  });
-  const device = gpu.device;
-  adapterInfo = `${gpu.adapter.info?.vendor ?? ''} ${gpu.adapter.info?.architecture ?? ''} ${gpu.adapter.info?.description ?? ''}`.trim();
-  device.lost.then((info) => fail(`GPU device lost (${info.reason}). Reload the page.`));
-  device.addEventListener('uncapturederror', (ev: GPUUncapturedErrorEvent) => {
-    console.error('[wind_manager volume] WebGPU error:', ev.error.message);
-    window.__wmVolumeError = ev.error.message;
-    stop();
-    fail(`GPU error: ${ev.error.message}`);
-  });
-
-  const canvas = $<HTMLCanvasElement>('c');
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  let context: GPUCanvasContext | null = null;
-  let offscreen: GPUTexture | null = null;
-  if (harness) {
-    // Headless SwiftShader cannot present a canvas; draw into a texture instead.
-    canvas.width = 960;
-    canvas.height = 600;
-    offscreen = device.createTexture({
-      size: [canvas.width, canvas.height], format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-    });
-  } else {
-    context = getWebGPUContext(canvas);
-    configureWebGPUCanvas(context, device, format);
-    setupCanvasResize({
-      container: canvas.parentElement as HTMLElement,
-      canvases: [canvas],
-      onResize: () => configureWebGPUCanvas(context!, device, format),
-    });
   }
+}
 
-  let fields: VolumeFields = createVolumeFields(device, params);
-  const sim: VolumeSim = await createVolumeSim(device, fields);
-  const renderer: YardRenderer = await createYardRenderer(device, offscreen ? 'rgba8unorm' : format);
-  let probeBufs: ProbeBuffers = createProbeBuffers(device, fields, params.maxDroplets);
+async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, params: VolumeParams): Promise<VolumeGpu> {
+  const fields = createVolumeFields(device, params);
+  const sim = await createVolumeSim(device, fields);
+  const renderer = await createYardRenderer(device, format);
+  const probe = createProbeBuffers(device, fields, params.maxDroplets);
+  return { device, fields, sim, renderer, probe };
+}
+
+function destroyVolumeGpu(r: VolumeGpu): void {
+  r.fields.destroy();
+  r.probe.destroy();
+  r.renderer.destroy();
+}
+
+function main(): void {
+  const harness = new URLSearchParams(location.search).has('harness');
+  const params = defaultVolumeParams();
+  const camera = new YardCamera();
+  const canvas = $<HTMLCanvasElement>('c');
+
+  const app: GpuApp<VolumeGpu> = new GpuApp<VolumeGpu>({
+    label: 'wind_manager volume',
+    canvas,
+    container: canvas.parentElement as HTMLElement,
+    offscreen: harness ? { width: 960, height: 600 } : null,
+    limits: () => volumeLimits(largestVolumeBuffer(params.maxDroplets), params.maxDroplets),
+    requestDevice: () => requestVolumeDevice(params),
+    // GPU time of the solver substeps and of the scene. This is the number to
+    // read for "interactive at the budget" on real hardware (frame ms alone
+    // includes vsync waits).
+    spans: ['solver', 'scene'],
+    build: (gpu, format) => buildVolumeGpu(gpu.device, format, params),
+    destroy: destroyVolumeGpu,
+    onReady: () => {
+      // A new device starts from t = 0 with the current parameters.
+      probe = null;
+      reset();
+      renderBufferTable();
+    },
+    frame: recordFrame,
+    afterFrame: afterFrame,
+    onState: onAppState,
+    onGpuError: (_kind, message) => {
+      window.__wmVolumeError = message;
+      return 'stop';
+    },
+  });
+  const showPanel = bindGpuStatusPanel($('gpu-error'), app);
+
+  function onAppState(state: GpuAppState, message: string): void {
+    showPanel(state, message);
+    if (state === 'failed') {
+      window.__wmVolumeError = message;
+      $('hud').textContent = 'unavailable';
+    } else if (state === 'recovering') {
+      $('hud').textContent = 'recovering GPU…';
+    } else if (state === 'idle' && harness) {
+      $('hud').textContent = 'harness';
+    }
+  }
 
   function reset(): void {
-    sim.reset(params);
-    renderer.reset();
+    app.resources?.sim.reset(params);
+    app.resources?.renderer.reset();
   }
 
+  /** Reallocate the grid buffers for `params.gridId`; false (and nothing changed) if they do not fit. */
   function rebuildGrid(): boolean {
+    const r = app.resources;
+    if (!r) return true; // the next build uses the new grid
     const table = volumeBufferTable(gridById(params.gridId), params.maxDroplets);
-    const problem = checkVolumeBuffers(table, device.limits);
+    const problem = checkVolumeBuffers(table, r.device.limits);
     if (problem) {
       alert(`${problem.row.name} needs ${formatBytes(problem.row.bytes)}; this device allows ${formatBytes(problem.available)} (${problem.limit}).`);
       return false;
     }
-    fields.destroy();
-    probeBufs.destroy();
-    fields = createVolumeFields(device, params);
-    probeBufs = createProbeBuffers(device, fields, params.maxDroplets);
-    sim.setFields(fields);
+    r.fields.destroy();
+    r.probe.destroy();
+    r.fields = createVolumeFields(r.device, params);
+    r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
+    r.sim.setFields(r.fields);
     reset();
     renderBufferTable();
     return true;
   }
 
-  reset();
+  function writeSolids(): void {
+    const r = app.resources;
+    r?.fields.writeSolids(r.device.queue, params);
+  }
 
   // --- Frame ----------------------------------------------------------------
 
-  let last = performance.now();
-  let fpsT = last;
-  let fpsN = 0;
-  let fps = 0;
-  let frameMs = 0;
   let probe: VolumeProbe | null = null;
-
-  // GPU time of the solver substeps and of the scene, when the adapter has
-  // timestamp queries. This is the number to read for "interactive at the
-  // budget" on real hardware (frame ms alone includes vsync waits).
-  const gpuTimer = gpu.timestampQuery ? createGpuTimer(device) : null;
-  let gpuMs: { solver: number; scene: number } | null = null;
   let probeBusy = false;
   let lastProbe = 0;
 
-  function recordFrame(dt: number): GPUCommandEncoder {
-    const enc = device.createCommandEncoder({ label: 'vol frame' });
-    const timed = gpuTimer?.ready() ?? false;
-    if (!params.paused) sim.step(params, enc, timed ? gpuTimer!.solver : undefined);
-    const target = offscreen ? offscreen.createView() : context!.getCurrentTexture().createView();
-    renderer.draw({
-      enc, target, width: canvas.width, height: canvas.height, fields, params, camera,
-      time: sim.time, dt: params.paused ? 0 : dt, timing: timed ? gpuTimer!.scene : undefined,
+  /** Each frame advances `substeps × dt` of sim time; the scene animates by the same step. */
+  function recordFrame(r: VolumeGpu, f: FrameContext): void {
+    handleWalkKeys(f.dt);
+    if (!params.paused) r.sim.step(params, f.enc, f.timing('solver'));
+    r.renderer.draw({
+      enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
+      time: r.sim.time, dt: params.paused ? 0 : params.substeps * params.dt, timing: f.timing('scene'),
     });
-    if (timed) gpuTimer!.resolve(enc, !params.paused);
-    return enc;
   }
 
-  function frame(): void {
-    if (!running) return;
+  function afterFrame(r: VolumeGpu): void {
     const now = performance.now();
-    const dt = Math.min(0.05, (now - last) / 1000);
-    frameMs = frameMs * 0.9 + (now - last) * 0.1;
-    last = now;
-    handleWalkKeys(dt);
-    device.queue.submit([recordFrame(params.substeps * params.dt).finish()]);
-    gpuTimer?.read((ms) => { gpuMs = ms; });
-    fpsN++;
-    if (now - fpsT > 500) {
-      fps = (fpsN * 1000) / (now - fpsT);
-      fpsN = 0;
-      fpsT = now;
-    }
     if (!probeBusy && now - lastProbe > 1000 && !params.paused) {
       probeBusy = true;
       lastProbe = now;
-      probeVolume(device, probeBufs, fields, renderer.state, params, sim.time)
-        .then((r) => { probe = r; })
-        .catch((e: unknown) => console.warn('probe failed', e))
+      probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time)
+        .then((p) => { if (app.resources === r) probe = p; })
+        // A probe in flight when the device is lost fails; only report live ones.
+        .catch((e: unknown) => { if (app.resources === r) console.warn('probe failed', e); })
         .finally(() => { probeBusy = false; });
     }
-    renderHud();
-    raf = requestAnimationFrame(frame);
+    renderHud(r);
   }
 
-  function start(): void {
-    if (running || harness || document.hidden) return;
-    running = true;
-    last = performance.now();
-    raf = requestAnimationFrame(frame);
-  }
-  function stop(): void {
-    running = false;
-    cancelAnimationFrame(raf);
-  }
-  document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
-
-  function renderHud(): void {
-    const g = fields.grid;
+  function renderHud(r: VolumeGpu): void {
+    const g = r.fields.grid;
+    const { fps, frameMs } = app.stats;
     const lines = [
-      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · t = ${sim.time.toFixed(1)} s`,
+      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · t = ${r.sim.time.toFixed(1)} s`,
       `grid ${g.nx}×${g.ny}×${g.nz} · latent ${params.latentOn ? 'ON' : 'OFF'} · ${params.pressureCycles} V-cycles`,
-      gpuMs
-        ? `GPU: solver ${gpuMs.solver.toFixed(2)} ms · scene ${gpuMs.scene.toFixed(2)} ms`
-        : (gpuTimer ? 'GPU: timing…' : 'GPU timing unavailable (no timestamp-query)'),
+      `GPU: ${formatSpanTimes(app.profiler)}${app.generation > 1 ? ` · device #${app.generation}` : ''}`,
     ];
     if (probe) {
       const p = probe;
@@ -366,7 +310,7 @@ async function init(): Promise<void> {
     bindCheck('latent', () => params.latentOn, (v) => { params.latentOn = v; }),
     bindCheck('solids', () => params.solidObstacles, (v) => {
       params.solidObstacles = v;
-      fields.writeSolids(device.queue, params);
+      writeSolids();
     }),
     bindRange('tamb', () => params.tAmb, (v) => { params.tAmb = v; }, (v) => `${v} °C`),
     bindRange('rh', () => params.rhAmb, (v) => { params.rhAmb = v; }, (v) => `${v} %`),
@@ -455,10 +399,12 @@ async function init(): Promise<void> {
   }
 
   function renderBufferTable(): void {
-    const rows = volumeBufferTable(fields.grid, params.maxDroplets);
-    const lim = device.limits.maxStorageBufferBindingSize;
-    $('buffer-table').innerHTML = `<table>${rows.map((r) =>
-      `<tr><td>${r.name}</td><td class="num${r.bytes > lim ? ' bad' : ''}">${formatBytes(r.bytes)}</td></tr>`).join('')}
+    const r = app.resources;
+    if (!r) return;
+    const rows = volumeBufferTable(r.fields.grid, params.maxDroplets);
+    const lim = r.device.limits.maxStorageBufferBindingSize;
+    $('buffer-table').innerHTML = `<table>${rows.map((row) =>
+      `<tr><td>${row.name}</td><td class="num${row.bytes > lim ? ' bad' : ''}">${formatBytes(row.bytes)}</td></tr>`).join('')}
       <tr><td>maxStorageBufferBindingSize</td><td class="num">${formatBytes(lim)}</td></tr></table>`;
   }
 
@@ -467,82 +413,10 @@ async function init(): Promise<void> {
     renderEmitterFields();
   }
   syncUi();
-  renderBufferTable();
 
-  if (harness) {
-    window.__wmVolume = {
-      params,
-      bufferTable: () => volumeBufferTable(fields.grid, params.maxDroplets),
-      applyPreset,
-      async set(patch) {
-        const gridChanged = patch.gridId !== undefined && patch.gridId !== params.gridId;
-        const solidsChanged = patch.solidObstacles !== undefined && patch.solidObstacles !== params.solidObstacles;
-        Object.assign(params, patch);
-        if (gridChanged) rebuildGrid();
-        else if (solidsChanged) fields.writeSolids(device.queue, params);
-        await device.queue.onSubmittedWorkDone();
-      },
-      reset,
-      async run(frames) {
-        for (let i = 0; i < frames; i++) {
-          device.queue.submit([recordFrame(params.substeps * params.dt).finish()]);
-          if (i % 8 === 7) await device.queue.onSubmittedWorkDone();
-        }
-        await device.queue.onSubmittedWorkDone();
-      },
-      probe: () => probeVolume(device, probeBufs, fields, renderer.state, params, sim.time),
-      async snapshot() {
-        const w = canvas.width, h = canvas.height;
-        const bpr = Math.ceil((w * 4) / 256) * 256;
-        const buf = device.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        const enc = device.createCommandEncoder();
-        enc.copyTextureToBuffer({ texture: offscreen! }, { buffer: buf, bytesPerRow: bpr }, [w, h]);
-        device.queue.submit([enc.finish()]);
-        await buf.mapAsync(GPUMapMode.READ);
-        const src = new Uint8Array(buf.getMappedRange());
-        const img = new ImageData(w, h);
-        for (let y = 0; y < h; y++) img.data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4);
-        buf.unmap();
-        buf.destroy();
-        const c2 = document.createElement('canvas');
-        c2.width = w;
-        c2.height = h;
-        c2.getContext('2d')!.putImageData(img, 0, 0);
-        return c2.toDataURL('image/png');
-      },
-      adapter: () => adapterInfo,
-      async dump() {
-        const read = async (src: GPUBuffer, bytes: number, u32 = false) => {
-          const b = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-          const enc = device.createCommandEncoder();
-          enc.copyBufferToBuffer(src, 0, b, 0, bytes);
-          device.queue.submit([enc.finish()]);
-          await b.mapAsync(GPUMapMode.READ);
-          const m = b.getMappedRange();
-          const out = Array.from(u32 ? new Uint32Array(m) : new Float32Array(m));
-          b.destroy();
-          return out;
-        };
-        const lv = fields.pressure[0]!;
-        return {
-          vel: await read(fields.vel0, fields.n * 16),
-          T: await read(fields.T0, fields.n * 4),
-          q: await read(fields.q0, fields.n * 4),
-          p: await read(lv.p0, fields.n * 4),
-          wet: await read(fields.wet, fields.grid.nx * fields.grid.nz * 4),
-          emitted: await read(fields.dropCounter, 4, true),
-          rhs: await read(lv.rhs, fields.n * 4),
-          solid: await read(fields.solid, fields.n * 4, true),
-        };
-      },
-    };
-  } else {
-    start();
-  }
+  window.addEventListener('beforeunload', () => app.dispose());
+  if (harness) installVolumeHarness(app, params, { applyPreset, reset, rebuildGrid, writeSolids });
+  void app.start();
 }
 
-init().catch((e: unknown) => {
-  console.error(e);
-  window.__wmVolumeError = e instanceof Error ? e.message : String(e);
-  fail(e instanceof Error ? e.message : String(e));
-});
+main();

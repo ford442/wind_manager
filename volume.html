@@ -60,6 +60,7 @@
     td.num { text-align: right; }
     td.bad { color: var(--bad); }
     #gpu-error { display: none; padding: 12px; border: 1px solid var(--bad); border-radius: 8px; margin-bottom: 12px; color: #fecaca; }
+    #gpu-error .restart { margin-left: 8px; }
     details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
   </style>
 </head>
@@ -77,7 +78,7 @@
         the ground. Blue haze is the temperature field ray-marched through the volume; the strip below is the side
         view at the hose's z, drawn like the slice app.</p>
     </header>
-    <div id="gpu-error"><strong>WebGPU unavailable.</strong> <span class="msg"></span></div>
+    <div id="gpu-error" role="alert"><strong class="title">WebGPU unavailable.</strong> <span class="msg"></span> <button class="restart" type="button" hidden>Restart GPU</button></div>
     <div class="layout">
       <div>
         <div class="canvas-wrap">

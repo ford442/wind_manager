@@ -5,14 +5,12 @@ import { SOLID_WET_SLOTS, type Fields } from './fields';
 import type { Droplets } from './droplets';
 import type { TracerSystem } from './tracers';
 import {
-  compileShaderModule,
   computePipeline,
-  withValidationScope,
   workgroups1d,
   workgroups2d,
-  type WgslPart,
   type Workgroup2D,
 } from '../render/webgpu';
+import { compileShaderModule, withValidationScope, type WgslPart } from '../gpu/shader';
 import {
   EMITTER_ARRAY_BYTES,
   SIM_PARAMS_LAYOUT,
@@ -21,6 +19,7 @@ import {
   type EmitterDispatch,
 } from './simParamsUniform';
 import { UniformWriter } from './uniformWriter';
+import { passTimestamps, type PassTiming } from '../gpu/profiler';
 import { PRESSURE_SMOOTHS, PRESSURE_COARSE_SMOOTHS } from './pressure';
 
 // Static shader imports via Vite (inlined at build/dev time)
@@ -41,9 +40,11 @@ export interface Sim {
   /**
    * Record every substep of one frame into `enc` (nothing is submitted here).
    * Uniform/staging uploads are issued with `queue.writeBuffer` before return,
-   * so the caller just finishes and submits `enc` once.
+   * so the caller just finishes and submits `enc` once. `timing` (optional)
+   * gets a timestamp at the start of the first substep pass and the end of
+   * the last.
    */
-  step: (p: Params, enc: GPUCommandEncoder) => void;
+  step: (p: Params, enc: GPUCommandEncoder, timing?: PassTiming) => void;
 }
 
 /** Bind groups that depend on which half of the vel/T/q ping-pong is current. */
@@ -398,6 +399,7 @@ export async function createSim(
     stagingBuffer: GPUBuffer,
     slot: number,
     plan: SubstepPlan,
+    timestampWrites?: GPUComputePassTimestampWrites,
   ): void {
     const slotBase = slot * SUBSTEP_UPLOAD_LAYOUT.STRIDE;
     enc.copyBufferToBuffer(
@@ -416,7 +418,10 @@ export async function createSim(
     );
 
     const bg = fields.vel0 === parity0Vel ? parity[0] : parity[1];
-    const pass: GPUComputePassEncoder = enc.beginComputePass({ label: 'sim substep' });
+    const pass: GPUComputePassEncoder = enc.beginComputePass({
+      label: 'sim substep',
+      ...(timestampWrites && { timestampWrites }),
+    });
 
     if (plan.waterCount > 0) {
       pass.setPipeline(pipes.emit);
@@ -493,7 +498,7 @@ export async function createSim(
       }
     },
 
-    step(p: Params, enc: GPUCommandEncoder): void {
+    step(p: Params, enc: GPUCommandEncoder, timing?: PassTiming): void {
       const substeps = p.substeps;
       const { buffer, writer } = ensureStaging(substeps);
       const plans: SubstepPlan[] = [];
@@ -515,7 +520,7 @@ export async function createSim(
 
       tracers?.begin();
       for (let s = 0; s < substeps; s++) {
-        recordSubstep(enc, p, buffer, s, plans[s]!);
+        recordSubstep(enc, p, buffer, s, plans[s]!, passTimestamps(timing, s === 0, s === substeps - 1));
         swapAdvectBuffers();
         // Tracers ride the velocity this substep produced.
         if (tracers && p.showTracers) {

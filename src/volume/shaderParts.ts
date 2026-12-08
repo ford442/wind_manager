@@ -1,5 +1,5 @@
 import { MAX_EMITTERS } from '../sim/emitters';
-import type { WgslPart } from '../render/webgpu';
+import type { WgslPart } from '../gpu/shader';
 
 import commonSrc from '../shaders/common.wgsl?raw';
 import volCommonSrc from '../shaders/vol_common.wgsl?raw';

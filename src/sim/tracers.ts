@@ -1,5 +1,6 @@
 import { cellSize, type Params } from './params';
-import { compileShaderModule, computePipeline, withValidationScope } from '../render/webgpu';
+import { computePipeline } from '../render/webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
 
 import commonSrc from '../shaders/common.wgsl?raw';
 import tracersSrc from '../shaders/tracers.wgsl?raw';

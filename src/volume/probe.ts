@@ -1,4 +1,4 @@
-import { createReadbackBuffer, readMappedBuffer } from '../render/webgpu';
+import { createReadbackBuffer, readMappedBuffer } from '../gpu/readback';
 import type { VolumeFields } from './fields';
 import { heroTree, volumeSpacing, type VolumeParams } from './params';
 import { volProjectedDivergence } from './pressure';

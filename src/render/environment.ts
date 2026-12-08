@@ -4,12 +4,8 @@ import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
 import { LAYOUT } from './sceneData';
 import { N_SOLIDS, SOLID_DEF_FLOATS, packSolidDefs, type SolidLayout } from '../sim/solids';
-import {
-  blendedColorTarget,
-  compileShaderModule,
-  withValidationScope,
-  workgroups1d,
-} from './webgpu';
+import { blendedColorTarget, workgroups1d } from './webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
 
 import commonSrc from '../shaders/common.wgsl?raw';
 import environmentSrc from '../shaders/environment.wgsl?raw';

@@ -5,7 +5,7 @@
 // Why this exists: `createSim`, `initTracerPipelines` and `createRenderer` do not
 // feed a .wgsl file to the GPU on its own. Each one joins [generated prelude?,
 // common.wgsl, <shader>.wgsl] with "\n" (see compileShaderModule in
-// src/render/webgpu.ts). A validator that parses files one at a time rejects every
+// src/gpu/shader.ts). A validator that parses files one at a time rejects every
 // entry point for missing `Params` and helpers, so this script rebuilds the same
 // joined text and validates that. It needs no GPU and no browser.
 //
@@ -139,8 +139,8 @@ function checkManifest() {
   }
 
   // compileShaderModule joins parts with "\n"; this script must do the same.
-  if (!/\.join\('\\n'\)/.test(read(join(ROOT, 'src/render/webgpu.ts')))) {
-    fail("compileShaderModule in src/render/webgpu.ts no longer joins parts with '\\n'; update compose() here");
+  if (!/\.join\('\\n'\)/.test(read(join(ROOT, 'src/gpu/shader.ts')))) {
+    fail("compileShaderModule in src/gpu/shader.ts no longer joins parts with '\\n'; update compose() here");
   }
 }
 
@@ -164,7 +164,7 @@ function compose(m, emitters) {
 const lineCount = (s) => s.split('\n').length;
 
 /**
- * 1-based line in the joined module -> `part:line` (mirror of locate() in webgpu.ts).
+ * 1-based line in the joined module -> `part:line` (mirror of locate() in src/gpu/shader.ts).
  * @param {{ name: string, code: string }[]} parts
  * @param {number} line
  */

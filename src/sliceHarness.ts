@@ -1,0 +1,119 @@
+import type { Params } from './sim/params';
+import { SOLID_WET_SLOTS } from './sim/fields';
+import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
+import type { ApplyStateResult } from './sim/state';
+import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
+import { readBufferOnce } from './gpu/readback';
+import type { GpuApp } from './gpu/app';
+import type { SliceGpu } from './main';
+
+/**
+ * `?harness` API of the slice (`window.__wmSlice`), the counterpart of the
+ * yard volume's `window.__wmVolume`. The page renders offscreen and never
+ * starts a frame loop: frames advance only through `run`. Used by
+ * scripts/parity.mjs (captures and device-loss checks).
+ */
+export interface SliceHarnessApi {
+  params: Params;
+  presets: () => string[];
+  applyPreset: (id: string) => Promise<void>;
+  set: (patch: Partial<Params>) => Promise<void>;
+  reset: () => Promise<void>;
+  /** Advance `frames` frames (fixed 1/60 s wall clock each), then wait for the GPU. */
+  run: (frames: number) => Promise<void>;
+  /** Raw readback of the current fields. */
+  dump: () => Promise<Record<string, number[]>>;
+  diagnostics: () => Promise<{
+    minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean;
+  }>;
+  snapshot: () => Promise<string>;
+  adapter: () => string;
+  /** Destroy the device as a driver reset would; resolves once the app has rebuilt. */
+  loseDevice: () => Promise<void>;
+  /** GpuApp state and device generation (1 after start, +1 per recovery). */
+  status: () => { state: string; generation: number };
+}
+
+declare global {
+  interface Window { __wmSlice?: SliceHarnessApi; __wmSliceError?: string }
+}
+
+interface SliceHooks {
+  applySimulationChanges: (result?: ApplyStateResult) => void;
+  resetSim: () => void;
+}
+
+export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks: SliceHooks): void {
+  const res = (): SliceGpu => {
+    if (!app.resources) throw new Error(`slice harness: no GPU resources (state ${app.state})`);
+    return app.resources;
+  };
+  const settle = () => res().device.queue.onSubmittedWorkDone();
+  const read = async (src: GPUBuffer, bytes: number, kind: 'f32' | 'u32' = 'f32'): Promise<number[]> => {
+    const data = await readBufferOnce(res().device, src, bytes);
+    return Array.from(kind === 'u32' ? new Uint32Array(data) : new Float32Array(data));
+  };
+
+  const api: SliceHarnessApi = {
+    params,
+    presets: () => SIM_PRESETS.map((pr) => pr.id),
+    async applyPreset(id) {
+      const preset = getPreset(id);
+      if (!preset) throw new Error(`unknown preset ${id}`);
+      applyPreset(params, preset);
+      hooks.applySimulationChanges();
+      await settle();
+    },
+    async set(patch) {
+      const prev = { nx: params.nx, ny: params.ny, solid: params.solidObstacles };
+      Object.assign(params, patch);
+      if (params.nx !== prev.nx || params.ny !== prev.ny) {
+        hooks.applySimulationChanges({ needsGridRebuild: true, warnings: [], adjusted: [] });
+      } else if (params.solidObstacles !== prev.solid) {
+        const r = res();
+        r.sim.getFields().writeSolids(r.device.queue, params);
+      }
+      await settle();
+    },
+    async reset() {
+      hooks.resetSim();
+      await settle();
+    },
+    run: (frames) => app.run(frames, 1 / 60),
+    async dump() {
+      const r = res();
+      const f = r.sim.getFields();
+      const n = f.n;
+      return {
+        vel: await read(f.vel0, n * 8),
+        T: await read(f.T0, n * 4),
+        q: await read(f.q0, n * 4),
+        p: await read(f.p0, n * 4),
+        wet: await read(f.wet, (params.nx + SOLID_WET_SLOTS) * 4),
+        qDep: await read(f.qDep, params.nx * 4),
+        emitted: await read(r.drops.counter, 4, 'u32'),
+      };
+    },
+    async diagnostics() {
+      const r = res();
+      const s = await sampleFieldDiagnostics(r.device, r.diagnostics, r.sim.getFields(), r.drops);
+      return {
+        minT: s.minTemperature, maxT: s.maxTemperature, maxSpeed: Math.sqrt(s.maxSpeedSquared),
+        maxDivergence: s.maxDivergence, emitted: s.emitted, finite: !s.hasNaN,
+      };
+    },
+    snapshot: () => app.snapshot(),
+    adapter: () => {
+      const info = app.gpu?.adapter.info;
+      return `${info?.vendor ?? ''} ${info?.description ?? ''}`.trim();
+    },
+    async loseDevice() {
+      await app.loseDevice();
+    },
+    status: () => ({ state: app.state, generation: app.generation }),
+  };
+
+  // Publish once the first device is ready (scripts wait for `__wmSlice`);
+  // a start that fails publishes `__wmSliceError` instead.
+  void app.whenGeneration(1).then(() => { window.__wmSlice = api; });
+}

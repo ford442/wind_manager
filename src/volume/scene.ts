@@ -2,14 +2,14 @@ import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
 import { LAYOUT } from '../render/sceneData';
 import { N_SOLIDS } from '../sim/solids';
-import { compileShaderModule, withValidationScope } from '../render/webgpu';
+import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import type { VolumeFields } from './fields';
 import { VOLUME_DOMAIN, spacing } from './grid';
 import type { VolumeParams } from './params';
 import { packVolumeSolids, VOL_SOLID_FLOATS, type VolumeSolids } from './solids';
 import { volumeShaderParts } from './shaderParts';
 import type { YardCamera } from './camera';
-import type { PassTiming } from './step';
+import type { PassTiming } from '../gpu/profiler';
 
 import volSceneSrc from '../shaders/vol_scene.wgsl?raw';
 
