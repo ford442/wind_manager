@@ -63,7 +63,7 @@ interface HarnessApi {
   snapshot: () => Promise<string>;
   adapter: () => string;
   /** Raw readback of the current velocity (xyz + pad) and temperature, for debugging. */
-  dump: () => Promise<{ vel: number[]; T: number[]; p: number[]; rhs: number[]; solid: number[] }>;
+  dump: () => Promise<Record<string, number[]>>;
 }
 
 declare global {
@@ -527,7 +527,10 @@ async function init(): Promise<void> {
         return {
           vel: await read(fields.vel0, fields.n * 16),
           T: await read(fields.T0, fields.n * 4),
+          q: await read(fields.q0, fields.n * 4),
           p: await read(lv.p0, fields.n * 4),
+          wet: await read(fields.wet, fields.grid.nx * fields.grid.nz * 4),
+          emitted: await read(fields.dropCounter, 4, true),
           rhs: await read(lv.rhs, fields.n * 4),
           solid: await read(fields.solid, fields.n * 4, true),
         };

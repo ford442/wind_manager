@@ -1,7 +1,7 @@
 import type { Params } from './sim/params';
 import { defaultParams } from './sim/params';
 import type { Fields } from './sim/fields';
-import { createFields } from './sim/fields';
+import { createFields, SOLID_WET_SLOTS } from './sim/fields';
 import type { Droplets } from './sim/droplets';
 import { createDroplets } from './sim/droplets';
 import type { TracerSystem } from './sim/tracers';
@@ -26,12 +26,41 @@ import { setupShare } from './ui/share';
 import { setupHelp } from './ui/help';
 import { applySavedState, loadStateFromHash, type ApplyStateResult } from './sim/state';
 import { tickBurst } from './sim/burst';
+import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import { createEnvironmentRenderer, type EnvironmentRenderer } from './render/environment';
 import { setupCanvasResize } from './render/canvasSize';
 import { requestGpuDevice, type GpuContext } from './render/gpuDevice';
 import { $, $button, setText, setTextClass } from './ui/dom';
 
 const DIAG_INTERVAL = 30;
+
+/**
+ * `?harness`: render into an offscreen texture, do not start the frame loop,
+ * and expose `window.__wmSlice` for scripts/parity.mjs (as the yard volume's
+ * `window.__wmVolume`). Frames advance only when the script calls `run`.
+ */
+interface SliceHarnessApi {
+  params: Params;
+  presets: () => string[];
+  applyPreset: (id: string) => Promise<void>;
+  set: (patch: Partial<Params>) => Promise<void>;
+  reset: () => Promise<void>;
+  /** Advance `frames` frames (fixed 1/60 s wall clock each), then wait for the GPU. */
+  run: (frames: number) => Promise<void>;
+  /** Raw readback of the current fields. */
+  dump: () => Promise<Record<string, number[]>>;
+  diagnostics: () => Promise<{ minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean }>;
+  snapshot: () => Promise<string>;
+  adapter: () => string;
+}
+
+declare global {
+  interface Window { __wmSlice?: SliceHarnessApi; __wmSliceError?: string }
+}
+
+const HARNESS = new URLSearchParams(location.search).has('harness');
+const HARNESS_SIZE = [1200, 400] as const;
+const HARNESS_FORMAT: GPUTextureFormat = 'rgba8unorm';
 
 function fail(msg: string): void {
   const el = document.getElementById('gpu-error');
@@ -173,9 +202,21 @@ async function init(): Promise<void> {
 
   const canvas = $<HTMLCanvasElement>('c');
   const canvasWrap = document.querySelector('.canvas-wrap') as HTMLElement;
-  const gpuContext: GPUCanvasContext = getWebGPUContext(canvas);
-  const format: GPUTextureFormat = navigator.gpu.getPreferredCanvasFormat();
-  configureWebGPUCanvas(gpuContext, device, format);
+  let gpuContext: GPUCanvasContext | null = null;
+  let offscreen: GPUTexture | null = null;
+  let format: GPUTextureFormat = navigator.gpu.getPreferredCanvasFormat();
+  if (HARNESS) {
+    // Headless SwiftShader cannot present a canvas; draw into a texture instead.
+    [canvas.width, canvas.height] = HARNESS_SIZE;
+    format = HARNESS_FORMAT;
+    offscreen = device.createTexture({
+      size: [canvas.width, canvas.height], format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+  } else {
+    gpuContext = getWebGPUContext(canvas);
+    configureWebGPUCanvas(gpuContext, device, format);
+  }
 
   fields = createFields(device, params);
   drops = createDroplets(device, params);
@@ -192,13 +233,16 @@ async function init(): Promise<void> {
     share.notifyChange();
   });
 
-  cleanupCanvasResize = setupCanvasResize({
-    container: canvasWrap,
-    canvases: [canvas],
-    onResize: () => {
-      configureWebGPUCanvas(gpuContext, device!, format);
-    },
-  });
+  if (gpuContext) {
+    const ctx = gpuContext;
+    cleanupCanvasResize = setupCanvasResize({
+      container: canvasWrap,
+      canvases: [canvas],
+      onResize: () => {
+        configureWebGPUCanvas(ctx, device!, format);
+      },
+    });
+  }
 
   resetSim();
   gpuReady = true;
@@ -243,6 +287,27 @@ async function init(): Promise<void> {
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
 
+    recordFrame(dt);
+
+    framesSinceFps++;
+    if (now - lastFps > 500) {
+      setText('fps', ((framesSinceFps * 1000) / (now - lastFps)).toFixed(0));
+      framesSinceFps = 0;
+      lastFps = now;
+    }
+    setText('sim-time', `${sim.time.toFixed(1)} s`);
+
+    if (sim.frame % DIAG_INTERVAL === 0 && !diagBusy && !params.paused) {
+      runDiagnostics().catch((error: unknown) => {
+        console.error('diagnostics failed', error);
+      });
+    }
+    rafId = requestAnimationFrame(frame);
+  }
+
+  /** Record and submit one frame (wall-clock step `dt` for bursts and the scene). */
+  function recordFrame(dt: number): void {
+    if (!sim || !renderer || !env || !fields || !device) return;
     // One command buffer per frame: sim substeps (+ tracers), environment
     // state update, then the field + environment render pass. The environment
     // binds the post-step velocity buffer directly; nothing is mapped.
@@ -259,9 +324,10 @@ async function init(): Promise<void> {
     renderer.rebuildBindGroups(currentFields);
     env.update(enc, params, currentFields, sim.time, dt, canvas.width, canvas.height);
     const stylized = env;
+    const target = offscreen ? offscreen.createView() : gpuContext!.getCurrentTexture().createView();
     renderer.draw(
       enc,
-      gpuContext.getCurrentTexture().createView(),
+      target,
       params,
       currentFields,
       canvas.width,
@@ -269,21 +335,6 @@ async function init(): Promise<void> {
       (pass) => stylized.draw(pass, params),
     );
     device.queue.submit([enc.finish()]);
-
-    framesSinceFps++;
-    if (now - lastFps > 500) {
-      setText('fps', ((framesSinceFps * 1000) / (now - lastFps)).toFixed(0));
-      framesSinceFps = 0;
-      lastFps = now;
-    }
-    setText('sim-time', `${sim.time.toFixed(1)} s`);
-
-    if (sim.frame % DIAG_INTERVAL === 0 && !diagBusy && !params.paused) {
-      runDiagnostics().catch((error: unknown) => {
-        console.error('diagnostics failed', error);
-      });
-    }
-    rafId = requestAnimationFrame(frame);
   }
 
   function startFrameLoop(): void {
@@ -307,11 +358,103 @@ async function init(): Promise<void> {
     tracers.destroy();
   });
 
+  if (HARNESS) {
+    const dev = device;
+    const readBack = async (src: GPUBuffer, bytes: number, kind: 'f32' | 'u32' = 'f32'): Promise<number[]> => {
+      const b = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = dev.createCommandEncoder();
+      enc.copyBufferToBuffer(src, 0, b, 0, bytes);
+      dev.queue.submit([enc.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      const m = b.getMappedRange();
+      const out = Array.from(kind === 'u32' ? new Uint32Array(m) : new Float32Array(m));
+      b.unmap();
+      b.destroy();
+      return out;
+    };
+    window.__wmSlice = {
+      params,
+      presets: () => SIM_PRESETS.map((pr) => pr.id),
+      async applyPreset(id) {
+        const preset = getPreset(id);
+        if (!preset) throw new Error(`unknown preset ${id}`);
+        applyPreset(params, preset);
+        await applySimulationChanges();
+        await dev.queue.onSubmittedWorkDone();
+      },
+      async set(patch) {
+        const prev = { nx: params.nx, ny: params.ny, solid: params.solidObstacles };
+        Object.assign(params, patch);
+        if (params.nx !== prev.nx || params.ny !== prev.ny) {
+          await applySimulationChanges({ needsGridRebuild: true, warnings: [], adjusted: [] });
+        } else if (params.solidObstacles !== prev.solid && fields) {
+          fields.writeSolids(dev.queue, params);
+        }
+        await dev.queue.onSubmittedWorkDone();
+      },
+      async reset() {
+        resetSim();
+        await dev.queue.onSubmittedWorkDone();
+      },
+      async run(frames) {
+        for (let i = 0; i < frames; i++) {
+          recordFrame(1 / 60);
+          if (i % 8 === 7) await dev.queue.onSubmittedWorkDone();
+        }
+        await dev.queue.onSubmittedWorkDone();
+      },
+      async dump() {
+        const f = sim!.getFields();
+        const n = f.n;
+        return {
+          vel: await readBack(f.vel0, n * 8),
+          T: await readBack(f.T0, n * 4),
+          q: await readBack(f.q0, n * 4),
+          p: await readBack(f.p0, n * 4),
+          wet: await readBack(f.wet, (params.nx + SOLID_WET_SLOTS) * 4),
+          qDep: await readBack(f.qDep, params.nx * 4),
+          emitted: await readBack(drops!.counter, 4, 'u32'),
+        };
+      },
+      async diagnostics() {
+        const s = await sampleFieldDiagnostics(dev, diagnostics!, sim!.getFields(), drops!);
+        return {
+          minT: s.minTemperature, maxT: s.maxTemperature, maxSpeed: Math.sqrt(s.maxSpeedSquared),
+          maxDivergence: s.maxDivergence, emitted: s.emitted, finite: !s.hasNaN,
+        };
+      },
+      async snapshot() {
+        const w = canvas.width;
+        const h = canvas.height;
+        const bpr = Math.ceil((w * 4) / 256) * 256;
+        const buf = dev.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = dev.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: offscreen! }, { buffer: buf, bytesPerRow: bpr }, [w, h]);
+        dev.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const src = new Uint8Array(buf.getMappedRange());
+        const img = new ImageData(w, h);
+        for (let y = 0; y < h; y++) img.data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4);
+        buf.unmap();
+        buf.destroy();
+        const c2 = document.createElement('canvas');
+        c2.width = w;
+        c2.height = h;
+        c2.getContext('2d')!.putImageData(img, 0, 0);
+        return c2.toDataURL('image/png');
+      },
+      adapter: () => `${gpu.adapter.info?.vendor ?? ''} ${gpu.adapter.info?.description ?? ''}`.trim(),
+    };
+    setText('status', 'harness');
+    return;
+  }
+
   setText('status', 'running');
   startFrameLoop();
 }
 
 init().catch((error: unknown) => {
   console.error(error);
+  window.__wmSliceError = formatInitError(error);
   fail(formatInitError(error));
 });
