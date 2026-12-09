@@ -16,6 +16,12 @@ import tracersSrc from './tracers.wgsl?raw';
 import environmentSrc from './environment.wgsl?raw';
 import renderSrc from './render.wgsl?raw';
 import volSceneSrc from './vol_scene.wgsl?raw';
+import yardCommonSrc from './yard_common.wgsl?raw';
+import yardBindSrc from './yard_bind.wgsl?raw';
+import yardSimSrc from './yard_sim.wgsl?raw';
+import yardMistSrc from './yard_mist.wgsl?raw';
+import yardPostSrc from './yard_post.wgsl?raw';
+import voxelizeSrc from './voxelize.wgsl?raw';
 
 /**
  * Every WGSL module the two apps compile, as the exact list of parts joined
@@ -82,15 +88,47 @@ export function solverModule<S extends SolverStage>(
   };
 }
 
-/** The yard renderer: the volume's prelude and grid helpers, no solver bindings. */
-export function volumeSceneModule(): ShaderModuleSpec {
+/**
+ * The yard renderer (src/volume/scene.ts): the volume's prelude and grid
+ * helpers (Droplet, q_sat, cell_idx), the yard's uniform and light
+ * (yard_common.wgsl) and its single bind group (yard_bind.wgsl), then one
+ * stage file per module.
+ */
+function yardModule<E extends string>(name: string, src: string, entryPoints: readonly E[]): ShaderModuleSpec<E> {
   return {
-    name: 'vol_scene',
-    parts: [part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID, part('vol_scene.wgsl', volSceneSrc)],
-    entryPoints: [
-      'scene_update', 'vs_full', 'fs_sky', 'vs_ground', 'fs_ground', 'vs_grass', 'fs_grass', 'vs_boxes', 'fs_boxes',
-      'vs_blobs', 'fs_blobs', 'vs_drops', 'fs_drops', 'fs_volume', 'fs_side',
+    name,
+    parts: [
+      part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID,
+      part('yard_common.wgsl', yardCommonSrc), part('yard_bind.wgsl', yardBindSrc), part(`${name}.wgsl`, src),
     ],
+    entryPoints,
+  };
+}
+
+export const YARD_SIM_ENTRIES = [
+  'bake', 'tree_sway_update', 'grass_update', 'particles_update', 'splat_drops', 'splat_dust', 'mist_resolve', 'sun_volume',
+] as const;
+export const YARD_MIST_ENTRIES = ['mist_march', 'mist_temporal'] as const;
+export const YARD_SCENE_ENTRIES = [
+  'vs_full', 'fs_sky', 'vs_ground', 'fs_ground', 'vs_mesh', 'fs_mesh', 'vs_blobs', 'fs_blobs', 'vs_leaves', 'fs_leaves',
+  'vs_grass', 'fs_grass', 'fs_composite', 'vs_drops', 'fs_drops', 'vs_tracers', 'fs_tracers',
+] as const;
+export const YARD_POST_ENTRIES = ['vs_full', 'fs_bloom_prefilter', 'fs_bloom_down', 'fs_bloom_up', 'fs_output', 'fs_side'] as const;
+
+export const yardSimModule = () => yardModule('yard_sim', yardSimSrc, YARD_SIM_ENTRIES);
+export const yardMistModule = () => yardModule('yard_mist', yardMistSrc, YARD_MIST_ENTRIES);
+export const volumeSceneModule = () => yardModule('vol_scene', volSceneSrc, YARD_SCENE_ENTRIES);
+export const yardPostModule = () => yardModule('yard_post', yardPostSrc, YARD_POST_ENTRIES);
+
+/** The yard renderer's uniform struct source (test/volume/yardUniform.test.ts checks its layout). */
+export const YARD_COMMON_WGSL = yardCommonSrc;
+
+/** Collider triangles → the volume's solid mask (src/volume/voxelize.ts). */
+export function voxelizeModule(): ShaderModuleSpec {
+  return {
+    name: 'voxelize',
+    parts: [part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID, part('voxelize.wgsl', voxelizeSrc)],
+    entryPoints: ['voxelize_volume', 'voxelize_surface'],
   };
 }
 
@@ -133,6 +171,10 @@ export function allShaderModules(): ShaderModuleSpec[] {
     tracersModule(),
     environmentModule(),
     sliceRenderModule(),
+    yardSimModule(),
+    yardMistModule(),
     volumeSceneModule(),
+    yardPostModule(),
+    voxelizeModule(),
   ];
 }

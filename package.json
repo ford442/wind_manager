@@ -15,7 +15,8 @@
     "check:wgsl": "node scripts/validate-wgsl.mjs",
     "check:volume": "node scripts/volume-acceptance.mjs",
     "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure",
-    "parity": "node scripts/parity.mjs"
+    "parity": "node scripts/parity.mjs",
+    "build:yard": "node scripts/build-yard-asset.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",

@@ -1,27 +1,35 @@
 import { GpuLimitError, requestGpuDeviceWithLimits, type GpuContext, type NumericLimit } from '../gpu/device';
 import { GpuApp, type FrameContext, type GpuAppState } from '../gpu/app';
-import { formatSpanTimes } from '../gpu/profiler';
+import { formatSpanTimes, type GpuProfiler } from '../gpu/profiler';
 import { bindGpuStatusPanel } from '../gpu/statusPanel';
-import { YardCamera } from './camera';
+import { compileShaderModule } from '../gpu/shader';
+import { voxelizeModule } from '../shaders/modules';
+import { YardCamera, combineInputs, gamepadInput, keyboardInput, type CameraInput } from './camera';
 import { createVolumeFields, type VolumeFields } from './fields';
 import {
-  VOLUME_GRIDS, checkVolumeBuffers, formatBytes, gridById, largestVolumeBuffer, volumeBufferTable,
+  VOLUME_GRIDS, checkVolumeBuffers, formatBytes, gridById, largestVolumeBuffer, spacing, volumeBufferTable,
 } from './grid';
 import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, defaultVolumeParams, waterEmitter, waterFlowGs,
   type VolumeEmitter, type VolumeParams,
 } from './params';
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
-import { createYardRenderer, viewports, type YardRenderer } from './scene';
+import { YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
+import { createVoxelizer, type Voxelizer } from './voxelize';
+import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
 import { formatPhysics, physicsRange } from '../ui/physicsRange';
 
 /**
- * Yard volume app (volume.html). One canvas, one command buffer per frame:
- * solver substeps, tree-sway update, opaque yard pass, raymarch + side view.
- * Parameters, camera and UI live for the page's lifetime; the GPU side is a
- * `VolumeGpu` that `GpuApp` builds on start and again after a device loss.
+ * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
+ * where the browser supports it), one command buffer per frame: solver
+ * substeps, then the yard renderer (src/volume/scene.ts). The yard itself is
+ * a glTF asset (public/models/yard.glb) whose solid nodes the GPU voxelizes
+ * into the solver's mask (src/volume/voxelize.ts) at start, on a grid change
+ * and when solids are toggled. Parameters, camera and UI live for the page's
+ * lifetime; the GPU side is a `VolumeGpu` that `GpuApp` builds on start and
+ * again after a device loss.
  *
  * `?harness` renders into an offscreen texture, does not start the frame loop
  * and exposes `window.__wmVolume` (src/volume/harness.ts) for
@@ -41,6 +49,18 @@ export interface VolumeGpu {
   sim: VolumeSim;
   renderer: YardRenderer;
   probe: ProbeBuffers;
+  voxelizer: Voxelizer;
+  yard: YardScene;
+}
+
+/** Highlight headroom assumed on an HDR display (× SDR white); WebGPU does not report it. */
+const HDR_HEADROOM = 3;
+
+/** The yard asset, fetched once per page (a device loss rebuilds from the same scene). */
+let yardScene: Promise<YardScene> | null = null;
+function yardOnce(): Promise<YardScene> {
+  yardScene ??= loadYard(new URL(YARD_ASSET, document.baseURI).href);
+  return yardScene;
 }
 
 /** Limits the volume's shaders and buffers depend on (same policy as the slice). */
@@ -51,7 +71,8 @@ function volumeLimits(largest: number, maxDroplets: number): Record<NumericLimit
     maxStorageBufferBindingSize: largest,
     maxBufferSize: largest,
     maxUniformBuffersPerShaderStage: 2,
-    maxBindingsPerBindGroup: 11,
+    // The yard renderer's single group numbers its bindings up to 36 (yard_bind.wgsl).
+    maxBindingsPerBindGroup: 40,
     maxComputeWorkgroupsPerDimension: Math.ceil(maxDroplets / 128),
     maxComputeInvocationsPerWorkgroup: 128,
     maxComputeWorkgroupSizeX: 128,
@@ -80,17 +101,23 @@ async function requestVolumeDevice(params: VolumeParams): Promise<GpuContext> {
 }
 
 async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, params: VolumeParams): Promise<VolumeGpu> {
+  const yard = await yardOnce();
+  for (const w of yard.warnings) console.warn(`[yard asset] ${w}`);
+  const spec = voxelizeModule();
+  const voxelizer = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
   const fields = createVolumeFields(device, params);
+  fields.setMask(device.queue, await voxelizer.run(fields.solid, fields.grid, spacing(fields.grid), params.solidObstacles));
   const sim = await createVolumeSim(device, fields);
-  const renderer = await createYardRenderer(device, format);
+  const renderer = await createYardRenderer(device, format, yard);
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
-  return { device, fields, sim, renderer, probe };
+  return { device, fields, sim, renderer, probe, voxelizer, yard };
 }
 
 function destroyVolumeGpu(r: VolumeGpu): void {
   r.fields.destroy();
   r.probe.destroy();
   r.renderer.destroy();
+  r.voxelizer.destroy();
 }
 
 function main(): void {
@@ -104,12 +131,13 @@ function main(): void {
     canvas,
     container: canvas.parentElement as HTMLElement,
     offscreen: harness ? { width: 960, height: 600 } : null,
+    hdr: true,
     limits: () => volumeLimits(largestVolumeBuffer(params.maxDroplets), params.maxDroplets),
     requestDevice: () => requestVolumeDevice(params),
-    // GPU time of the solver substeps and of the scene. This is the number to
-    // read for "interactive at the budget" on real hardware (frame ms alone
-    // includes vsync waits).
-    spans: ['solver', 'scene'],
+    // GPU time of the solver substeps and of each renderer stage: the numbers
+    // to read for "60 fps at the budget" on real hardware (frame ms alone
+    // includes vsync waits). The panel draws them against 16.7 ms.
+    spans: ['solver', ...YARD_SPANS],
     build: (gpu, format) => buildVolumeGpu(gpu.device, format, params),
     destroy: destroyVolumeGpu,
     onReady: () => {
@@ -145,6 +173,39 @@ function main(): void {
     app.resources?.renderer.reset();
   }
 
+  // --- Solids: the glTF colliders voxelized on the GPU ---------------------------------
+
+  /** Pending re-voxelization; the solver does not step until the new mask's pressure graphs are in. */
+  let solidsJob: Promise<void> | null = null;
+
+  /** Voxelize the yard into the current grid (`params.solidObstacles` off: an empty mask). */
+  function applySolids(): Promise<void> {
+    const r = app.resources;
+    if (!r) return Promise.resolve();
+    const f = r.fields;
+    const job = r.voxelizer.run(f.solid, f.grid, spacing(f.grid), params.solidObstacles).then((mask) => {
+      if (app.resources === r && r.fields === f) f.setMask(r.device.queue, mask);
+    });
+    solidsJob = job;
+    const done = () => { if (solidsJob === job) solidsJob = null; };
+    job.then(done, (e: unknown) => {
+      done();
+      if (app.resources === r) console.warn('voxelize failed', e);
+    });
+    return job;
+  }
+
+  // Walking collides with the voxelized mask.
+  camera.blocked = (x, y, z) => {
+    const f = app.resources?.fields;
+    if (!f) return false;
+    const g = f.grid;
+    const [hx, hy, hz] = spacing(g);
+    const i = Math.floor(x / hx), j = Math.floor(y / hy), k = Math.floor(z / hz);
+    if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) return false;
+    return f.mask[(k * g.ny + j) * g.nx + i] !== 0;
+  };
+
   /** Reallocate the grid buffers for `params.gridId`; false (and nothing changed) if they do not fit. */
   function rebuildGrid(): boolean {
     const r = app.resources;
@@ -160,14 +221,10 @@ function main(): void {
     r.fields = createVolumeFields(r.device, params);
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
     r.sim.setFields(r.fields);
+    void applySolids();
     reset();
     renderBufferTable();
     return true;
-  }
-
-  function writeSolids(): void {
-    const r = app.resources;
-    r?.fields.writeSolids(r.device.queue, params);
   }
 
   // --- Frame ----------------------------------------------------------------
@@ -176,14 +233,24 @@ function main(): void {
   let probeBusy = false;
   let lastProbe = 0;
 
-  /** Each frame advances `substeps × dt` of sim time; the scene animates by the same step. */
+  /**
+   * Each frame advances `substeps × dt` of sim time; the scene animates by
+   * the same step (nothing moves while paused or while solids are re-voxelized).
+   */
   function recordFrame(r: VolumeGpu, f: FrameContext): void {
-    handleWalkKeys(f.dt);
-    if (!params.paused) r.sim.step(params, f.enc, f.timing('solver'));
+    camera.update(pollInput(), f.dt);
+    const stepping = !params.paused && !solidsJob;
+    if (stepping) r.sim.step(params, f.enc, f.timing('solver'));
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
-      time: r.sim.time, dt: params.paused ? 0 : params.substeps * params.dt, timing: f.timing('scene'),
+      time: r.sim.time, dt: stepping ? params.substeps * params.dt : 0, headroom: headroom(),
+      timing: (span) => f.timing(span),
     });
+  }
+
+  /** Extended-range canvas on an HDR display: highlights may rise to HDR_HEADROOM × SDR white. */
+  function headroom(): number {
+    return app.extendedRange && matchMedia('(dynamic-range: high)').matches ? HDR_HEADROOM : 1;
   }
 
   function afterFrame(r: VolumeGpu): void {
@@ -198,6 +265,26 @@ function main(): void {
         .finally(() => { probeBusy = false; });
     }
     renderHud(r);
+    renderBudget(app.profiler);
+  }
+
+  /** GPU budget bars: each span's GPU ms against the 16.7 ms of a 60 fps frame. */
+  function renderBudget(profiler: GpuProfiler | null): void {
+    const el = $('budget');
+    if (!profiler) {
+      el.innerHTML = '<div class="hint">This adapter has no <code>timestamp-query</code>; only wall-clock fps is available.</div>';
+      return;
+    }
+    const t = profiler.latest;
+    if (!t) return;
+    const budget = 1000 / 60;
+    const spans = ['solver', ...YARD_SPANS].filter((s) => t[s] !== undefined);
+    const total = spans.reduce((sum, s) => sum + t[s]!, 0);
+    const bar = (label: string, ms: number, cls = '') =>
+      `<div class="budget-row${cls}"><span>${label}</span><span class="budget-bar"><i style="width:${Math.min(100, (ms / budget) * 100).toFixed(1)}%"></i></span><span class="num">${ms.toFixed(2)} ms</span></div>`;
+    el.innerHTML = spans.map((s) => bar(s, t[s]!)).join('') +
+      bar('total GPU', total, total > budget ? ' over' : ' total') +
+      `<div class="hint">${total <= budget ? 'within' : 'over'} the 16.7 ms budget of 60 fps · ${app.extendedRange ? 'HDR canvas' : 'SDR canvas'}</div>`;
   }
 
   function renderHud(r: VolumeGpu): void {
@@ -205,7 +292,8 @@ function main(): void {
     const { fps, frameMs } = app.stats;
     const lines = [
       `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · t = ${r.sim.time.toFixed(1)} s`,
-      `grid ${g.nx}×${g.ny}×${g.nz} · latent ${params.latentOn ? 'ON' : 'OFF'} · ${params.pressureCycles} V-cycles`,
+      `grid ${g.nx}×${g.ny}×${g.nz} · ${r.fields.solidCells.toLocaleString()} solid cells${solidsJob ? ' (voxelizing…)' : ''} · latent ${params.latentOn ? 'ON' : 'OFF'} · ${params.pressureCycles} V-cycles`,
+      `${camera.mode === 'walk' ? `first person at (${camera.walkPos[0].toFixed(1)}, ${camera.walkPos[2].toFixed(1)}) m` : 'orbit'} · ${params.quality} quality · ${app.extendedRange ? `HDR ×${headroom()}` : 'SDR'}`,
       `GPU: ${formatSpanTimes(app.profiler)}${app.generation > 1 ? ` · device #${app.generation}` : ''}`,
     ];
     if (probe) {
@@ -222,28 +310,54 @@ function main(): void {
   }
 
   // --- Camera input -----------------------------------------------------------
+  // Orbit: drag orbits, right/shift-drag pans, wheel zooms. First person:
+  // click to lock the pointer (mouse looks, Esc releases), WASD / arrows walk,
+  // Shift runs, Q/E turn, R/F look up/down. A standard-mapping gamepad does
+  // the same in either mode (sticks move and look, triggers zoom).
 
   const keys = new Set<string>();
+  const typing = (e: Event) => ['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName);
   window.addEventListener('keydown', (e) => {
-    if ((e.target as HTMLElement).tagName === 'INPUT') return;
+    if (typing(e)) return;
     keys.add(e.key.toLowerCase());
+    if (camera.mode === 'walk' && document.pointerLockElement === canvas && e.key.startsWith('Arrow')) e.preventDefault();
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
-  function handleWalkKeys(dt: number): void {
-    if (camera.mode !== 'walk') return;
-    const speed = 3 * dt;
-    const f = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
-    const s = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
-    if (f || s) camera.move(f * speed, s * speed);
+  window.addEventListener('blur', () => keys.clear());
+
+  function pollInput(): CameraInput {
+    let input = keyboardInput(keys);
+    for (const pad of navigator.getGamepads?.() ?? []) {
+      if (pad?.connected && pad.mapping === 'standard') input = combineInputs(input, gamepadInput(pad.axes, pad.buttons));
+    }
+    return input;
   }
+
+  const locked = () => document.pointerLockElement === canvas;
+  canvas.addEventListener('click', () => {
+    if (camera.mode === 'walk' && !locked()) {
+      // Not every browser returns a promise; either may reject outside a user gesture.
+      try {
+        void Promise.resolve(canvas.requestPointerLock()).catch(() => undefined);
+      } catch { /* pointer lock unavailable: drag to look instead */ }
+    }
+  });
+  document.addEventListener('pointerlockchange', () => {
+    canvas.style.cursor = locked() ? 'none' : '';
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    if (locked()) camera.look(e.movementX, e.movementY);
+  });
+
   let drag: { x: number; y: number; pan: boolean } | null = null;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
+    if (locked()) return;
     canvas.setPointerCapture(e.pointerId);
     drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag || locked()) return;
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     drag.x = e.clientX;
@@ -311,7 +425,7 @@ function main(): void {
     bindCheck('latent', () => params.latentOn, (v) => { params.latentOn = v; }),
     bindCheck('solids', () => params.solidObstacles, (v) => {
       params.solidObstacles = v;
-      writeSolids();
+      void applySolids();
     }),
     bindRange(physicsRange($<HTMLInputElement>('tamb'), 'tAmb').id, () => params.tAmb,
       (v) => { params.tAmb = v; }, (v) => formatPhysics('tAmb', v)),
@@ -323,11 +437,28 @@ function main(): void {
       if (!rebuildGrid()) params.gridId = prev;
     }),
     bindSelect('view-mode', () => params.viewMode, (v) => { params.viewMode = v; }),
-    bindSelect('camera-mode', () => camera.mode, (v) => { camera.mode = v; params.cameraMode = v; }),
+    bindSelect('camera-mode', () => camera.mode, (v) => {
+      camera.mode = v;
+      params.cameraMode = v;
+      if (v !== 'walk' && locked()) document.exitPointerLock();
+    }),
     bindCheck('show-volume', () => params.showVolume, (v) => { params.showVolume = v; }),
+    bindCheck('show-thermal', () => params.showThermal, (v) => { params.showThermal = v; }),
     bindRange('contrast', () => params.volumeContrast, (v) => { params.volumeContrast = v; }, (v) => `${v}`),
     bindCheck('show-drops', () => params.showDroplets, (v) => { params.showDroplets = v; }),
     bindCheck('show-grass', () => params.showGrass, (v) => { params.showGrass = v; }),
+    bindCheck('show-leaves', () => params.showLeaves, (v) => { params.showLeaves = v; }),
+    bindCheck('show-tracers', () => params.showTracers, (v) => { params.showTracers = v; }),
+    bindCheck('show-dust', () => params.showDust, (v) => { params.showDust = v; }),
+    bindRange('dust-threshold', () => params.dustThreshold, (v) => { params.dustThreshold = v; }, (v) => `${v.toFixed(2)} m/s`),
+    bindSelect('quality', () => params.quality, (v) => { params.quality = v; }),
+    bindRange('sun-elev', () => params.sunElevationDeg, (v) => { params.sunElevationDeg = v; }, (v) => `${v.toFixed(0)}°`),
+    bindRange('sun-azim', () => params.sunAzimuthDeg, (v) => { params.sunAzimuthDeg = v; }, (v) => `${v.toFixed(0)}°`),
+    bindRange('exposure', () => params.exposureEv, (v) => { params.exposureEv = v; }, (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} EV`),
+    bindSelect('tonemap', () => params.tonemap, (v) => { params.tonemap = v; }),
+    bindRange('bloom', () => params.bloom, (v) => { params.bloom = v; }, (v) => v.toFixed(2)),
+    bindRange('mist-gain', () => params.mistGain, (v) => { params.mistGain = v; }, (v) => `×${v.toFixed(1)}`),
+    bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
     bindSelect('side-field', () => params.sideField, (v) => { params.sideField = v; }),
   ];
@@ -418,7 +549,11 @@ function main(): void {
   syncUi();
 
   window.addEventListener('beforeunload', () => app.dispose());
-  if (harness) installVolumeHarness(app, params, { applyPreset, reset, rebuildGrid, writeSolids });
+  if (harness) {
+    installVolumeHarness(app, params, camera, {
+      applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
+    });
+  }
   void app.start();
 }
 

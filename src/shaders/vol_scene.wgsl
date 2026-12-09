@@ -1,416 +1,221 @@
-// vol_scene.wgsl — the yard, drawn from the volume's fields. Consumer:
-// src/volume/scene.ts (uniform layout SCENE_LAYOUT there).
+// vol_scene.wgsl — the yard's surfaces, drawn into the HDR target (rgba16float
+// + depth32float). Consumer: src/volume/scene.ts; shared parts yard_common.wgsl
+// (uniform, light, sky) and yard_bind.wgsl (bindings, field lookups).
 //
-// Frame flow (one command buffer, after the solver substeps):
-//   1. `scene_update` (compute): low-pass tree sway from the wind loading on
-//      each tree (velocity sampled up its height) into `state`.
-//   2. Opaque pass with depth: sky, ground sheet, grass blades bent by the
-//      bottom layer of velocity, solid boxes (exactly the mask's houses and
-//      trunks), upper trunks and crowns that sway, emitter markers, drops.
-//   3. Overlay pass: temperature raymarch through T (stops at scene depth),
-//      then the side view: the z slice drawn like the slice app's overlay.
+// Opaque pass: sky, ground (wetness, sun shadow from the transmittance volume,
+// the lawn's bend), the glTF meshes (one indexed draw; trunks sway with their
+// tree), crown cores and emitter markers, leaves (flutter with the local wind,
+// translucent against the sun), grass blades (GPU generated around the view,
+// bent by the lawn's spring–damper state).
+// Composite pass (depth read-only): the half-res mist upsampled depth-aware
+// onto the scene, then lit drops and tracer streaks.
+//
+// Lighting: radiance = albedo × (sun_color · n·l · T_sun + sky · T_sky), see
+// yard_common.wgsl; T_sun, T_sky from sun_tex (sun_at), which already holds the
+// houses', the crowns' and the mist's shadow.
 
-const N_TREES : u32 = 5u;
-const N_HOUSES : u32 = 3u;
-const CROWN_BLOBS : u32 = 9u;
-const STATE_PER_TREE : u32 = 4u; // trunk sway (x, z), crown sway (x, z), metres
+const CROWN_BLOBS : u32 = 6u;
 
-// SceneU.flags
-const F_VOLUME : u32 = 1u;
-const F_DROPS : u32 = 2u;
-const F_GRASS : u32 = 4u;
-const F_YARD : u32 = 8u;
-const F_SIDE_SPEED : u32 = 16u;
-
-struct SceneU {
-  view_proj     : mat4x4f,
-  inv_view_proj : mat4x4f,
-  cam_pos       : vec3f,
-  time          : f32,
-  domain        : vec3f,
-  t_amb         : f32,
-  h             : vec3f,
-  contrast      : f32,
-  n             : vec3u,
-  flags         : u32,
-  side_rect     : vec4f, // px: x, y, w, h of the side view
-  side          : vec4f, // slice z (m), canvas w, canvas h, side aspect scale
-  n_blades      : u32,
-  max_drops     : u32,
-  dt            : f32,
-  emitter_count : u32,
-  light         : vec4f,
-  emitters      : array<vec4f, MAX_EMITTERS>, // xyz, kind (0 water, 1 air)
-};
-
-// One solid box exactly as src/volume/solids.ts rasterized it (packVolumeSolids).
-struct VSolid {
-  a : vec4f, // x0, top, z0, kind (0 house, 1 trunk)
-  b : vec4f, // x1, roof height, z1, layout index
-  c : vec4f, // roof apex x, roof half base, 0, 0
-};
-
-struct VTree {
-  a : vec4f, // x, z, height (m), depth
-  b : vec4f, // trunkTau, foliageTau, windAmp, phase
-};
-
-struct VScene {
-  solids : array<VSolid, N_SOLIDS>,
-  trees  : array<VTree, N_TREES>,
-};
-
-@group(0) @binding(0) var<uniform> S : SceneU;
-@group(0) @binding(1) var<storage, read> vel : array<vec4f>;
-@group(0) @binding(2) var<storage, read> tf : array<f32>;
-@group(0) @binding(3) var<storage, read> solid : array<u32>;
-@group(0) @binding(4) var<storage, read> wet : array<f32>;
-@group(0) @binding(5) var<storage, read> state : array<f32>;
-@group(0) @binding(6) var<storage, read> scene : VScene;
-@group(0) @binding(7) var<storage, read> drops : array<Droplet>;
-@group(0) @binding(9) var<storage, read_write> state_rw : array<f32>;
-@group(1) @binding(0) var depth_tex : texture_depth_2d;
-
-fn dims() -> vec3i { return vec3i(S.n); }
-
-fn sample_vel(pos: vec3f) -> vec3f {
-  let n = dims();
-  let st = stencil_at(pos, S.h, n);
-  var v = vec3f(0.0);
-  for (var c = 0u; c < CORNERS; c++) { v += corner_weight(st, c) * vel[cell_idx(corner(st, c), n)].xyz; }
-  return v;
+fn shade_lambert(albedo: vec3f, n: vec3f, ts: vec2f) -> vec3f {
+  let ndl = max(dot(n, U.sun_dir), 0.0);
+  return albedo * (U.sun_color * ndl * ts.x + sky_ambient(n) * ts.y);
 }
 
-fn sample_t(pos: vec3f) -> f32 {
-  let n = dims();
-  let st = stencil_at(pos, S.h, n);
-  var v = 0.0;
-  for (var c = 0u; c < CORNERS; c++) { v += corner_weight(st, c) * tf[cell_idx(corner(st, c), n)]; }
-  return v;
+// Blinn–Phong lobe normalised like GGX's peak (enough for siding, roofs, wet grass).
+fn sun_specular(n: vec3f, v: vec3f, roughness: f32, f0: f32, ts: vec2f) -> vec3f {
+  let hv = normalize(U.sun_dir + v);
+  let ndl = max(dot(n, U.sun_dir), 0.0);
+  let r = clamp(roughness, 0.05, 1.0);
+  let e = 2.0 / (r * r * r * r) - 2.0;
+  let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(hv, v), 0.0), 5.0);
+  return U.sun_color * PI * ndl * ts.x * fres * (e + 8.0) / (8.0 * PI) * pow(max(dot(n, hv), 0.0), e);
 }
 
-fn solid_cell(c: vec3i) -> bool {
-  let n = dims();
-  if (!inside(c, n)) { return false; }
-  return solid[cell_idx(c, n)] != 0u;
+fn quad_corner(vi: u32) -> vec2f {
+  var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+                          vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+  return q[vi];
 }
 
-fn hash01(i: u32, k: u32) -> f32 {
-  return f32(pcg(i * 7u + k + 0x9e3779b9u)) / 4294967296.0;
-}
+const HIDDEN : vec4f = vec4f(2.0, 2.0, 2.0, 1.0);
 
-fn rgb(hex: u32) -> vec3f {
-  return vec3f(f32((hex >> 16u) & 255u), f32((hex >> 8u) & 255u), f32(hex & 255u)) / 255.0;
-}
-
-fn has(f: u32) -> bool { return (S.flags & f) != 0u; }
-
-fn lambert(nrm: vec3f) -> f32 {
-  return 0.35 + 0.65 * max(0.0, dot(normalize(nrm), normalize(S.light.xyz)));
-}
-
-fn trunk_box(ti: u32) -> VSolid { return scene.solids[N_HOUSES + ti]; }
-
-fn crown_center(ti: u32) -> vec3f {
-  let td = scene.trees[ti];
-  return vec3f(td.a.x, td.a.z * td.a.w * 0.72, td.a.y);
-}
-
-// --- 1. Tree sway -------------------------------------------------------------
-
-fn low_pass(s: f32, goal: f32, tau: f32, dt: f32) -> f32 {
-  return s + (goal - s) * (1.0 - exp(-dt / max(0.05, tau)));
-}
-
-@compute @workgroup_size(8)
-fn scene_update(@builtin(global_invocation_id) gid: vec3u) {
-  let ti = gid.x;
-  if (ti >= N_TREES) { return; }
-  let td = scene.trees[ti];
-  let trunk = trunk_box(ti);
-  let height = td.a.z * td.a.w;
-  // Wind loading up the tree: trunk and lower branches near the ground (where
-  // an outflow gust runs), the crown above the solid trunk. Sampled just
-  // outside the bark on both x sides.
-  var wind = vec2f(0.0);
-  var wsum = 0.0;
-  let heights = array<f32, 6>(0.25, 0.6, 1.0, 0.45 * height, 0.65 * height, 0.85 * height);
-  let areas = array<f32, 6>(1.0, 0.8, 0.6, 1.0, 1.0, 0.8);
-  for (var s = 0u; s < 6u; s++) {
-    let side = 0.5 * (trunk.b.x - trunk.a.x) + S.h.x;
-    let p = vec3f(0.5 * (trunk.a.x + trunk.b.x), heights[s], 0.5 * (trunk.a.z + trunk.b.z));
-    let v = 0.5 * (sample_vel(p + vec3f(side, 0.0, 0.0)) + sample_vel(p - vec3f(side, 0.0, 0.0)));
-    wind += areas[s] * v.xz;
-    wsum += areas[s];
-  }
-  wind /= wsum;
-  // Crown displacement: 1 m per m/s of loading times windAmp and depth. A
-  // visual gain, as the slice's pixel gain is: a ground gust loads only the
-  // lower samples, so the average stays small.
-  let goal = wind * td.b.z * td.a.w;
-  let k = ti * STATE_PER_TREE;
-  state_rw[k] = low_pass(state_rw[k], goal.x * 0.42, td.b.x, S.dt);
-  state_rw[k + 1u] = low_pass(state_rw[k + 1u], goal.y * 0.42, td.b.x, S.dt);
-  state_rw[k + 2u] = low_pass(state_rw[k + 2u], goal.x * 1.15, td.b.y, S.dt);
-  state_rw[k + 3u] = low_pass(state_rw[k + 3u], goal.y * 1.15, td.b.y, S.dt);
-}
-
-fn tree_sway(ti: u32, crown: bool) -> vec2f {
-  let td = scene.trees[ti];
-  let k = ti * STATE_PER_TREE + select(0u, 2u, crown);
-  let idle = vec2f(sin(S.time * 1.35 + td.b.w), cos(S.time * 1.1 + td.b.w * 1.7)) * 0.02 * td.a.w;
-  return vec2f(state[k], state[k + 1u]) + idle;
-}
-
-// --- 2a. Sky ------------------------------------------------------------------
-
-struct FullOut {
-  @builtin(position) pos : vec4f,
-  @location(0) ndc : vec2f,
-};
+// --- Sky --------------------------------------------------------------------------
 
 @vertex
-fn vs_full(@builtin(vertex_index) vi: u32) -> FullOut {
-  var pts = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
-  var o : FullOut;
-  o.pos = vec4f(pts[vi], 0.0, 1.0);
-  o.ndc = pts[vi];
-  return o;
-}
-
-fn ray_dir(ndc: vec2f) -> vec3f {
-  let far = S.inv_view_proj * vec4f(ndc, 1.0, 1.0);
-  return normalize(far.xyz / far.w - S.cam_pos);
-}
+fn vs_full(@builtin(vertex_index) vi: u32) -> FullOut { return full_triangle(vi); }
 
 @fragment
 fn fs_sky(in: FullOut) -> @location(0) vec4f {
   let d = ray_dir(in.ndc);
-  let t = clamp(d.y * 1.6 + 0.15, 0.0, 1.0);
-  let col = mix(rgb(0x334155u), mix(rgb(0x1e3a5fu), rgb(0x0f172au), clamp(t * 1.4 - 0.4, 0.0, 1.0)), t);
-  return vec4f(col, 1.0);
+  return vec4f(apply_fog(sky_radiance(d, true), 0.0, d), 1.0);
 }
 
-// --- 2b. Ground sheet ---------------------------------------------------------
+// --- Ground -----------------------------------------------------------------------
 
 struct GroundOut {
   @builtin(position) pos : vec4f,
   @location(0) world : vec3f,
 };
 
+const GROUND_MARGIN : f32 = 220.0;
+
 @vertex
 fn vs_ground(@builtin(vertex_index) vi: u32) -> GroundOut {
-  var c = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0),
-                          vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
-  let margin = vec2f(14.0);
-  let xz = -margin + c[vi] * (S.domain.xz + 2.0 * margin);
+  var c = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0),
+                          vec2f(0.0, 1.0), vec2f(1.0, 1.0), vec2f(1.0, 0.0));
+  let xz = -vec2f(GROUND_MARGIN) + c[vi] * (U.domain.xz + 2.0 * GROUND_MARGIN);
   var o : GroundOut;
   o.world = vec3f(xz.x, 0.0, xz.y);
-  o.pos = S.view_proj * vec4f(o.world, 1.0);
+  o.pos = U.view_proj * vec4f(o.world, 1.0);
   return o;
 }
 
-fn sample_wet(xz: vec2f) -> f32 {
-  let n = dims();
-  let g = clamp(xz / S.h.xz - 0.5, vec2f(0.0), vec2f(f32(n.x - 1), f32(n.z - 1)) - 1.0e-4);
+// Bend of the lawn at (x, z): bilinear in the 2·nx × 2·nz spring–damper grid,
+// fading to still air outside the yard (uses grass_state, U).
+fn lawn_bend(xz: vec2f) -> vec2f {
+  let gd = vec2i(U.n.xz * 2u);
+  let g = clamp(xz / U.domain.xz * vec2f(gd) - 0.5, vec2f(0.0), vec2f(gd - 1) - 1.0e-3);
   let i0 = vec2i(floor(g));
   let f = g - vec2f(i0);
-  let i1 = min(i0 + 1, vec2i(n.x - 1, n.z - 1));
-  let w00 = wet[i0.y * n.x + i0.x];
-  let w10 = wet[i0.y * n.x + i1.x];
-  let w01 = wet[i1.y * n.x + i0.x];
-  let w11 = wet[i1.y * n.x + i1.x];
-  return mix(mix(w00, w10, f.x), mix(w01, w11, f.x), f.y);
+  let i1 = min(i0 + 1, gd - 1);
+  let s00 = grass_state[i0.y * gd.x + i0.x].xy;
+  let s10 = grass_state[i0.y * gd.x + i1.x].xy;
+  let s01 = grass_state[i1.y * gd.x + i0.x].xy;
+  let s11 = grass_state[i1.y * gd.x + i1.x].xy;
+  let b = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+  let outside = length(max(max(-xz, xz - U.domain.xz), vec2f(0.0)));
+  return b * exp(-outside / 1.5);
+}
+
+fn cell_hash(c: vec2i, k: u32) -> f32 {
+  return f32(pcg((bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (k * 83492791u))) / 4294967296.0;
+}
+
+fn value_noise(p: vec2f, k: u32) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = cell_hash(i, k);
+  let b = cell_hash(i + vec2i(1, 0), k);
+  let c = cell_hash(i + vec2i(0, 1), k);
+  let d = cell_hash(i + vec2i(1, 1), k);
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn lawn_albedo(xz: vec2f) -> vec3f {
+  let n = 0.55 * value_noise(xz * 0.35, 1u) + 0.3 * value_noise(xz * 1.7, 2u) + 0.15 * value_noise(xz * 7.0, 3u);
+  var a = U.ground_color * (0.75 + 0.5 * n);
+  // Dry patches and mown stripes inside the yard; a paler meadow beyond it.
+  a = mix(a, a * vec3f(1.35, 1.2, 0.7), smoothstep(0.62, 0.8, value_noise(xz * 0.12, 4u)) * 0.6);
+  let inside = all(xz >= vec2f(0.0)) && all(xz <= U.domain.xz);
+  if (inside) {
+    a *= 0.94 + 0.06 * step(0.5, fract(xz.x / 1.6));
+  } else {
+    a = mix(a, a * vec3f(1.3, 1.2, 0.75), 0.5);
+  }
+  return a;
 }
 
 @fragment
 fn fs_ground(in: GroundOut) -> @location(0) vec4f {
-  let p = in.world.xz;
-  let in_yard = all(p >= vec2f(0.0)) && all(p <= S.domain.xz);
-  var col = rgb(0x166534u);
-  let stripe = 0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 0.9) * 1.3);
-  col = mix(col, rgb(0x14532du), stripe * 0.35);
-  if (in_yard) {
-    let w = sample_wet(p);
-    col = mix(col, vec3f(0.03, 0.16, 0.22), clamp(w, 0.0, 1.0) * 0.85);
-    // Bottom-layer wind: the sheet lightens where the gust runs.
-    let v = sample_vel(vec3f(p.x, 0.5 * S.h.y, p.y));
-    col += vec3f(0.05, 0.10, 0.06) * clamp(length(v.xz) / 1.5, 0.0, 1.0);
-  } else {
-    col *= 0.55; // beyond the simulated yard
-  }
-  // Yard edge line.
-  let edge = min(min(abs(p.x), abs(p.x - S.domain.x)), min(abs(p.y), abs(p.y - S.domain.z)));
-  col = mix(col, vec3f(0.55, 0.62, 0.7), (1.0 - smoothstep(0.0, 0.05, edge)) * 0.6);
-  return vec4f(col * lambert(vec3f(0.0, 1.0, 0.0)), 1.0);
+  let p = in.world;
+  let xz = p.xz;
+  let to_eye = U.cam_pos - p;
+  let dist = length(to_eye);
+  let v = to_eye / dist;
+  let n = vec3f(0.0, 1.0, 0.0);
+  let wet = clamp(wet_at(xz), 0.0, 1.0);
+  var albedo = lawn_albedo(xz) * mix(1.0, 0.45, wet);
+  // Wind on the lawn at a distance: bent grass shows its paler underside.
+  let bend = lawn_bend(xz);
+  albedo *= 1.0 + 0.45 * min(length(bend), 1.0);
+  let ts = sun_at(p + vec3f(0.0, 0.12, 0.0));
+  var col = shade_lambert(albedo, n, ts);
+  // Wet grass: a sky reflection and a sun glint.
+  let r = reflect(-v, n);
+  let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  col += wet * (fres * sky_radiance(r, false) * ts.y * 0.6 + sun_specular(n, v, 0.25, 0.02, ts));
+  return vec4f(apply_fog(col, dist, -v), 1.0);
 }
 
-// --- 2c. Grass blades ---------------------------------------------------------
+// --- glTF meshes ------------------------------------------------------------------
 
-struct BladeOut {
-  @builtin(position) pos : vec4f,
-  @location(0) shade : vec3f,
+struct MeshIn {
+  @location(0) pos : vec3f,
+  @location(1) nrm : vec3f,
+  @location(2) row : u32,
 };
 
-const BLADE_VERTS : u32 = 5u; // triangle strip: base L/R, mid L/R, tip
+struct MeshOut {
+  @builtin(position) pos : vec4f,
+  @location(0) world : vec3f,
+  @location(1) nrm : vec3f,
+  @location(2) @interpolate(flat) row : u32,
+};
 
 @vertex
-fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> BladeOut {
-  var o : BladeOut;
-  o.shade = vec3f(0.0);
-  o.pos = vec4f(2.0, 2.0, 2.0, 1.0);
-  if (ii >= S.n_blades || !has(F_GRASS)) { return o; }
-  // Jittered grid over the yard, aspect matched to its footprint.
-  let bx = max(1u, u32(round(sqrt(f32(S.n_blades) * S.domain.x / S.domain.z))));
-  let bz = max(1u, S.n_blades / bx);
-  let gx = ii % bx;
-  let gz = ii / bx;
-  if (gz >= bz) { return o; }
-  let cell = S.domain.xz / vec2f(f32(bx), f32(bz));
-  let base_xz = (vec2f(f32(gx), f32(gz)) + vec2f(hash01(ii, 0u), hash01(ii, 1u))) * cell;
-  let n = dims();
-  let ci = vec3i(vec3f(base_xz.x, 0.0, base_xz.y) / S.h);
-  if (solid_cell(vec3i(ci.x, 0, ci.z))) { return o; } // under a house or trunk
-
-  let height = 0.18 + hash01(ii, 2u) * 0.3;
-  let width = 0.025 + hash01(ii, 3u) * 0.02;
-  // Bottom layer of the volume drives the bend.
-  let v = sample_vel(vec3f(base_xz.x, 0.5 * S.h.y, base_xz.y)).xz;
-  let phase = hash01(ii, 4u) * 6.28318;
-  let idle = vec2f(sin(S.time * 2.1 + phase), cos(S.time * 1.7 + phase)) * 0.05;
-  var bend = v * 0.55 + idle;
-  let bl = length(bend);
-  if (bl > 1.1) { bend *= 1.1 / bl; }
-
-  let seg = vi / 2u;
-  let side = select(-1.0, 1.0, (vi % 2u) == 1u);
-  let t = select(f32(seg) * 0.5, 1.0, vi == 4u);
-  let lean = bend * t * t * height;
-  let y = height * t * (1.0 - 0.35 * length(bend) * t);
-  let base = vec3f(base_xz.x, 0.0, base_xz.y);
-  let to_cam = S.cam_pos.xz - base_xz;
-  let across = normalize(vec2f(-to_cam.y, to_cam.x) + vec2f(1.0e-4, 0.0));
-  let w = select(width * (1.0 - t), 0.0, vi == 4u);
-  let p = base + vec3f(lean.x + across.x * side * w * 0.5, y, lean.y + across.y * side * w * 0.5);
-  o.pos = S.view_proj * vec4f(p, 1.0);
-  let wv = sample_wet(base_xz);
-  o.shade = mix(mix(rgb(0x166534u), rgb(0x4ade80u), t * 0.8 + 0.1), vec3f(0.05, 0.3, 0.25), wv * 0.5);
+fn vs_mesh(in: MeshIn) -> MeshOut {
+  let b = mesh_rows[in.row * 2u + 1u];
+  var p = in.pos;
+  if (b.x >= 0.0) {
+    // Vertices between heights `from` and `to` follow the tree: the trunk's
+    // sway at the bottom of the band, the crown's at the top.
+    let ti = u32(b.x);
+    let w = clamp((p.y - b.y) / max(b.z - b.y, 1.0e-3), 0.0, 1.0);
+    let s = mix(tree_sway(ti, false), tree_sway(ti, true), w) * w;
+    p += vec3f(s.x, 0.0, s.y);
+  }
+  var o : MeshOut;
+  o.world = p;
+  o.nrm = in.nrm;
+  o.row = in.row;
+  o.pos = U.view_proj * vec4f(p, 1.0);
   return o;
 }
 
 @fragment
-fn fs_grass(in: BladeOut) -> @location(0) vec4f {
-  return vec4f(in.shade * lambert(vec3f(0.2, 1.0, 0.1)), 1.0);
-}
-
-// --- 2d. Boxes: solid houses and trunks, plus the drawn upper trunks ---------
-
-struct BoxOut {
-  @builtin(position) pos : vec4f,
-  @location(0) nrm : vec3f,
-  @location(1) @interpolate(flat) color : vec3f,
-};
-
-// 36 box vertices (12 triangles) then 24 gable-roof vertices (8 triangles).
-const BOX_VERTS : u32 = 60u;
-
-fn box_corner(f: u32, c: u32) -> vec3f {
-  // Face f: 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z; corner c of a two-triangle quad.
-  var q = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
-                          vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));
-  let uv = q[c];
-  switch (f) {
-    case 0u: { return vec3f(0.0, uv.x, uv.y); }
-    case 1u: { return vec3f(1.0, uv.y, uv.x); }
-    case 2u: { return vec3f(uv.y, 0.0, uv.x); }
-    case 3u: { return vec3f(uv.x, 1.0, uv.y); }
-    case 4u: { return vec3f(uv.y, uv.x, 0.0); }
-    default: { return vec3f(uv.x, uv.y, 1.0); }
+fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let a = mesh_rows[in.row * 2u];
+  let b = mesh_rows[in.row * 2u + 1u];
+  let kind = u32(b.w);
+  let p = in.world;
+  var n = normalize(in.nrm);
+  if (!front) { n = -n; }
+  let to_eye = U.cam_pos - p;
+  let dist = length(to_eye);
+  let v = to_eye / dist;
+  var albedo = a.xyz;
+  var rough = a.w;
+  let vertical = abs(n.y) < 0.5;
+  if (kind == 1u && vertical) {
+    // Lap siding: a shadow line under each 20 cm board.
+    let f = fract(p.y / 0.2);
+    albedo *= 0.78 + 0.22 * smoothstep(0.0, 0.18, f);
+  } else if (kind == 2u) {
+    // Shingle courses up the slope, tabs offset per course.
+    let course = floor(p.y / 0.11);
+    let along = p.z + 0.5 * p.x;
+    let tab = cell_hash(vec2i(i32(course), i32(floor(along / 0.3 + course * 0.5))), 7u);
+    albedo *= (0.75 + 0.5 * tab) * (0.8 + 0.2 * smoothstep(0.0, 0.25, fract(p.y / 0.11)));
+  } else if (kind == 3u) {
+    let along = select(p.x, p.z, abs(n.x) > abs(n.z));
+    let f = fract(along / 0.14);
+    albedo *= (0.65 + 0.35 * smoothstep(0.0, 0.06, f) * smoothstep(1.0, 0.94, f))
+      * (0.85 + 0.3 * cell_hash(vec2i(i32(floor(along / 0.14)), 0), 9u));
+  } else if (kind == 4u) {
+    let ang = atan2(n.z, n.x);
+    albedo *= 0.65 + 0.6 * value_noise(vec2f(ang * 3.0, p.y * 4.0), 11u);
+    rough = 1.0;
   }
+  // Sample the shadow volume a sun cell out from the surface (its own voxels are solid).
+  let ts = sun_at(p + n * 0.45 + U.sun_dir * 0.15);
+  var col = shade_lambert(albedo, n, ts) + sun_specular(n, v, rough, 0.04, ts);
+  // Contact darkening where walls meet the ground.
+  col *= 0.6 + 0.4 * smoothstep(0.0, 0.6, p.y);
+  return vec4f(apply_fog(col, dist, -v), 1.0);
 }
 
-fn face_normal(f: u32) -> vec3f {
-  var nrm = array<vec3f, 6>(vec3f(-1.0, 0.0, 0.0), vec3f(1.0, 0.0, 0.0), vec3f(0.0, -1.0, 0.0),
-                            vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, -1.0), vec3f(0.0, 0.0, 1.0));
-  return nrm[f];
-}
-
-@vertex
-fn vs_boxes(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> BoxOut {
-  var o : BoxOut;
-  o.pos = vec4f(2.0, 2.0, 2.0, 1.0);
-  o.nrm = vec3f(0.0, 1.0, 0.0);
-  o.color = vec3f(0.0);
-  var lo : vec3f;
-  var hi : vec3f;
-  var top_shift = vec2f(0.0);
-  var is_house = false;
-  var roof = vec3f(0.0); // apex x, half base, height
-  if (ii < N_SOLIDS) {
-    let sd = scene.solids[ii];
-    lo = vec3f(sd.a.x, 0.0, sd.a.z);
-    hi = vec3f(sd.b.x, sd.a.y, sd.b.z);
-    is_house = sd.a.w < 0.5;
-    roof = vec3f(sd.c.x, sd.c.y, sd.b.y);
-    o.color = select(rgb(0x3f2a1fu), rgb(0x334155u), is_house);
-  } else {
-    // Drawn upper trunk of tree t: from the solid top up into the crown, swaying.
-    let ti = ii - N_SOLIDS;
-    if (ti >= N_TREES) { return o; }
-    let tb = trunk_box(ti);
-    let shrink = 0.15 * (tb.b.x - tb.a.x);
-    lo = vec3f(tb.a.x + shrink, tb.a.y, tb.a.z + shrink);
-    hi = vec3f(tb.b.x - shrink, crown_center(ti).y, tb.b.z - shrink);
-    top_shift = tree_sway(ti, false);
-    o.color = rgb(0x4a3326u);
-  }
-  if (vi < 36u) {
-    let f = vi / 6u;
-    let u = box_corner(f, vi % 6u);
-    var p = lo + u * (hi - lo);
-    p = vec3f(p.x + top_shift.x * u.y, p.y, p.z + top_shift.y * u.y);
-    o.nrm = face_normal(f);
-    o.pos = S.view_proj * vec4f(p, 1.0);
-    return o;
-  }
-  if (!is_house || roof.z <= 0.0) { return o; }
-  // Gable roof along z: apex ridge at x = roof.x, eaves at roof.x ± roof.y.
-  let r = vi - 36u;
-  let tri = r / 3u;
-  let c = r % 3u;
-  let y0 = hi.y;
-  let y1 = hi.y + roof.z;
-  let xl = roof.x - roof.y;
-  let xr = roof.x + roof.y;
-  let ridge0 = vec3f(roof.x, y1, lo.z);
-  let ridge1 = vec3f(roof.x, y1, hi.z);
-  let l0 = vec3f(xl, y0, lo.z);
-  let l1 = vec3f(xl, y0, hi.z);
-  let r0 = vec3f(xr, y0, lo.z);
-  let r1 = vec3f(xr, y0, hi.z);
-  var tris = array<vec3f, 24>(
-    l0, l1, ridge1, l0, ridge1, ridge0,       // left slope
-    r0, ridge0, ridge1, r0, ridge1, r1,       // right slope
-    l0, ridge0, r0, l1, r1, ridge1,           // gable ends
-    l0, r0, r1, l0, r1, l1,                   // eave underside
-  );
-  let p = tris[tri * 3u + c];
-  let a = tris[tri * 3u];
-  let b = tris[tri * 3u + 1u];
-  let d = tris[tri * 3u + 2u];
-  o.nrm = normalize(cross(b - a, d - a));
-  o.color = rgb(0x1e2937u);
-  o.pos = S.view_proj * vec4f(p, 1.0);
-  return o;
-}
-
-@fragment
-fn fs_boxes(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let nrm = select(-in.nrm, in.nrm, front);
-  return vec4f(in.color * (0.25 + 0.75 * lambert(nrm)), 1.0);
-}
-
-// --- 2e. Sphere impostors: crowns and emitter markers -------------------------
+// --- Crown cores and emitter markers (sphere impostors) ----------------------------
 
 struct BlobOut {
   @builtin(position) pos : vec4f,
@@ -418,36 +223,41 @@ struct BlobOut {
   @location(1) @interpolate(flat) center : vec3f,
   @location(2) @interpolate(flat) radius : f32,
   @location(3) @interpolate(flat) color : vec3f,
+  @location(4) @interpolate(flat) emissive : f32,
 };
 
-struct Blob { center : vec3f, radius : f32, color : vec3f };
+struct Blob { center : vec3f, radius : f32, color : vec3f, emissive : f32 };
 
 fn blob_for(ii: u32) -> Blob {
   var b : Blob;
   b.radius = 0.0;
-  if (ii < N_TREES * CROWN_BLOBS) {
+  b.emissive = 0.0;
+  if (ii < MAX_TREES * CROWN_BLOBS) {
     let ti = ii / CROWN_BLOBS;
-    let k = ii % CROWN_BLOBS;
-    let td = scene.trees[ti];
-    let size = td.a.z * td.a.w;
-    let c = crown_center(ti);
-    let r_crown = 0.22 * size;
-    let off = vec3f(hash01(ii, 10u) - 0.5, hash01(ii, 11u) - 0.35, hash01(ii, 12u) - 0.5) * r_crown * 1.5;
-    let lift = (c.y + off.y) / max(c.y, 1.0e-3);
-    let sway = tree_sway(ti, true) * lift;
-    b.center = c + off + vec3f(sway.x, 0.0, sway.y);
-    b.radius = r_crown * (0.55 + 0.3 * hash01(ii, 13u));
-    let hero = select(0.0, 0.12, ti == N_TREES - 1u);
-    b.color = mix(rgb(0x166534u), rgb(0x15803du), hash01(ii, 14u)) + vec3f(0.0, hero, 0.02);
+    if (ti >= U.march.y || !has(F_LEAVES)) { return b; }
+    let td = trees[ti];
+    let r = td.a.w;
+    let off = (hash3(ii, 10u) - vec3f(0.5, 0.4, 0.5)) * r * 0.9;
+    b.center = crown_at(ti) + off;
+    b.radius = r * (0.45 + 0.2 * hash01(ii, 13u));
+    b.color = vec3f(0.035, 0.07, 0.025);
     return b;
   }
-  let ei = ii - N_TREES * CROWN_BLOBS;
-  if (ei >= S.emitter_count || ei >= MAX_EMITTERS) { return b; }
-  let em = S.emitters[ei];
+  let ei = ii - MAX_TREES * CROWN_BLOBS;
+  if (ei >= U.counts.y || ei >= MAX_EMITTERS) { return b; }
+  let em = U.emitters[ei];
   b.center = em.xyz;
-  b.radius = 0.1;
-  b.color = select(vec3f(0.2, 0.6, 1.0), vec3f(0.95, 0.95, 0.95), em.w > 0.5);
+  b.radius = 0.09;
+  b.color = select(vec3f(0.15, 0.45, 1.0), vec3f(0.9, 0.9, 0.9), em.w > 0.5);
+  b.emissive = 0.6;
   return b;
+}
+
+fn billboard_basis(center: vec3f) -> mat3x3f {
+  let to_cam = normalize(U.cam_pos - center);
+  let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to_cam) + vec3f(1.0e-5, 0.0, 0.0));
+  let up = cross(to_cam, right);
+  return mat3x3f(right, up, to_cam);
 }
 
 @vertex
@@ -457,64 +267,267 @@ fn vs_blobs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
   o.center = b.center;
   o.radius = b.radius;
   o.color = b.color;
+  o.emissive = b.emissive;
   o.uv = vec2f(0.0);
-  if (b.radius <= 0.0) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
-  var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
-                          vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
-  let to_cam = normalize(S.cam_pos - b.center);
-  let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to_cam) + vec3f(1.0e-5, 0.0, 0.0));
-  let up = cross(to_cam, right);
+  if (b.radius <= 0.0) { o.pos = HIDDEN; return o; }
+  let q = quad_corner(vi);
+  let m = billboard_basis(b.center);
   // Pull the card toward the camera so the front of the sphere is not clipped.
-  let p = b.center + to_cam * b.radius + (right * q[vi].x + up * q[vi].y) * b.radius;
-  o.uv = q[vi];
-  o.pos = S.view_proj * vec4f(p, 1.0);
+  let p = b.center + m[2] * b.radius + (m[0] * q.x + m[1] * q.y) * b.radius;
+  o.uv = q;
+  o.pos = U.view_proj * vec4f(p, 1.0);
   return o;
 }
 
-struct BlobFrag {
+struct DepthFrag {
   @location(0) color : vec4f,
   @builtin(frag_depth) depth : f32,
 };
 
 @fragment
-fn fs_blobs(in: BlobOut) -> BlobFrag {
+fn fs_blobs(in: BlobOut) -> DepthFrag {
   let r2 = dot(in.uv, in.uv);
   if (r2 > 1.0) { discard; }
-  let to_cam = normalize(S.cam_pos - in.center);
-  let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to_cam) + vec3f(1.0e-5, 0.0, 0.0));
-  let up = cross(to_cam, right);
-  let nrm = right * in.uv.x + up * in.uv.y + to_cam * sqrt(1.0 - r2);
-  let p = in.center + nrm * in.radius;
-  let clip = S.view_proj * vec4f(p, 1.0);
-  var o : BlobFrag;
-  o.color = vec4f(in.color * lambert(nrm), 1.0);
+  let m = billboard_basis(in.center);
+  let n = m[0] * in.uv.x + m[1] * in.uv.y + m[2] * sqrt(1.0 - r2);
+  let p = in.center + n * in.radius;
+  let clip = U.view_proj * vec4f(p, 1.0);
+  let ts = sun_at(p + n * 0.3);
+  var col = shade_lambert(in.color, n, ts) + in.color * in.emissive;
+  let dist = length(U.cam_pos - p);
+  var o : DepthFrag;
+  o.color = vec4f(apply_fog(col, dist, normalize(p - U.cam_pos)), 1.0);
   o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
   return o;
 }
 
-// --- 2f. Droplets ---------------------------------------------------------------
+// --- Leaves -----------------------------------------------------------------------
+
+struct LeafOut {
+  @builtin(position) pos : vec4f,
+  @location(0) uv : vec2f,
+  @location(1) world : vec3f,
+  @location(2) nrm : vec3f,
+  @location(3) @interpolate(flat) tint : vec3f,
+  @location(4) ts : vec2f,
+};
+
+fn rotate_about(v: vec3f, axis: vec3f, a: f32) -> vec3f {
+  return v * cos(a) + cross(axis, v) * sin(a) + axis * dot(axis, v) * (1.0 - cos(a));
+}
+
+@vertex
+fn vs_leaves(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LeafOut {
+  var o : LeafOut;
+  o.pos = HIDDEN;
+  o.uv = vec2f(0.0);
+  o.world = vec3f(0.0);
+  o.nrm = vec3f(0.0, 1.0, 0.0);
+  o.tint = vec3f(0.0);
+  o.ts = vec2f(1.0);
+  let per = max(U.march.z, 1u);
+  let ti = ii / per;
+  if (ti >= U.march.y || !has(F_LEAVES)) { return o; }
+  let td = trees[ti];
+  let r = td.a.w;
+  let h = hash3(ii, 30u);
+  // Uniform direction, radius biased toward the crown's surface.
+  let z = h.x * 2.0 - 1.0;
+  let phi = h.y * 2.0 * PI;
+  let s = sqrt(max(0.0, 1.0 - z * z));
+  let dir = vec3f(s * cos(phi), z, s * sin(phi));
+  let rad = r * (0.42 + 0.58 * pow(h.z, 0.3));
+  var center = crown_at(ti) + dir * rad * vec3f(1.0, 0.86, 1.0);
+  // Flutter: each leaf swings about its own axis at its own rate, harder in
+  // stronger local wind, and is pushed a little downwind.
+  let w = wind_at(center);
+  let speed = length(w);
+  let h2 = hash3(ii, 40u);
+  let rate = 6.0 + 6.0 * h2.x;
+  let amp = 0.18 + 0.55 * min(speed, 3.0);
+  let swing = sin(U.time * rate + h2.y * 6.2832) * amp + sin(U.time * rate * 2.3 + h2.z * 6.2832) * amp * 0.35;
+  center += vec3f(w.x, 0.0, w.z) * 0.035 * (1.0 + sin(U.time * rate * 0.5 + h2.z * 6.0));
+  var nrm = normalize(dir + (hash3(ii, 50u) - 0.5) * 1.4);
+  let axis = normalize(cross(nrm, vec3f(0.0, 1.0, 0.0)) + vec3f(1.0e-4, 0.0, 0.0));
+  nrm = rotate_about(nrm, axis, swing);
+  let tang = axis;
+  let bit = cross(nrm, tang);
+  let size = (0.07 + 0.05 * h2.z) * clamp(td.c.y * 1.1, 0.6, 1.2) * r / 1.1;
+  let q = quad_corner(vi);
+  let p = center + tang * q.x * size + bit * q.y * size * 1.5;
+  o.uv = q;
+  o.world = p;
+  o.nrm = nrm;
+  let hero = select(0.0, 0.06, ti + 1u == U.march.y);
+  let k = hash01(ii, 60u);
+  o.tint = mix(vec3f(0.05, 0.13, 0.03), vec3f(0.11, 0.21, 0.04), k) + vec3f(0.0, hero, 0.0);
+  // Outer leaves see more sky; the crown's own leaves are in sun_tex.
+  o.ts = sun_at(p) * vec2f(1.0, 0.55 + 0.45 * smoothstep(0.4, 1.0, rad / r));
+  o.pos = U.view_proj * vec4f(p, 1.0);
+  return o;
+}
+
+@fragment
+fn fs_leaves(in: LeafOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  // Leaf blade: an ellipse pointed at the tip.
+  let u = in.uv;
+  let width = 1.0 - 0.55 * max(u.y, 0.0);
+  if (u.x * u.x / (width * width) + u.y * u.y > 1.0) { discard; }
+  var n = normalize(in.nrm);
+  if (!front) { n = -n; }
+  let ndl = dot(n, U.sun_dir);
+  // Sun through the leaf (back-lit leaves glow yellow-green).
+  let through = max(-ndl, 0.0) * vec3f(0.55, 0.75, 0.18);
+  let lit = U.sun_color * (max(ndl, 0.0) * in.tint + through * in.tint * 2.2) * in.ts.x;
+  let vein = 0.9 + 0.1 * smoothstep(0.0, 0.08, abs(u.x));
+  var col = (lit + in.tint * sky_ambient(n) * in.ts.y) * vein;
+  let to_eye = U.cam_pos - in.world;
+  return vec4f(apply_fog(col, length(to_eye), -normalize(to_eye)), 1.0);
+}
+
+// --- Grass blades -----------------------------------------------------------------
+// Generated around U.grass.xy on a world-aligned lattice of spacing U.grass.z
+// (so blades do not swim as the patch follows the view), thinned with
+// distance; each blade leans by the lawn state under it plus its own flutter.
+
+struct BladeOut {
+  @builtin(position) pos : vec4f,
+  @location(0) color : vec3f,
+  @location(1) world : vec3f,
+};
+
+const BLADE_VERTS : u32 = 7u; // strip: 3 segments × (L, R) + tip
+
+@vertex
+fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> BladeOut {
+  var o : BladeOut;
+  o.pos = HIDDEN;
+  o.color = vec3f(0.0);
+  o.world = vec3f(0.0);
+  if (ii >= U.n_blades || !has(F_GRASS)) { return o; }
+  let sp = U.grass.z;
+  let radius = U.grass.w;
+  let side = u32(ceil(2.0 * radius / sp));
+  let cell = vec2i(floor(U.grass.xy / sp)) - vec2i(i32(side / 2u)) + vec2i(i32(ii % side), i32(ii / side));
+  let base_xz = (vec2f(cell) + vec2f(cell_hash(cell, 1u), cell_hash(cell, 2u))) * sp;
+  if (length(base_xz - U.grass.xy) > radius) { return o; }
+  // Fewer, wider blades away from the eye (the patch may sit ahead of it).
+  let dist = length(base_xz - U.cam_pos.xz);
+  let reach = radius + length(U.cam_pos.xz - U.grass.xy);
+  let density = clamp(1.3 - dist / reach * 1.25, 0.1, 1.0);
+  if (cell_hash(cell, 3u) > density) { return o; }
+  let outside = length(max(max(-base_xz, base_xz - U.domain.xz), vec2f(0.0)));
+  if (outside > 6.0) { return o; }
+  let base = vec3f(base_xz.x, 0.0, base_xz.y);
+  if (solid_at(vec3f(base_xz.x, 0.5 * U.h.y, base_xz.y)) > 0.3) { return o; }
+
+  let height = (0.14 + 0.26 * cell_hash(cell, 4u)) * (1.0 - 0.3 * clamp(outside / 6.0, 0.0, 1.0));
+  let width = (0.011 + 0.009 * cell_hash(cell, 5u)) / sqrt(density);
+  let phase = cell_hash(cell, 6u) * 6.2832;
+  var bend = lawn_bend(base_xz);
+  let stiff = 0.75 + 0.5 * cell_hash(cell, 7u);
+  bend /= stiff;
+  let flutter = (0.04 + 0.12 * min(length(bend), 1.0)) * sin(U.time * (4.5 + 3.0 * cell_hash(cell, 8u)) + phase);
+  let bl = length(bend);
+  let across_wind = select(vec2f(cos(phase), sin(phase)), vec2f(-bend.y, bend.x) / max(bl, 1.0e-4), bl > 0.02);
+  bend += across_wind * flutter * 0.4 + vec2f(cos(phase), sin(phase)) * 0.06;
+  let lean_len = min(length(bend), 1.4);
+  bend = bend / max(length(bend), 1.0e-4) * lean_len;
+
+  // Blade plane: a random facing, turned partly toward the eye.
+  let to_cam = normalize(U.cam_pos.xz - base_xz + vec2f(1.0e-4, 0.0));
+  let rnd = vec2f(cos(phase * 1.7), sin(phase * 1.7));
+  let facing = normalize(mix(rnd, to_cam, 0.45) + vec2f(1.0e-4, 0.0));
+  let across = vec2f(-facing.y, facing.x);
+
+  let seg = vi / 2u;
+  let s = select(-1.0, 1.0, (vi % 2u) == 1u);
+  let t = select(f32(seg) / 3.0, 1.0, vi == 6u);
+  let lean = bend * t * t * height;
+  let y = height * t * (1.0 - 0.32 * lean_len * lean_len * t * t / (1.0 + lean_len * lean_len));
+  let w = select(width * (1.0 - t * 0.85), 0.0, vi == 6u);
+  let p = base + vec3f(lean.x + across.x * s * w * 0.5, y, lean.y + across.y * s * w * 0.5);
+  o.world = p;
+  o.pos = U.view_proj * vec4f(p, 1.0);
+
+  // Per-vertex light: dark base to pale tip, softened normal, sun through the blade.
+  let wet = clamp(wet_at(base_xz), 0.0, 1.0);
+  let tone = cell_hash(cell, 9u);
+  let albedo = mix(U.ground_color * 0.55, U.ground_color * mix(vec3f(1.5, 1.6, 0.9), vec3f(1.9, 1.7, 0.8), tone), t)
+    * mix(1.0, 0.6, wet);
+  var nrm = normalize(vec3f(facing.x, 0.0, facing.y) * 0.45 + vec3f(0.0, 1.0, 0.0) - vec3f(lean.x, 0.0, lean.y) * 0.5);
+  let ts = sun_at(vec3f(p.x, max(p.y, 0.12), p.z));
+  let ndl = dot(nrm, U.sun_dir);
+  let through = max(-dot(vec3f(facing.x, 0.0, facing.y), U.sun_dir), 0.0) * 0.35;
+  let occl = 0.35 + 0.65 * t;
+  o.color = albedo * (U.sun_color * (max(ndl, 0.0) + through) * ts.x + sky_ambient(nrm) * ts.y) * occl;
+  return o;
+}
+
+@fragment
+fn fs_grass(in: BladeOut) -> @location(0) vec4f {
+  let to_eye = U.cam_pos - in.world;
+  return vec4f(apply_fog(in.color, length(to_eye), -normalize(to_eye)), 1.0);
+}
+
+// --- Composite: mist over the scene -------------------------------------------------
+// Depth-aware upsample of the half-res accumulated mist: of the four half-res
+// texels around this pixel, weight each by bilinear distance and by how well
+// its scene distance matches this pixel's, so mist does not bleed across a
+// silhouette. Output (radiance, transmittance) blends as dst·T + radiance.
+
+@fragment
+fn fs_composite(in: FullOut) -> @location(0) vec4f {
+  if (!has(F_VOLUME)) { discard; }
+  let px = vec2i(in.pos.xy);
+  let d = textureLoad(depth_tex, px, 0);
+  let t_full = depth_distance(in.ndc, d);
+  let half = vec2i(U.screen.zw);
+  let hp = in.pos.xy * 0.5 - 0.5;
+  let i0 = vec2i(floor(hp));
+  let f = hp - vec2f(i0);
+  var sum = vec4f(0.0);
+  var wsum = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let o = vec2i(i32(k & 1u), i32(k >> 1u));
+    let q = clamp(i0 + o, vec2i(0), half - 1);
+    let wb = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+    let t_half = textureLoad(march_b, q, 0).x;
+    let wd = 1.0 / (1.0e-3 + abs(t_half - t_full) / max(t_full, 0.5));
+    let w = (wb + 1.0e-3) * wd;
+    sum += textureLoad(history_tex, q, 0) * w;
+    wsum += w;
+  }
+  return sum / max(wsum, 1.0e-6);
+}
+
+// --- Drops ------------------------------------------------------------------------
 
 struct DropOut {
   @builtin(position) pos : vec4f,
   @location(0) uv : vec2f,
+  @location(1) @interpolate(flat) light : vec3f,
 };
 
 @vertex
 fn vs_drops(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> DropOut {
   var o : DropOut;
-  o.pos = vec4f(2.0, 2.0, 2.0, 1.0);
+  o.pos = HIDDEN;
   o.uv = vec2f(0.0);
-  if (ii >= S.max_drops || !has(F_DROPS)) { return o; }
+  o.light = vec3f(0.0);
+  if (ii >= U.counts.x || !has(F_DROPS)) { return o; }
   let d = drops[ii];
-  if (d.mult <= 0.0) { return o; } // parcel multiplicity, 0 = dead
-  var q = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
-                          vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
-  let c = S.view_proj * vec4f(d.pos, 1.0);
-  // Constant pixel size, slightly larger for large drops.
-  let px = 1.2 + clamp(d.radius / 4.0e-4, 0.0, 1.5);
-  let off = q[vi] * px / vec2f(S.side.y, S.side.z) * 2.0 * c.w;
-  o.pos = vec4f(c.xy + off, c.z, c.w);
-  o.uv = q[vi];
+  if (d.mult <= 0.0) { return o; }
+  let c = U.view_proj * vec4f(d.pos, 1.0);
+  if (c.w <= 0.0) { return o; }
+  let q = quad_corner(vi);
+  // A drop is far below a pixel: draw a pixel-sized glint, slightly larger for big drops.
+  let px = 0.8 + clamp(d.radius / 4.0e-4, 0.0, 1.4);
+  o.pos = vec4f(c.xy + q * px / U.screen.xy * 2.0 * c.w, c.z, c.w);
+  o.uv = q;
+  let ts = sun_at(d.pos);
+  let cos_t = dot(normalize(d.pos - U.cam_pos), U.sun_dir);
+  o.light = PI * U.sun_color * droplet_phase(cos_t) * ts.x * 0.35 + sky_average() * ts.y * 0.5;
   return o;
 }
 
@@ -522,100 +535,61 @@ fn vs_drops(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
 fn fs_drops(in: DropOut) -> @location(0) vec4f {
   let r = length(in.uv);
   if (r > 1.0) { discard; }
-  return vec4f(0.62, 0.84, 1.0, 0.55 * (1.0 - r * r));
+  let a = 0.4 * (1.0 - r * r);
+  return vec4f(in.light * a, a);
 }
 
-// --- 3a. Temperature raymarch -------------------------------------------------
+// --- Tracer streaks ---------------------------------------------------------------
 
-const MARCH_STEPS : u32 = 72u;
+struct TracerOut {
+  @builtin(position) pos : vec4f,
+  @location(0) color : vec4f,
+  @location(1) across : f32,
+};
 
-fn ramp_temp(t: f32) -> vec3f {
-  // Same ramp as the slice overlay (render.wgsl).
-  let cold = vec3f(0.20, 0.50, 0.98);
-  let mid  = vec3f(0.055, 0.07, 0.11);
-  let warm = vec3f(0.95, 0.42, 0.13);
-  if (t < 0.0) { return mix(mid, cold, -t); }
-  return mix(mid, warm, t);
-}
-
-@fragment
-fn fs_volume(in: FullOut) -> @location(0) vec4f {
-  if (!has(F_VOLUME)) { discard; }
-  let dir = ray_dir(in.ndc);
-  let o = S.cam_pos;
-  // Slab test against the yard box.
-  let inv = 1.0 / select(dir, vec3f(1.0e-6), abs(dir) < vec3f(1.0e-6));
-  let ta = (vec3f(0.0) - o) * inv;
-  let tb = (S.domain - o) * inv;
-  let t0 = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), max(min(ta.z, tb.z), 0.0));
-  let t1 = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
-  if (t1 <= t0) { discard; }
-  // Stop at the opaque scene.
-  let px = vec2i(in.pos.xy);
-  let d = textureLoad(depth_tex, px, 0);
-  let wp = S.inv_view_proj * vec4f(in.ndc, d, 1.0);
-  let t_scene = length(wp.xyz / wp.w - o);
-  let t_end = min(t1, t_scene);
-  if (t_end <= t0) { discard; }
-
-  let dt = (t_end - t0) / f32(MARCH_STEPS);
-  let jitter = hash01(u32(px.x) * 1973u + u32(px.y) * 9277u, 3u);
-  var acc = vec4f(0.0);
-  for (var s = 0u; s < MARCH_STEPS; s++) {
-    let p = o + dir * (t0 + (f32(s) + jitter) * dt);
-    let dev = (sample_t(p) - S.t_amb) / S.contrast;
-    // Cold air reads strongly; warm spray plume faintly.
-    let a = clamp(select(dev * 0.35, -dev, dev < 0.0), 0.0, 1.0);
-    let density = a * a * dt * 1.6;
-    let col = ramp_temp(clamp(dev, -1.0, 1.0)) * 1.5;
-    let alpha = 1.0 - exp(-density);
-    acc += vec4f(col * alpha, alpha) * (1.0 - acc.a);
-    if (acc.a > 0.97) { break; }
-  }
-  if (acc.a <= 0.002) { discard; }
-  return acc;
-}
-
-// --- 3b. Side view: the z slice, drawn like the slice app ---------------------
-
-fn ramp_speed(t: f32) -> vec3f {
-  let c0 = vec3f(0.045, 0.06, 0.10);
-  let c1 = vec3f(0.05, 0.42, 0.52);
-  let c2 = vec3f(0.95, 0.92, 0.65);
+fn speed_ramp(t: f32) -> vec3f {
+  let c0 = vec3f(0.20, 0.45, 1.00);
+  let c1 = vec3f(0.30, 0.95, 0.85);
+  let c2 = vec3f(1.00, 0.80, 0.30);
   if (t < 0.5) { return mix(c0, c1, t * 2.0); }
   return mix(c1, c2, (t - 0.5) * 2.0);
 }
 
+@vertex
+fn vs_tracers(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TracerOut {
+  var o : TracerOut;
+  o.pos = HIDDEN;
+  o.color = vec4f(0.0);
+  o.across = 0.0;
+  if (ii >= U.counts.z || !has(F_TRACERS)) { return o; }
+  let p = particles[ii];
+  if (p.life <= 0.0) { return o; }
+  let speed = length(p.vel);
+  let head = p.pos;
+  let tail = p.pos - p.vel * U.wind_vis.w;
+  let ch = U.view_proj * vec4f(head, 1.0);
+  let ct = U.view_proj * vec4f(tail, 1.0);
+  if (ch.w <= 0.05 || ct.w <= 0.05) { return o; }
+  let sh = ch.xy / ch.w;
+  let st = ct.xy / ct.w;
+  let dir_px = (sh - st) * U.screen.xy;
+  let len_px = length(dir_px);
+  let along = select(vec2f(1.0, 0.0), dir_px / len_px, len_px > 1.0e-3);
+  let perp = vec2f(-along.y, along.x) / U.screen.xy * 2.0;
+  let q = quad_corner(vi);
+  let at_head = q.y > 0.0;
+  let c = select(ct, ch, at_head);
+  let width_px = 1.4;
+  o.pos = vec4f(c.xy + perp * q.x * width_px * 0.5 * c.w, c.z, c.w);
+  o.across = q.x;
+  let fade = smoothstep(0.0, 0.5, p.age) * (1.0 - smoothstep(0.75, 1.0, p.age / p.life));
+  let a = U.wind_vis.x * smoothstep(0.06, 0.8, speed) * fade * select(0.15, 1.0, at_head);
+  o.color = vec4f(speed_ramp(clamp(speed / 2.5, 0.0, 1.0)) * 2.0, a);
+  return o;
+}
+
 @fragment
-fn fs_side(in: FullOut) -> @location(0) vec4f {
-  let r = S.side_rect;
-  var uv = (in.pos.xy - r.xy) / r.zw;
-  uv.y = 1.0 - uv.y;
-  // Letterbox to the domain's x:y aspect.
-  let aspect = S.domain.x / S.domain.y;
-  let box_aspect = r.z / r.w;
-  var u = uv;
-  if (box_aspect > aspect) {
-    u.x = (uv.x - 0.5) * box_aspect / aspect + 0.5;
-  } else {
-    u.y = (uv.y - 0.5) * aspect / box_aspect + 0.5;
-  }
-  if (any(u < vec2f(0.0)) || any(u > vec2f(1.0))) { return vec4f(0.03, 0.04, 0.06, 1.0); }
-  let world = vec3f(u.x * S.domain.x, u.y * S.domain.y, S.side.x);
-  var col : vec3f;
-  if (has(F_SIDE_SPEED)) {
-    col = ramp_speed(clamp(length(sample_vel(world)) / 3.0, 0.0, 1.0));
-  } else {
-    col = ramp_temp(clamp((sample_t(world) - S.t_amb) / 3.0, -1.0, 1.0));
-  }
-  // Solid cells, cell-exact and hatched, as in the slice app.
-  let c = vec3i(floor(world / S.h));
-  if (solid_cell(c)) {
-    let hatch = step(0.5, fract((world.x + world.y) / (S.h.x * 3.0)));
-    col = mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch);
-  }
-  // Thin frame.
-  let e = min(min(u.x, 1.0 - u.x) * r.z, min(u.y, 1.0 - u.y) * r.w);
-  col = mix(vec3f(0.35, 0.45, 0.55), col, smoothstep(0.0, 1.5, e));
-  return vec4f(col, 1.0);
+fn fs_tracers(in: TracerOut) -> @location(0) vec4f {
+  let a = in.color.a * (1.0 - in.across * in.across);
+  return vec4f(in.color.rgb * a, a * 0.5);
 }
