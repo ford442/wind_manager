@@ -62,6 +62,12 @@
     #gpu-error { display: none; padding: 12px; border: 1px solid var(--bad); border-radius: 8px; margin-bottom: 12px; color: #fecaca; }
     #gpu-error .restart { margin-left: 8px; }
     details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+    .budget-row { display: grid; grid-template-columns: 64px 1fr 64px; gap: 6px; align-items: center; font: 11px ui-monospace, monospace; margin: 3px 0; }
+    .budget-row .num { text-align: right; }
+    .budget-bar { height: 8px; background: #0a1218; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+    .budget-bar i { display: block; height: 100%; background: var(--accent); }
+    .budget-row.total .budget-bar i { background: var(--good); }
+    .budget-row.over .budget-bar i { background: var(--bad); }
   </style>
 </head>
 <body>
@@ -75,8 +81,9 @@
       <h1>Yard volume</h1>
       <p>The same coupled air ⇄ droplet ⇄ temperature solver, with the extra <code>k</code> index: a hose sprays
         up, evaporation cools the air, the cold column sinks and spreads outward in <em>every</em> direction along
-        the ground. Blue haze is the temperature field ray-marched through the volume; the strip below is the side
-        view at the hose's z, drawn like the slice app.</p>
+        the ground. The mist is the spray's drops and the humid air around them, lit by the sun (single
+        scattering, strongly forward: look toward the sun to see the hose glow); grass, leaves and tracer streaks
+        move with the simulated wind. The strip below is the side view at the hose's z, drawn like the slice app.</p>
     </header>
     <div id="gpu-error" role="alert"><strong class="title">WebGPU unavailable.</strong> <span class="msg"></span> <button class="restart" type="button" hidden>Restart GPU</button></div>
     <div class="layout">
@@ -85,8 +92,10 @@
           <canvas id="c"></canvas>
           <div class="hud" id="hud">starting…</div>
         </div>
-        <div class="hint">Drag to orbit (walk mode: look) · right-drag or shift-drag to pan · wheel to zoom ·
-          W A S D to walk · double-click the ground to move the selected source there.</div>
+        <div class="hint">Orbit: drag to orbit · right-drag or shift-drag to pan · wheel to zoom · double-click the
+          ground to move the selected source there. First person: click the view to look with the mouse (Esc
+          releases) · W A S D / arrows walk · Shift runs · Q E turn · R F look up / down. A gamepad works in
+          both (sticks move and look, triggers zoom).</div>
       </div>
       <aside>
         <div class="panel">
@@ -98,7 +107,7 @@
             <button id="pause">Pause</button>
           </div>
           <label class="row">Latent heat <input type="checkbox" id="latent" checked></label>
-          <label class="row">Solid houses / trunks <input type="checkbox" id="solids" checked></label>
+          <label class="row">Solid houses / trunks / fence <input type="checkbox" id="solids" checked></label>
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
           <label class="row">Ambient RH <input type="range" id="rh"><span class="val" id="rh-v"></span></label>
           <label class="row">Grid <select id="grid"></select></label>
@@ -112,17 +121,45 @@
           </select></label>
           <label class="row">Camera <select id="camera-mode">
             <option value="orbit">Orbit</option>
-            <option value="walk">Walk (eye height)</option>
+            <option value="walk">First person (eye height)</option>
           </select></label>
-          <label class="row">Temperature volume <input type="checkbox" id="show-volume" checked></label>
-          <label class="row">Volume contrast (K) <input type="range" id="contrast" min="0.5" max="8" step="0.25"><span class="val" id="contrast-v"></span></label>
+          <label class="row">Mist (lit spray + humid haze) <input type="checkbox" id="show-volume" checked></label>
+          <label class="row">Temperature tint <input type="checkbox" id="show-thermal"></label>
+          <label class="row">Tint contrast (K) <input type="range" id="contrast" min="0.5" max="8" step="0.25"><span class="val" id="contrast-v"></span></label>
           <label class="row">Droplets <input type="checkbox" id="show-drops" checked></label>
           <label class="row">Grass <input type="checkbox" id="show-grass" checked></label>
+          <label class="row">Leaves <input type="checkbox" id="show-leaves" checked></label>
+          <label class="row">Wind tracers (3D streaks) <input type="checkbox" id="show-tracers" checked></label>
+          <label class="row">Dust from dry ground <input type="checkbox" id="show-dust"></label>
+          <label class="row">Dust lift-off wind <input type="range" id="dust-threshold" min="0.2" max="3" step="0.05"><span class="val" id="dust-threshold-v"></span></label>
           <label class="row">Side slice z (m) <input type="range" id="side-z" min="0" max="16" step="0.25"><span class="val" id="side-z-v"></span></label>
           <label class="row">Side field <select id="side-field">
             <option value="temp">Temperature</option>
             <option value="speed">Speed</option>
           </select></label>
+        </div>
+        <div class="panel">
+          <h2>Light</h2>
+          <label class="row">Quality <select id="quality">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select></label>
+          <label class="row">Sun elevation <input type="range" id="sun-elev" min="-2" max="80" step="1"><span class="val" id="sun-elev-v"></span></label>
+          <label class="row">Sun azimuth <input type="range" id="sun-azim" min="-180" max="180" step="1"><span class="val" id="sun-azim-v"></span></label>
+          <label class="row">Exposure <input type="range" id="exposure" min="-3" max="3" step="0.1"><span class="val" id="exposure-v"></span></label>
+          <label class="row">Tonemap <select id="tonemap">
+            <option value="agx">AgX</option>
+            <option value="aces">ACES (fit)</option>
+            <option value="clamp">None (clamp)</option>
+          </select></label>
+          <label class="row">Bloom <input type="range" id="bloom" min="0" max="0.3" step="0.01"><span class="val" id="bloom-v"></span></label>
+          <label class="row">Mist density <input type="range" id="mist-gain" min="0" max="5" step="0.1"><span class="val" id="mist-gain-v"></span></label>
+          <label class="row">Humid haze <input type="range" id="haze-gain" min="0" max="5" step="0.1"><span class="val" id="haze-gain-v"></span></label>
+        </div>
+        <div class="panel">
+          <h2>GPU budget (per frame)</h2>
+          <div id="budget"><div class="hint">timing…</div></div>
         </div>
         <div class="panel">
           <h2>Sources</h2>

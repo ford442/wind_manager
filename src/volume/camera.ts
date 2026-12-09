@@ -87,8 +87,103 @@ export function invert(m: Mat4): Mat4 {
 export const EYE_HEIGHT = 1.7;
 
 /**
- * Orbit (around a target in the yard) or walk (eye height, look around).
- * Angles in radians; yaw 0 looks along +x, π/2 along +z.
+ * One frame of continuous camera input, whatever device it came from
+ * (keyboard, gamepad). Axes are in [-1, 1]; `lookX` / `lookY` are look rates
+ * (fraction of {@link LOOK_RATE}), not pixels: mouse and pointer-lock motion go
+ * through {@link YardCamera.look} instead, once per event.
+ */
+export interface CameraInput {
+  /** Walk: forward (+) / back. Orbit: pan the target toward the view (+). */
+  forward: number;
+  /** Walk: strafe right (+). Orbit: pan right (+). */
+  strafe: number;
+  /** Turn right (+) / look up (+). */
+  lookX: number;
+  lookY: number;
+  /** Orbit: zoom in (+) / out. Walk: unused. */
+  zoom: number;
+  run: boolean;
+}
+
+export const NO_INPUT: Readonly<CameraInput> = { forward: 0, strafe: 0, lookX: 0, lookY: 0, zoom: 0, run: false };
+
+/** Walking and running speed (m/s), and how fast the camera reaches it (s). */
+export const WALK_SPEED = 1.6;
+export const RUN_SPEED = 4.2;
+export const WALK_ACCEL_TAU = 0.12;
+/** Look rate at full stick deflection (rad/s). */
+export const LOOK_RATE = 2.4;
+/** Pointer-lock mouse look (rad per pixel of movement). */
+export const MOUSE_LOOK = 0.0022;
+/** Radius of the body for collision against solids (m). */
+export const BODY_RADIUS = 0.25;
+
+/**
+ * Radial dead zone for a stick: inside `dz` reads zero, outside it the
+ * magnitude is rescaled to start from zero (no jump at the edge) and clamped
+ * to 1, keeping the direction.
+ */
+export function deadzone(x: number, y: number, dz = 0.15): [number, number] {
+  const m = Math.hypot(x, y);
+  if (m <= dz || m === 0) return [0, 0];
+  const s = Math.min(1, (m - dz) / (1 - dz)) / m;
+  return [x * s, y * s];
+}
+
+/** Button-like value of a gamepad button (`pressed` or analog `value`). */
+interface PadButton { pressed: boolean; value: number }
+
+/**
+ * The W3C "standard" gamepad mapping: left stick moves / pans, right stick
+ * looks / orbits, triggers zoom (RT in, LT out), left-stick press or LB runs.
+ * Stick y axes point down, so they are negated.
+ */
+export function gamepadInput(axes: readonly number[], buttons: readonly PadButton[]): CameraInput {
+  const [mx, my] = deadzone(axes[0] ?? 0, axes[1] ?? 0);
+  const [lx, ly] = deadzone(axes[2] ?? 0, axes[3] ?? 0);
+  const b = (i: number) => buttons[i]?.value ?? (buttons[i]?.pressed ? 1 : 0);
+  const neg = (v: number) => (v === 0 ? 0 : -v);
+  return {
+    forward: neg(my),
+    strafe: mx,
+    lookX: lx,
+    lookY: neg(ly),
+    zoom: b(7) - b(6),
+    run: Boolean(buttons[10]?.pressed || buttons[4]?.pressed),
+  };
+}
+
+/** WASD / arrows move, Q E turn, R F look up/down, Shift runs, +/- zoom (orbit). */
+export function keyboardInput(keys: ReadonlySet<string>): CameraInput {
+  const k = (...names: string[]) => (names.some((n) => keys.has(n)) ? 1 : 0);
+  return {
+    forward: k('w', 'arrowup') - k('s', 'arrowdown'),
+    strafe: k('d', 'arrowright') - k('a', 'arrowleft'),
+    lookX: k('e') - k('q'),
+    lookY: k('r') - k('f'),
+    zoom: k('=', '+') - k('-', '_'),
+    run: keys.has('shift'),
+  };
+}
+
+/** Sum of two inputs (keyboard + gamepad), each axis clamped to [-1, 1]. */
+export function combineInputs(a: CameraInput, b: CameraInput): CameraInput {
+  const c = (x: number) => Math.max(-1, Math.min(1, x));
+  return {
+    forward: c(a.forward + b.forward),
+    strafe: c(a.strafe + b.strafe),
+    lookX: c(a.lookX + b.lookX),
+    lookY: c(a.lookY + b.lookY),
+    zoom: c(a.zoom + b.zoom),
+    run: a.run || b.run,
+  };
+}
+
+/**
+ * Orbit (around a target in the yard) or first person (walk at eye height,
+ * pointer-lock mouse look, WASD / gamepad). Angles in radians; yaw 0 looks
+ * along +x, π/2 along +z. Everything here is plain math on numbers, so the
+ * page only forwards events and `tests/volume/camera.test.ts` drives the rest.
  */
 export class YardCamera {
   mode: CameraMode = 'orbit';
@@ -101,7 +196,15 @@ export class YardCamera {
   walkPos: V3 = [VOLUME_DOMAIN.w * 0.45, EYE_HEIGHT, VOLUME_DOMAIN.d * 0.72];
   walkYaw = -0.25;
   walkPitch = -0.05;
+  /** Walk velocity in the ground plane (m/s), eased toward the input. */
+  walkVel: [number, number] = [0, 0];
   fovY = (55 * Math.PI) / 180;
+  /**
+   * Optional collision: true where a body at (x, y, z) would be inside a
+   * solid (the page answers from the voxelized mask). Walking slides along
+   * the blocked axis instead of entering it.
+   */
+  blocked: ((x: number, y: number, z: number) => boolean) | null = null;
 
   eye(): V3 {
     if (this.mode === 'walk') return [...this.walkPos];
@@ -125,20 +228,30 @@ export class YardCamera {
     const eye = this.eye();
     const f = this.forward();
     const view = lookAt(eye, [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]]);
-    const proj = perspective(this.fovY, aspect, 0.05, 200);
+    const proj = perspective(this.fovY, aspect, 0.05, 400);
     const viewProj = mul(proj, view);
     return { viewProj, invViewProj: invert(viewProj), eye };
   }
 
-  /** Pointer drag in pixels. */
+  /** Pointer drag in pixels (orbit: orbit; walk: look). */
   rotate(dx: number, dy: number): void {
     if (this.mode === 'walk') {
       this.walkYaw += dx * 0.004;
-      this.walkPitch = Math.max(-1.3, Math.min(1.3, this.walkPitch - dy * 0.004));
+      this.walkPitch = clampPitch(this.walkPitch - dy * 0.004);
     } else {
       this.yaw += dx * 0.005;
       this.pitch = Math.max(0.03, Math.min(1.45, this.pitch + dy * 0.005));
     }
+  }
+
+  /** Pointer-lock mouse motion (pixels): first-person look at {@link MOUSE_LOOK} rad/px. */
+  look(dx: number, dy: number): void {
+    if (this.mode !== 'walk') {
+      this.rotate(dx, dy);
+      return;
+    }
+    this.walkYaw += dx * MOUSE_LOOK;
+    this.walkPitch = clampPitch(this.walkPitch - dy * MOUSE_LOOK);
   }
 
   pan(dx: number, dy: number): void {
@@ -162,9 +275,79 @@ export class YardCamera {
   move(forward: number, strafe: number): void {
     const fx = Math.cos(this.walkYaw);
     const fz = Math.sin(this.walkYaw);
-    this.walkPos[0] = clampX(this.walkPos[0] + fx * forward - fz * strafe);
-    this.walkPos[2] = clampZ(this.walkPos[2] + fz * forward + fx * strafe);
-    this.walkPos[1] = EYE_HEIGHT;
+    this.walkTo(this.walkPos[0] + fx * forward - fz * strafe, this.walkPos[2] + fz * forward + fx * strafe);
+  }
+
+  /**
+   * Advance continuous input by `dt` seconds. Walk: the ground velocity eases
+   * toward walking (or running) speed in the stick's direction with time
+   * constant {@link WALK_ACCEL_TAU}, so starts and stops are smooth and the
+   * speed does not depend on the frame rate; look rates turn the view.
+   * Orbit: the sticks orbit and pan the target, triggers zoom.
+   */
+  update(input: CameraInput, dt: number): void {
+    if (!(dt > 0)) return;
+    const turn = LOOK_RATE * dt;
+    if (this.mode === 'walk') {
+      this.walkYaw += input.lookX * turn;
+      this.walkPitch = clampPitch(this.walkPitch + input.lookY * turn);
+      let f = input.forward;
+      let s = input.strafe;
+      const m = Math.hypot(f, s);
+      if (m > 1) { f /= m; s /= m; }
+      const speed = input.run ? RUN_SPEED : WALK_SPEED;
+      const fx = Math.cos(this.walkYaw);
+      const fz = Math.sin(this.walkYaw);
+      const goal: [number, number] = [(fx * f - fz * s) * speed, (fz * f + fx * s) * speed];
+      const k = 1 - Math.exp(-dt / WALK_ACCEL_TAU);
+      this.walkVel[0] += (goal[0] - this.walkVel[0]) * k;
+      this.walkVel[1] += (goal[1] - this.walkVel[1]) * k;
+      if (Math.hypot(this.walkVel[0], this.walkVel[1]) < 1e-4 && m === 0) this.walkVel = [0, 0];
+      this.walkTo(this.walkPos[0] + this.walkVel[0] * dt, this.walkPos[2] + this.walkVel[1] * dt);
+      return;
+    }
+    this.yaw += input.lookX * turn;
+    this.pitch = Math.max(0.03, Math.min(1.45, this.pitch - input.lookY * turn));
+    const pace = this.dist * 0.8 * dt * (input.run ? 2.5 : 1);
+    // The view looks along -(cos yaw, sin yaw) in the ground plane; screen right is (sin yaw, -cos yaw).
+    const ahead: V3 = [-Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
+    const right: V3 = [Math.sin(this.yaw), 0, -Math.cos(this.yaw)];
+    this.target[0] = clampX(this.target[0] + (right[0] * input.strafe + ahead[0] * input.forward) * pace);
+    this.target[2] = clampZ(this.target[2] + (right[2] * input.strafe + ahead[2] * input.forward) * pace);
+    if (input.zoom) this.dist = Math.max(3, Math.min(60, this.dist * Math.exp(-input.zoom * 1.5 * dt)));
+  }
+
+  /**
+   * Move the walker to (x, z) inside the yard margin. With `blocked` set, a
+   * step into a solid keeps the free axis (slides along walls); a step that
+   * is blocked on both axes stays put. Eye height is restored either way.
+   */
+  private walkTo(x: number, z: number): void {
+    const [x0, , z0] = this.walkPos;
+    let nx = clampX(x);
+    let nz = clampZ(z);
+    const hit = (px: number, pz: number) => this.collides(px, pz);
+    if (hit(nx, nz)) {
+      if (!hit(nx, z0)) nz = z0;
+      else if (!hit(x0, nz)) nx = x0;
+      else { nx = x0; nz = z0; }
+      if (nx === x0) this.walkVel[0] = 0;
+      if (nz === z0) this.walkVel[1] = 0;
+    }
+    this.walkPos = [nx, EYE_HEIGHT, nz];
+  }
+
+  /** Body (radius BODY_RADIUS, knee to eye) at (x, z) touches a solid. */
+  private collides(x: number, z: number): boolean {
+    const b = this.blocked;
+    if (!b) return false;
+    const r = BODY_RADIUS;
+    for (const y of [0.4, 1.2]) {
+      for (const [dx, dz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]] as const) {
+        if (b(x + dx, y, z + dz)) return true;
+      }
+    }
+    return false;
   }
 
   /** World ray through a viewport point (`ndc` in [-1, 1]). */
@@ -178,5 +361,6 @@ export class YardCamera {
   }
 }
 
+const clampPitch = (p: number) => Math.max(-1.3, Math.min(1.3, p));
 const clampX = (x: number) => Math.max(-5, Math.min(VOLUME_DOMAIN.w + 5, x));
 const clampZ = (z: number) => Math.max(-5, Math.min(VOLUME_DOMAIN.d + 5, z));

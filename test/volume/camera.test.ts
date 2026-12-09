@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { EYE_HEIGHT, YardCamera, invert, lookAt, mul, perspective, type Mat4 } from '../../src/volume/camera';
+import {
+  EYE_HEIGHT, NO_INPUT, RUN_SPEED, WALK_SPEED, YardCamera, combineInputs, deadzone, gamepadInput, invert,
+  keyboardInput, lookAt, mul, perspective, type CameraInput, type Mat4,
+} from '../../src/volume/camera';
 import { VOLUME_DOMAIN } from '../../src/volume/grid';
 import { at } from '../helpers';
 
@@ -155,5 +158,162 @@ describe('YardCamera', () => {
     expect(y).toBeCloseTo(0, 4);
     expect(z).toBeGreaterThan(0);
     expect(z).toBeLessThan(1);
+  });
+});
+
+const input = (patch: Partial<CameraInput>): CameraInput => ({ ...NO_INPUT, ...patch });
+const pad = (value = 0) => ({ pressed: value > 0.5, value });
+
+describe('deadzone', () => {
+  it('reads zero inside the dead zone and keeps the direction outside it', () => {
+    expect(deadzone(0.1, 0.05)).toEqual([0, 0]);
+    const [x, y] = deadzone(0.6, 0.8);
+    expect(Math.hypot(x, y)).toBeCloseTo(1, 10);
+    expect(y / x).toBeCloseTo(0.8 / 0.6, 10);
+  });
+
+  it('starts from zero at the edge (no jump) and clamps beyond the unit circle', () => {
+    const [x] = deadzone(0.1500001, 0, 0.15);
+    expect(x).toBeLessThan(1e-5);
+    const [a, b] = deadzone(1, 1);
+    expect(Math.hypot(a, b)).toBeCloseTo(1, 10);
+  });
+});
+
+describe('gamepadInput (standard mapping)', () => {
+  it('maps the left stick to movement (y down = back) and the right stick to look', () => {
+    const i = gamepadInput([0, -1, 1, 0], []);
+    expect(i.forward).toBeCloseTo(1, 10);
+    expect(i.strafe).toBe(0);
+    expect(i.lookX).toBeCloseTo(1, 10);
+    expect(i.lookY).toBe(0);
+  });
+
+  it('ignores resting stick noise and zooms with the triggers', () => {
+    const buttons = Array.from({ length: 17 }, () => pad());
+    buttons[7] = pad(0.75);
+    const i = gamepadInput([0.05, -0.04, 0.02, 0.1], buttons);
+    expect([i.forward, i.strafe, i.lookX, i.lookY]).toEqual([0, 0, 0, 0]);
+    expect(i.zoom).toBeCloseTo(0.75, 10);
+    buttons[10] = pad(1);
+    expect(gamepadInput([], buttons).run).toBe(true);
+  });
+});
+
+describe('keyboardInput / combineInputs', () => {
+  it('maps WASD and Shift', () => {
+    const i = keyboardInput(new Set(['w', 'a', 'shift']));
+    expect(i).toMatchObject({ forward: 1, strafe: -1, run: true });
+    expect(keyboardInput(new Set(['s', 'd']))).toMatchObject({ forward: -1, strafe: 1, run: false });
+  });
+
+  it('adds devices and clamps each axis', () => {
+    const c = combineInputs(input({ forward: 1, lookX: 0.5 }), input({ forward: 1, lookX: 0.25, run: true }));
+    expect(c.forward).toBe(1);
+    expect(c.lookX).toBeCloseTo(0.75, 10);
+    expect(c.run).toBe(true);
+  });
+});
+
+describe('YardCamera.update (first person)', () => {
+  const walker = () => {
+    const cam = new YardCamera();
+    cam.mode = 'walk';
+    cam.walkPos = [10, EYE_HEIGHT, 8];
+    cam.walkYaw = 0; // looking along +x
+    return cam;
+  };
+
+  it('eases toward walking speed and then walks at it, independent of the frame rate', () => {
+    const run = (dt: number) => {
+      const cam = walker();
+      for (let t = 0; t < 2 - 1e-9; t += dt) cam.update(input({ forward: 1 }), dt);
+      return cam;
+    };
+    const a = run(1 / 30);
+    const b = run(1 / 144);
+    expect(Math.hypot(...a.walkVel)).toBeCloseTo(WALK_SPEED, 3);
+    expect(a.walkVel[1]).toBeCloseTo(0, 10);
+    // 2 s at walking speed less the ease-in (≈ τ · v): within a few cm at any frame rate.
+    expect(a.walkPos[0] - 10).toBeCloseTo(b.walkPos[0] - 10, 1);
+    expect(a.walkPos[0] - 10).toBeGreaterThan(2 * WALK_SPEED - 0.25);
+    expect(a.walkPos[1]).toBe(EYE_HEIGHT);
+  });
+
+  it('runs faster, strafes to the right of the view, and does not go faster on a diagonal', () => {
+    const cam = walker();
+    for (let i = 0; i < 120; i++) cam.update(input({ forward: 1, run: true }), 1 / 60);
+    expect(Math.hypot(...cam.walkVel)).toBeCloseTo(RUN_SPEED, 2);
+
+    const s = walker();
+    for (let i = 0; i < 120; i++) s.update(input({ strafe: 1 }), 1 / 60);
+    // Looking along +x, right is +z.
+    expect(s.walkVel[1]).toBeCloseTo(WALK_SPEED, 2);
+
+    const d = walker();
+    for (let i = 0; i < 120; i++) d.update(input({ forward: 1, strafe: 1 }), 1 / 60);
+    expect(Math.hypot(...d.walkVel)).toBeCloseTo(WALK_SPEED, 2);
+  });
+
+  it('comes to rest when the input stops', () => {
+    const cam = walker();
+    for (let i = 0; i < 60; i++) cam.update(input({ forward: 1 }), 1 / 60);
+    for (let i = 0; i < 240; i++) cam.update(NO_INPUT, 1 / 60);
+    expect(cam.walkVel).toEqual([0, 0]);
+  });
+
+  it('turns at the look rate and clamps pitch', () => {
+    const cam = walker();
+    cam.update(input({ lookX: 1 }), 0.5);
+    expect(cam.walkYaw).toBeCloseTo(1.2, 10);
+    for (let i = 0; i < 100; i++) cam.update(input({ lookY: 1 }), 0.1);
+    expect(cam.walkPitch).toBe(1.3);
+  });
+
+  it('pointer-lock look turns by pixels, independent of dt', () => {
+    const cam = walker();
+    cam.look(100, -50);
+    expect(cam.walkYaw).toBeCloseTo(0.22, 10);
+    expect(cam.walkPitch).toBeCloseTo(-0.05 + 0.11, 10);
+  });
+
+  it('slides along a wall instead of walking into it', () => {
+    const cam = walker();
+    // A wall at x ≥ 11 (any height).
+    cam.blocked = (x) => x >= 11;
+    for (let i = 0; i < 600; i++) cam.update(input({ forward: 1, strafe: 1 }), 1 / 60);
+    expect(cam.walkPos[0]).toBeLessThan(11 - 0.2);
+    expect(cam.walkPos[2]).toBeGreaterThan(8 + 3);
+  });
+
+  it('ignores a zero or negative dt', () => {
+    const cam = walker();
+    cam.update(input({ forward: 1, lookX: 1 }), 0);
+    cam.update(input({ forward: 1, lookX: 1 }), -1);
+    expect(cam.walkPos).toEqual([10, EYE_HEIGHT, 8]);
+    expect(cam.walkYaw).toBe(0);
+  });
+});
+
+describe('YardCamera.update (orbit)', () => {
+  it('pans the target toward the view and to its right', () => {
+    const cam = new YardCamera();
+    cam.yaw = Math.PI / 2; // eye at +z of the target, looking along -z; right is +x
+    const t0 = [...cam.target];
+    cam.update(input({ forward: 1 }), 0.1);
+    expect(cam.target[2]).toBeLessThan(t0[2]!);
+    expect(cam.target[0]).toBeCloseTo(t0[0]!, 8);
+    const t1 = [...cam.target];
+    cam.update(input({ strafe: 1 }), 0.1);
+    expect(cam.target[0]).toBeGreaterThan(t1[0]!);
+  });
+
+  it('zooms with the triggers within the distance limits', () => {
+    const cam = new YardCamera();
+    const d0 = cam.dist;
+    cam.update(input({ zoom: 1 }), 0.2);
+    expect(cam.dist).toBeLessThan(d0);
+    for (let i = 0; i < 100; i++) cam.update(input({ zoom: -1 }), 0.5);
+    expect(cam.dist).toBe(60);
   });
 });

@@ -1,6 +1,7 @@
 import { MAX_EMITTERS } from '../sim/emitters';
 import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
 import { LAYOUT } from '../render/sceneData';
+import type { Quality } from './yardUniform';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
 
 export { MAX_EMITTERS };
@@ -37,6 +38,8 @@ export interface VolumeEmitter {
 export type ViewMode = 'yard' | 'side' | 'split';
 export type CameraMode = 'orbit' | 'walk';
 export type SideField = 'temp' | 'speed';
+export type Tonemapper = 'agx' | 'aces' | 'clamp';
+export type { Quality };
 
 /** The shared physics (src/physics/params.ts) plus the yard's grid, sources and view. */
 export interface VolumeParams extends PhysicsParams {
@@ -53,8 +56,27 @@ export interface VolumeParams extends PhysicsParams {
   /** Side view: z of the slice (m) and the field it shows. */
   sideZ: number;
   sideField: SideField;
-  /** Raymarch: temperature deficit (K) that reads fully opaque. */
+  /** Thermal tint in the mist march: temperature deficit (K) that reads fully opaque. */
   volumeContrast: number;
+  /** Tint the mist march by temperature (the first volume's view), on top of the light. */
+  showThermal: boolean;
+  showLeaves: boolean;
+  /** 3D tracer streaks carried by the wind; dust lofted from dry ground by the outflow. */
+  showTracers: boolean;
+  showDust: boolean;
+  /** Ground wind (m/s) above which dry ground gives up dust. */
+  dustThreshold: number;
+
+  /** Renderer: quality tier, sun, exposure (stops), tonemapper, bloom strength. */
+  quality: Quality;
+  sunElevationDeg: number;
+  sunAzimuthDeg: number;
+  exposureEv: number;
+  tonemap: Tonemapper;
+  bloom: number;
+  /** Scales the drops' extinction and the humidity haze (1 = physical). */
+  mistGain: number;
+  hazeGain: number;
 }
 
 export function waterEmitter(x: number, z: number, partial: Partial<VolumeEmitter> = {}): VolumeEmitter {
@@ -126,6 +148,22 @@ export function defaultVolumeParams(): VolumeParams {
     sideZ: VOLUME_DOMAIN.d * 0.5,
     sideField: 'temp',
     volumeContrast: 8,
+    showThermal: false,
+    showLeaves: true,
+    showTracers: true,
+    showDust: false,
+    dustThreshold: 0.3,
+
+    quality: 'medium',
+    // Late afternoon, low in the −z sky: the default view looks into the light,
+    // so the spray forward-scatters it (the hose's sunlit glow).
+    sunElevationDeg: 24,
+    sunAzimuthDeg: -100,
+    exposureEv: -0.7,
+    tonemap: 'agx',
+    bloom: 0.05,
+    mistGain: 1,
+    hazeGain: 1,
   };
 }
 

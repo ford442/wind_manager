@@ -1,7 +1,7 @@
 import { volumeGrid, volumeQAmb, volumeSpacing, type VolumeParams } from './params';
 import { cellCount, type VolumeGrid, VOL_BYTES } from './grid';
-import { rasterizeVolumeSolids, type VolumeSolids } from './solids';
 import { volPressureHierarchy } from './pressure';
+import { countSolid } from './voxelize';
 
 export interface VolPressureLevel {
   nx: number;
@@ -33,13 +33,21 @@ export interface VolumeFields {
   /** Ground wetness per floor cell (`k * nx + i`) and its accumulator. */
   wet: GPUBuffer;
   accWet: GPUBuffer;
+  /** Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside collider `id` (src/volume/voxelize.ts). */
   solid: GPUBuffer;
-  solids: VolumeSolids;
+  /** CPU copy of `solid` (the pressure graphs, the probe and walk collision read it). */
+  mask: Uint32Array<ArrayBuffer>;
+  solidCells: number;
   pressure: VolPressureLevel[];
   drops: GPUBuffer;
   dropCounter: GPUBuffer;
+  /** Zero every field to ambient; the mask is left as it is. */
   reset: (queue: GPUQueue, p: VolumeParams) => void;
-  writeSolids: (queue: GPUQueue, p: VolumeParams) => void;
+  /**
+   * Adopt `mask` (already in `solid` on the GPU: the voxelizer wrote it, or
+   * pass `upload`) and rebuild the pressure graphs around it.
+   */
+  setMask: (queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload?: boolean) => void;
   destroy: () => void;
 }
 
@@ -54,9 +62,10 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     all.push(b);
     return b;
   };
-  let solids = rasterizeVolumeSolids(grid, p.solidObstacles);
+  // All fluid until the voxelizer has run (src/volume/main.ts `applySolids`).
+  const empty = new Uint32Array(n);
   const h = volumeSpacing(p);
-  const pressure = volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, solids.mask).map((lv, i) => {
+  const pressure = volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, empty).map((lv, i) => {
     const c = lv.nx * lv.ny * lv.nz;
     const graph = mk(`vol graph L${i}`, lv.nodes.byteLength);
     const uniform = device.createBuffer({
@@ -86,21 +95,22 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     wet: mk('vol wet', floor * 4),
     accWet: mk('vol accWet', floor * 4),
     solid: mk('vol solid', n * 4),
-    solids,
+    mask: empty,
+    solidCells: 0,
     pressure,
     drops: mk('vol droplets', p.maxDroplets * VOL_BYTES.droplet),
     dropCounter: mk('vol drop counter', 4),
     reset,
-    writeSolids,
+    setMask,
     destroy: () => { for (const b of all) b.destroy(); },
   };
 
-  function writeSolids(queue: GPUQueue, params: VolumeParams): void {
-    if (volumeGrid(params) !== grid) throw new Error('writeSolids: grid changed; rebuild the fields');
-    solids = rasterizeVolumeSolids(grid, params.solidObstacles);
-    f.solids = solids;
-    queue.writeBuffer(f.solid, 0, solids.mask);
-    volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, solids.mask).forEach((lv, i) => {
+  function setMask(queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload = false): void {
+    if (mask.length !== n) throw new Error(`setMask: ${mask.length} cells, grid has ${n}`);
+    f.mask = mask;
+    f.solidCells = countSolid(mask);
+    if (upload) queue.writeBuffer(f.solid, 0, mask);
+    volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, mask).forEach((lv, i) => {
       queue.writeBuffer(pressure[i]!.graph, 0, lv.nodes);
     });
   }
@@ -123,7 +133,6 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     }
     queue.writeBuffer(f.drops, 0, new ArrayBuffer(params.maxDroplets * VOL_BYTES.droplet));
     queue.writeBuffer(f.dropCounter, 0, new Uint32Array(1));
-    writeSolids(queue, params);
   }
 
   return f;

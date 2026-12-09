@@ -77,8 +77,9 @@ describe('shader modules', () => {
   it('lists every solver module for both variants, plus the renderers', () => {
     const names = allShaderModules().map((m) => m.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toEqual(expect.arrayContaining(['droplets (slice)', 'droplets (volume)', 'pressure (volume)', 'vol_scene', 'render']));
-    expect(names).toHaveLength(stages.length * 2 + 4);
+    const renderers = ['tracers', 'environment', 'render', 'yard_sim', 'yard_mist', 'vol_scene', 'yard_post', 'voxelize'];
+    expect(names).toEqual(expect.arrayContaining(['droplets (slice)', 'droplets (volume)', 'pressure (volume)', ...renderers]));
+    expect(names).toHaveLength(stages.length * 2 + renderers.length);
   });
   it('declares the entry points it lists', () => {
     for (const m of allShaderModules()) {

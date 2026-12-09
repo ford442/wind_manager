@@ -1,0 +1,132 @@
+// yard_bind.wgsl — every binding of the yard renderer, all in group 0.
+// Every yard pipeline is created with layout 'auto', so its bind group holds
+// exactly the bindings its entry point statically uses: the table `USES` in
+// src/volume/scene.ts lists them per entry point. Bindings 0–19 are read,
+// 20–31 written, 32–36 are the solver's buffers (read by `bake` only).
+
+@group(0) @binding(0) var<uniform> U : YardU;
+@group(0) @binding(1) var samp : sampler;                 // linear, clamp to edge
+@group(0) @binding(2) var vel_tex : texture_3d<f32>;      // solver grid: velocity (m/s), w = T − T_amb (K)
+@group(0) @binding(3) var aux_tex : texture_3d<f32>;      // solver grid: RH (0–1), solid (0/1), ground wetness (j = 0), 0
+@group(0) @binding(4) var mist_tex : texture_3d<f32>;     // mist grid: σ drops, σ haze, σ dust (1/m)
+@group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky
+@group(0) @binding(6) var noise_tex : texture_2d<f32>;    // 64 × 64 blue noise ranks (r)
+@group(0) @binding(7) var<storage, read> trees : array<YTree>;
+@group(0) @binding(8) var<storage, read> tree_state : array<f32>;
+@group(0) @binding(9) var depth_tex : texture_depth_2d;
+@group(0) @binding(10) var march_a : texture_2d<f32>;     // half res: in-scattered radiance, transmittance
+@group(0) @binding(11) var march_b : texture_2d<f32>;     // half res: scene distance, mean scattering distance (m)
+@group(0) @binding(12) var history_tex : texture_2d<f32>; // half res: accumulated mist (radiance, transmittance)
+@group(0) @binding(13) var scene_tex : texture_2d<f32>;   // HDR yard
+@group(0) @binding(14) var bloom_tex : texture_2d<f32>;   // one bloom mip
+@group(0) @binding(15) var<storage, read> grass_state : array<vec4f>;
+@group(0) @binding(16) var<storage, read> particles : array<Particle>;
+@group(0) @binding(17) var<storage, read> drops : array<Droplet>;
+@group(0) @binding(18) var<storage, read> mesh_rows : array<vec4f>;
+
+@group(0) @binding(20) var vel_out : texture_storage_3d<rgba16float, write>;
+@group(0) @binding(21) var aux_out : texture_storage_3d<rgba16float, write>;
+@group(0) @binding(22) var mist_out : texture_storage_3d<rgba16float, write>;
+@group(0) @binding(23) var sun_out : texture_storage_3d<rgba16float, write>;
+@group(0) @binding(24) var<storage, read_write> state_rw : array<f32>;
+@group(0) @binding(25) var<storage, read_write> grass_rw : array<vec4f>;
+@group(0) @binding(26) var<storage, read_write> particles_rw : array<Particle>;
+@group(0) @binding(27) var<storage, read_write> acc : array<atomic<u32>>;
+@group(0) @binding(28) var<storage, read> acc_in : array<u32>;
+@group(0) @binding(29) var march_a_out : texture_storage_2d<rgba16float, write>;
+@group(0) @binding(30) var march_b_out : texture_storage_2d<rgba16float, write>;
+@group(0) @binding(31) var history_out : texture_storage_2d<rgba16float, write>;
+
+@group(0) @binding(32) var<storage, read> src_vel : array<vec4f>;
+@group(0) @binding(33) var<storage, read> src_t : array<f32>;
+@group(0) @binding(34) var<storage, read> src_q : array<f32>;
+@group(0) @binding(35) var<storage, read> src_solid : array<u32>;
+@group(0) @binding(36) var<storage, read> src_wet : array<f32>;
+
+// --- Field lookups (world metres → texture coordinates) ------------------------
+
+fn uvw(p: vec3f) -> vec3f { return p / U.domain; }
+
+fn in_domain(p: vec3f) -> bool { return all(p >= vec3f(0.0)) && all(p <= U.domain); }
+
+// Velocity (m/s), zero inside solids (uses vel_tex, samp).
+fn wind_at(p: vec3f) -> vec3f { return textureSampleLevel(vel_tex, samp, uvw(p), 0.0).xyz; }
+
+// Transmittance toward the sun (x) and the sky (y); 1 outside the yard (uses sun_tex, samp).
+fn sun_at(p: vec3f) -> vec2f {
+  if (!in_domain(p)) { return vec2f(1.0); }
+  return textureSampleLevel(sun_tex, samp, uvw(p), 0.0).xy;
+}
+
+// Solid fraction at p (trilinear; uses aux_tex, samp).
+fn solid_at(p: vec3f) -> f32 {
+  if (!in_domain(p)) { return 0.0; }
+  return textureSampleLevel(aux_tex, samp, uvw(p), 0.0).y;
+}
+
+// Ground wetness at (x, z): the j = 0 layer, sampled at its centre height.
+fn wet_at(xz: vec2f) -> f32 {
+  if (any(xz < vec2f(0.0)) || any(xz > U.domain.xz)) { return 0.0; }
+  return textureSampleLevel(aux_tex, samp, uvw(vec3f(xz.x, 0.5 * U.h.y, xz.y)), 0.0).z;
+}
+
+// Blue noise in [0, 1) at a pixel, decorrelated per frame by the golden ratio (uses noise_tex).
+fn blue_noise(px: vec2u, k: u32) -> f32 {
+  let r = textureLoad(noise_tex, vec2i(px % vec2u(64u)), 0).r;
+  return fract(r + f32(U.frame + k * 17u) * 0.6180339887);
+}
+
+// --- Trees ----------------------------------------------------------------------
+
+// Sway of tree ti (m): trunk (crown = false) or crown (uses trees, tree_state, U).
+fn tree_sway(ti: u32, crown: bool) -> vec2f {
+  let td = trees[ti];
+  let k = ti * STATE_PER_TREE + select(0u, 2u, crown);
+  let size = td.c.x * td.c.y;
+  let idle = vec2f(sin(U.time * 1.35 + td.b.w), cos(U.time * 1.1 + td.b.w * 1.7)) * 0.02 * size * 0.2;
+  return vec2f(tree_state[k], tree_state[k + 1u]) + idle;
+}
+
+// Crown centre including its sway (uses trees, tree_state, U).
+fn crown_at(ti: u32) -> vec3f {
+  let s = tree_sway(ti, true);
+  return trees[ti].a.xyz + vec3f(s.x, 0.0, s.y);
+}
+
+// --- Shared vertex helpers --------------------------------------------------------
+
+struct FullOut {
+  @builtin(position) pos : vec4f,
+  @location(0) ndc : vec2f,
+};
+
+fn full_triangle(vi: u32) -> FullOut {
+  var pts = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(3.0, 1.0), vec2f(-1.0, 1.0));
+  var o : FullOut;
+  o.pos = vec4f(pts[vi], 0.0, 1.0);
+  o.ndc = pts[vi];
+  return o;
+}
+
+// View ray through an NDC point of the yard view.
+fn ray_dir(ndc: vec2f) -> vec3f {
+  let far = U.inv_view_proj * vec4f(ndc, 1.0, 1.0);
+  return normalize(far.xyz / far.w - U.cam_pos);
+}
+
+// Distance (m) from the camera to the surface at NDC xy with depth d.
+fn depth_distance(ndc: vec2f, d: f32) -> f32 {
+  if (d >= 1.0) { return 1.0e4; }
+  let wp = U.inv_view_proj * vec4f(ndc, d, 1.0);
+  return length(wp.xyz / wp.w - U.cam_pos);
+}
+
+// Ray–box [0, domain]: entry and exit distance (t1 ≤ t0 when it misses).
+fn yard_span(o: vec3f, d: vec3f) -> vec2f {
+  let inv = 1.0 / select(d, vec3f(1.0e-6), abs(d) < vec3f(1.0e-6));
+  let ta = (vec3f(0.0) - o) * inv;
+  let tb = (U.domain - o) * inv;
+  let lo = min(ta, tb);
+  let hi = max(ta, tb);
+  return vec2f(max(max(lo.x, lo.y), max(lo.z, 0.0)), min(min(hi.x, hi.y), hi.z));
+}

@@ -43,6 +43,7 @@ npm run dev
 | `npm run check:wgsl` | Validate every concatenated shader module with Naga (needs `naga`, see below) |
 | `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` + a C++17 compiler) |
 | `npm run check:volume` | Headless acceptance run of the yard volume in Chromium + WebGPU (needs Playwright; see [Yard volume](#yard-volume-volumehtml)) |
+| `npm run build:yard` | Rebuild `public/models/yard.glb` (houses, fence, trees, colliders) from the shared layout |
 | `npm run parity` | Capture what both apps compute on a revision, and compare two captures (needs Playwright; see [Solver parity](#solver-parity-npm-run-parity)) |
 
 ### Verification
@@ -61,7 +62,7 @@ The CPU numerical checks of the pressure solvers live in the Vitest suite: `test
 
 #### Shader validation (`npm run check:wgsl`)
 
-No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is fourteen modules: the five solver stages for **both** variants (slice and volume), the tracers, the environment, the slice renderer and the yard scene. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
+No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is eighteen modules: the five solver stages for **both** variants (slice and volume), the tracers, the environment, the slice renderer, and the yard's simulation, mist, scene, post and voxelization modules. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
 
 ```bash
 cargo install naga-cli --version 30.0.2 --locked   # once; or set NAGA=/path/to/naga
@@ -207,12 +208,20 @@ Semi-implicit Stokes drag with Reynolds correction. Droplets feel gravity and in
 
 ## Yard volume (`volume.html`)
 
-The slice above is 32 m × 8 m: its "radial" outflow is a left-right density current and the houses are a backdrop. `volume.html` is the first step toward standing in the yard: **the same solver with the extra `k` index**, a camera, and the same hose. It is a first volume, not a final renderer.
+The slice above is 32 m × 8 m: its "radial" outflow is a left-right density current and the houses are a backdrop. `volume.html` is the yard you stand in: **the same solver with the extra `k` index**, the same hose, a first-person camera, sunlight on the mist, and the gust visibly moving grass, leaves, smoke and dust.
 
 - **Solver**: the slice's solver (`src/solver/`, one WGSL source per stage), built for `DIM = 3` with the volume's policies (see [Solver architecture](#solver-architecture)): emit, droplet update, scatter, advect, buoyancy, boundaries, multigrid projection, all on the GPU in one command buffer per frame. `src/volume/step.ts` adds only the volume's emitter planning. Emitters are disks in the x–z plane spraying a cone (tilt + azimuth + half-angle), not infinite lines.
-- **Solids**: houses are boxes with gable roofs, trunks are square columns, rasterized from the shared `LAYOUT` (now with `zFrac` / `dFrac`) by `src/volume/solids.ts`. The renderer draws those same boxes, so the houses in the yard are the houses in the grid.
-- **Scene** (`vol_scene.wgsl`): orbit or walk at eye height (1.7 m), one canvas. Temperature is ray-marched through T (stopping at scene depth). Grass blades on the ground sheet bend with the bottom layer of velocity. The hero tree sits at the shared layout coordinate with a z, and sways from the wind loading on its trunk and crown. Nothing is copied back to the CPU per frame; a probe reads fields back about once a second for the HUD.
+- **Scene from glTF, solids from the scene**: houses, the fence, trunks and posts come from `public/models/yard.glb` (built from the shared layout by `npm run build:yard`, editable in any glTF editor). `src/gltf/gltf.ts` is a ~400-line GLB/glTF 2.0 reader (positions, normals, indices, node transforms, `extras`), not a scene graph. Nodes tagged `extras.wind.solid` are voxelized into the solver's mask by a compute pass (`voxelize.wgsl`): closed meshes by a parity ray per (i, k) column, thin shells (fence boards) by a triangle–box test. `voxelizeCpu` is the same algorithm in TypeScript; the unit tests and `check:volume` compare the two cell by cell. Changing the grid re-voxelizes; nothing about a house is hand-coded any more.
+- **Camera** (`src/volume/camera.ts`, `YardCamera`, unit-tested): *orbit* (drag orbits, right/shift-drag pans, wheel zooms) or *walk* (click the yard for pointer lock; mouse looks, `WASD`/arrows move, `Q`/`E` turn, `R`/`F` look up/down, `Shift` runs, `Esc` releases). Walking is a damped velocity at 1.6 m/s (4.2 running) with a 0.25 m body that slides along solid cells. A gamepad with the standard mapping works in both modes: left stick moves, right stick looks, triggers zoom, LB or L3 runs. The input mapping (`keyboardInput`, `gamepadInput`, dead zones) is pure and tested.
+- **Lighting**: a sun at a set elevation and azimuth with a clear-sky model (`sunSky`: Kasten–Young air mass, Rayleigh-ish reddening), sky light, and shadows from a low-resolution **sun transmittance volume** (compute, half the mist resolution) that houses, trunks, crowns, droplets and haze all write into. The lawn, siding, roofs, bark and fence are procedural in the shader; wet ground darkens and glosses.
+- **Mist** (`yard_mist.wgsl`, `yard_sim.wgsl`): single-scattering raymarch over droplet extinction plus humidity haze. Droplets are splatted onto a mist grid finer than the solver's (×1, ×1.5 or ×2 by quality) as extinction (`Q_ext = 2`, σ = n·2πr²); haze follows Hänel's growth law σ₀(1 − RH)^−γ above ambient, so the cold saturated outflow is visible as a low veil. The droplet phase function is a two-lobe Henyey–Greenstein (0.88·HG(0.86) + 0.12·HG(−0.25)) plus a rainbow lobe near 138°: looking toward the sun through the spray is the bright forward glow of a real hose. The march runs at half resolution with 64 × 64 void-and-cluster **blue-noise** jitter rotated by the golden ratio each frame, is reprojected and blended into a history (neighbourhood clamp, α = 0.12), and is upsampled depth-aware onto the full-resolution frame. The thermal ramp of the first volume is still there (*View → temperature*).
+- **HDR**: everything renders into an `rgba16float` target. The canvas is `rgba16float` with `toneMapping: { mode: 'extended' }` where the browser supports it (checked with `getConfiguration()`; elsewhere it falls back to `standard`). Bloom is a mip chain (13-tap down, tent up) above a soft threshold, so only sunlit spray and the sun blooms. The output pass tonemaps with AgX (default), ACES or a plain clamp; on an HDR display the highlights above 1.0 extend into the display's headroom instead of being clipped. SDR output is dithered with the same blue noise.
+- **Grass and foliage** (`grass_update`, `vs_grass`, `vs_leaves`): blades are generated on the GPU on a world-space lattice around the camera (no vertex buffer), thinned with distance. Each 2 × 2 blade tile is a spring–damper (ω = 9 rad/s, ζ = 0.22) driven by the velocity texture at blade height, so the front flattens the lawn as it passes and the grass springs back after it. Tree crowns sway from the wind loading on trunk and crown (as before), and each leaf card flutters with the local wind speed sampled from the same texture.
+- **Wind made visible**: thousands of 3D tracers advected by the GPU velocity (RK2), drawn as streaks along their motion and coloured by speed, respawned preferentially where the air moves; and optional **dust**: dry ground cells loft particles where the near-ground wind exceeds a threshold u_t (rate ∝ ((u − u_t)/u_t)³, fully suppressed where the spray has wet the ground). The default u_t = 0.3 m/s is far below real lift-off (several m/s) so that a hose's gentle front shows; *View → dust lift-off wind* raises it. Dust settles at 4 cm/s and is splatted into the mist grid as its own extinction, so the march lights and shadows it with the same sun volume: on a dry lawn the outflow front is a visible brown edge.
 - **Side view**: the strip under the yard is the z slice through the hose, drawn with the slice app's temperature (or speed) ramp and hatched solids, so the latent-heat on/off comparison still has its picture.
+- **GPU budget**: the *GPU budget (per frame)* panel shows each pass group's time from timestamp queries (solver, wind/grass/particles, mist splat + sun volume, opaque geometry, volume march + temporal, post) against the 16.7 ms of 60 fps. *Light → quality* (low / medium / high) sets the mist resolution, march steps, blade density, leaf, tracer and dust counts and bloom levels (`QUALITY` in `src/volume/yardUniform.ts`).
+
+Pass order per frame: solver substeps → bake buffers into 3D textures (velocity + ΔT, RH + solid + wetness) → tree sway, grass springs, particles → splat droplets/dust → resolve mist → sun transmittance → opaque pass (sky, ground, meshes, crowns, leaves, grass, droplets, tracers) → mist march → temporal → composite → bloom → tonemap/output. Shared state lives in one uniform (`YardU`, 640 B), whose byte layout is checked against the WGSL struct by `test/volume/yardUniform.test.ts`.
 
 ### Grid budget and buffer sizes
 
@@ -244,27 +253,35 @@ Each item below was found by running the volume; the slice kept its behaviour. B
 ### Checking it
 
 ```bash
-npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings (test/volume/pressure.test.ts, runs in CI)
-npm run check:volume -- --shots shots   # headless Chromium + WebGPU acceptance run (local)
+npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings, voxelizer, glTF, camera, uniform layout (runs in CI)
+npm run check:volume -- --shots shots                 # headless Chromium + WebGPU acceptance run (local)
+npm run check:volume -- --shots shots --before main   # …plus before | after images against another revision
 ```
 
-`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
+`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), checks that the glTF colliders are in the mask and that the GPU voxelization equals the CPU reference, runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. The physics runs draw only the side view; the shots render the full lit yard, paused, at the end of each experiment (orbit view), plus a first-person shot from beside the hose toward the sun and a wind shot (tracers and dust, no mist). `--before REV` checks out `REV` in a temporary git worktree, serves it on its own Vite server, runs the same presets for the same sim time with that revision's harness, and writes `compare-<shot>.png` (before | after). `--quality low|medium|high` picks the render tier for the shots. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
 
-Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment): **17 / 17 checks pass.**
+Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before 248b224`): **17 / 17 checks pass.** The solver itself is unchanged; its numbers moved slightly from the first volume's (−z front 6.3 m instead of 6.7 m, crown sway 3.5 cm instead of 2.7 cm) because the solids now come from the asset: the back fence is new and the trunks are voxelized from meshes.
 
 | Done when | Measured |
 |---|---|
-| Vertical hose: outflow moves in +x and +z along the ground | Ground front (outward speed > 0.15 m/s) reaches 7.0 m in +x, 6.0 m in +z, 6.3 m in −x, 6.7 m in −z by t = 20 s; 0.4 m/s at 2 m; ground 15 K below ambient (wet-bulb) |
-| …and the hero tree responds when that front arrives | Gust at the tree's base 0.21 m/s at t = 12 s (4.2 m from the hose). Outward crown sway ≤ 0.31 cm while its base is calm, 2.72 cm after the front arrives |
-| Latent heat OFF does not produce that front | Same spray: no front in any direction, no cooling, and the tree is drawn 1.1 cm *toward* the hose (entrainment) instead of pushed away |
-| A house footprint stops velocity in 3D as in 2D | Hose aimed at the left house: |u| = 0 in all 153 solid cells and 0 into every solid face, as the slice's mask enforces; cold air piles against the wall in the side view |
-| Interactive at the budget, multigrid on, scene on | **Not verified on real hardware.** SwiftShader (CPU) takes ~0.54 s per frame, which says nothing about a GPU. The HUD shows GPU solver and scene time from timestamp queries where the adapter has them: that is the number to check. |
+| The yard's solids come from the glTF asset | 9 colliders (3 houses, 5 trunks, the back fence) voxelized on the GPU into 681 solid cells of 110,592; the CPU reference gives the same mask (0 cells differ) |
+| Vertical hose: outflow moves in +x and +z along the ground | Ground front (outward speed > 0.15 m/s) reaches 7.0 m in +x, 6.0 m in +z, 6.3 m in −x, 6.3 m in −z by t = 20 s; 0.4 m/s at 2 m; ground 15 K below ambient (wet-bulb) |
+| …and the hero tree responds when that front arrives | Gust at the tree's base 0.21 m/s at t = 12 s (4.2 m from the hose). Outward crown sway ≤ 0.34 cm while its base is calm, 3.47 cm after the front arrives |
+| Latent heat OFF does not produce that front | Same spray: no front in any direction, no cooling, and the tree is drawn 1.0 cm *toward* the hose (entrainment) instead of pushed away |
+| A house stops velocity in 3D as in 2D | Hose aimed at the left house: |u| = 0 in all 681 solid cells and 0 into every solid face; cold air piles against the wall in the side view |
+| 60 fps on the default grid on a mid-range GPU | **Not verified: no GPU here.** SwiftShader (CPU) takes ~0.77 s per frame for the solver + bake + side view and seconds per frame for the full yard (grass blades and droplets are the heaviest layers in software), which says nothing about a GPU. On a GPU with `timestamp-query`, the *GPU budget* panel shows each pass group against 16.7 ms: that is the number to check, and *Light → quality* is the knob. |
 
-| Latent heat ON | Latent heat OFF |
+| Latent heat ON (orbit) | Latent heat OFF (orbit) |
 |---|---|
-| ![Yard volume, latent heat on](public/gallery/volume-latent-on.png) | ![Yard volume, latent heat off](public/gallery/volume-latent-off.png) |
+| ![Yard volume, latent heat on: lit spray, tracer streaks spreading along the lawn to the hero tree](public/gallery/volume-latent-on.jpg) | ![Yard volume, latent heat off: the same spray, tracers only in a column over the hose](public/gallery/volume-latent-off.jpg) |
+| **First person, beside the hose, toward the sun** | **Wind only: tracers and dust** |
+| ![First person: the spray column, the sun with bloom, outflow streaks across the lawn](public/gallery/volume-first-person.jpg) | ![Tracers spreading from the hose and a dust veil lifted from the dry lawn past the wet patch](public/gallery/volume-wind.jpg) |
 
-Known limits of this first volume: the outflow is about one cell deep (⅓ m) at the tree, so it loads the trunk and lower branches, not the crown (the crown sway has a visual gain, as the slice's tree does). The ray march samples T 72 times per pixel at full resolution, the likeliest cost on integrated GPUs. Wall wetness and the slice's tracers are not ported yet.
+Before | after (`check:volume --before 248b224`, same preset, same sim time):
+
+![Before: the first volume's temperature ray march; after: the lit yard](public/gallery/compare-volume-latent-on.jpg)
+
+Known limits: the outflow is about one cell deep (⅓ m) at the tree, so it loads the trunk and lower branches, not the crown (the crown sway has a visual gain, as the slice's tree does). The mist is single scattering only: a dense spray core is darker than real multiple scattering would make it. Tracers show the wind of the last solver step; they do not feed back into it. Wall wetness is not ported.
 
 ## Solver architecture
 
@@ -355,18 +372,23 @@ src/
   render/       overlays, webgpu, fieldDiagnostics, grass, trees, sceneData
   ui/           controls, dom, emitters, presets, share, help
   shaders/      WGSL (?raw imports); modules.ts lists every module; one source per solver stage,
-                dim2/dim3 layers, grid + solver helpers; render, tracers, environment, vol_scene
-  volume/       yard volume (volume.html): grid + buffer table, params/presets, solids,
-                pressure hierarchy, fields, step, scene, camera, probe, main
-test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid, camera)
-tools/         Vite plugin that builds scene-shared.js
+                dim2/dim3 layers, grid + solver helpers; render, tracers, environment;
+                yard_common/yard_bind (shared by the yard), yard_sim, yard_mist, vol_scene,
+                yard_post, voxelize
+  gltf/         minimal GLB/glTF 2.0 reader and writer (no scene graph, no dependencies)
+  volume/       yard volume (volume.html): grid + buffer table, params/presets, yardScene (glTF
+                asset → meshes + colliders), voxelize (GPU + CPU reference), pressure hierarchy,
+                fields, step, scene (renderer), yardUniform, blueNoise, camera, probe, harness, main
+test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid,
+               camera + input, glTF, voxelizer, yard uniform layout, blue noise)
+tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
-               volume-acceptance.mjs, parity.mjs (headless WebGPU runs); type-checked via // @ts-check
+               volume-acceptance.mjs, parity.mjs (headless WebGPU runs), build-yard-asset.mjs; type-checked via // @ts-check
 ref/           C++ scalar reference + golden-value test (CMake)
 index.html      app shell (slice); volume.html = yard volume
 eslint.config.js  ESLint flat config (TypeScript + browser/Node globals)
 vite.config.ts  Vite + Vitest config
-public/         prototype.html (legacy), gallery/ (preset schematics)
+public/         prototype.html (legacy), gallery/ (preset schematics), models/yard.glb (the yard asset)
 ```
 
 ### TypeScript quality

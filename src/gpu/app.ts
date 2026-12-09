@@ -1,5 +1,5 @@
 import { requestGpuDeviceWithLimits, type GpuContext, type NumericLimit } from './device';
-import { configureWebGPUCanvas, getWebGPUContext } from './canvas';
+import { canvasToneMapping, configureWebGPUCanvas, getWebGPUContext } from './canvas';
 import { setupCanvasResize } from './canvasSize';
 import { GpuProfiler, type PassTiming } from './profiler';
 import { textureToPngDataUrl } from './readback';
@@ -73,6 +73,12 @@ export interface GpuAppOptions<R> {
   container?: HTMLElement;
   /** Render offscreen at a fixed size and never start the loop (`?harness`). */
   offscreen?: { width: number; height: number } | null;
+  /**
+   * Ask for an extended-range canvas (`rgba16float`, tone mapping
+   * `extended`); `extendedRange` says whether the browser granted it. The
+   * offscreen harness target stays `rgba8unorm`.
+   */
+  hdr?: boolean;
   /** Limits to request; called again on every recovery. */
   limits: () => Partial<Record<NumericLimit, number>>;
   /** Check the adapter (e.g. buffer sizes) before a device is created. */
@@ -124,8 +130,10 @@ export class GpuApp<R> {
   /** Incremented each time a device is acquired (1 after start, 2 after the first recovery…). */
   generation = 0;
   readonly stats: FrameStats = { fps: 0, frameMs: 0 };
-  /** Color target format (the canvas's preferred format, or `rgba8unorm` offscreen). */
+  /** Color target format (the canvas's preferred format or `rgba16float` for `hdr`, `rgba8unorm` offscreen). */
   format: GPUTextureFormat = 'rgba8unorm';
+  /** The canvas shows values above 1 (`hdr` asked for and the browser applied `extended` tone mapping). */
+  extendedRange = false;
 
   private readonly opts: GpuAppOptions<R>;
   private context: GPUCanvasContext | null = null;
@@ -173,7 +181,7 @@ export class GpuApp<R> {
       }
       if (!this.opts.offscreen) {
         this.context = getWebGPUContext(this.opts.canvas);
-        this.format = navigator.gpu.getPreferredCanvasFormat();
+        this.format = this.opts.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat();
         if (this.opts.container) {
           this.cleanupResize = setupCanvasResize({
             container: this.opts.container,
@@ -379,7 +387,9 @@ export class GpuApp<R> {
   }
 
   private configureCanvas(): void {
-    if (this.context && this.gpu) configureWebGPUCanvas(this.context, this.gpu.device, this.format);
+    if (!this.context || !this.gpu) return;
+    configureWebGPUCanvas(this.context, this.gpu.device, this.format, this.opts.hdr ? 'extended' : 'standard');
+    this.extendedRange = Boolean(this.opts.hdr) && canvasToneMapping(this.context) === 'extended';
   }
 
   private setState(state: GpuAppState, message: string): void {

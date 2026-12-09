@@ -53,7 +53,7 @@ fn buoyancy(@builtin(global_invocation_id) gid: vec3u) {
 // Domain edges (open sides, open top, floor) and solid walls, before the
 // projection. Edge cells copy their T/q/u from a cell further in; solid cells
 // copy T/q from their fluid neighbours. Solids are kept clear of the side and
-// top edges (two cells in sim/solids.ts, three in volume/solids.ts), so no
+// top edges (two cells in sim/solids.ts, three in volume/voxelize.ts EDGE_CLEAR), so no
 // cell reads a neighbour that another thread in this dispatch rewrites:
 // interior wall-side cells change only their own velocity, which nobody else
 // reads here.

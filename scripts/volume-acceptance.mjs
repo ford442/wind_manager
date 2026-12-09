@@ -9,14 +9,30 @@
 //   2. Latent heat OFF does not produce that front.
 //   3. A house footprint stops velocity in 3D as in 2D: zero inside, zero
 //      into every face (checked with the hose aimed at a house).
-//   4. Frame cost at the default grid is reported (software WebGPU here, so it
-//      is an upper bound, not the interactive number on a real GPU).
+//   4. The glTF yard's colliders voxelize on the GPU to exactly the CPU
+//      reference mask (src/volume/voxelize.ts).
+//   5. Frame cost at the default grid is reported (software WebGPU here, so it
+//      is an upper bound, not the interactive number on a real GPU; the app's
+//      GPU budget panel has the timestamp-query split on real hardware).
+//
+// The physics runs draw only the side view (the solver, the field bake and
+// the tree sway still run); the full lit yard is rendered for the shots.
 //
 // Usage: npm run check:volume   [-- --seconds 20] [--dt 0.0167] [--shots DIR]
+//                               [--quality low|medium|high] [--before REV]
+//   --shots DIR      save a PNG per experiment (orbit view at its end), plus a
+//                    first-person shot into the sun and a wind-tracer shot
+//   --before REV     also run the same presets on git revision REV (a temporary
+//                    worktree, its own dev server) and save DIR/compare-*.png:
+//                    before | after, at the same sim time
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
 // override the import) and a WebGPU adapter. Without a GPU it uses SwiftShader.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 /**
@@ -57,16 +73,41 @@ const SECONDS = Number(arg('seconds', '20'));
 // Substep length (s). Defaults to the app's; a larger one runs faster in software.
 const DT = arg('dt', null);
 const SHOTS = arg('shots', null);
+const QUALITY = arg('quality', 'medium');
+const BEFORE = arg('before', null);
 const PROBE_EVERY = 2; // s of sim time
+/**
+ * Before a shot: frames with the solver paused and the scene stepping over the
+ * frozen wind (the physics runs drew only the side view, so grass springs,
+ * tracers and dust have not moved yet), then still frames so the mist's
+ * temporal accumulation converges.
+ */
+const WARM_FRAMES = 45;
+const SHOT_FRAMES = 12;
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+/** What the physics runs draw: the side view only, every yard layer off. */
+const PHYSICS_VIEW = {
+  viewMode: 'side', showVolume: false, showDroplets: false, showGrass: false,
+  showLeaves: false, showTracers: false, showDust: false, quality: 'low',
+};
+/** What the shots draw: the default view at the chosen quality. */
+const SHOT_VIEW = {
+  viewMode: 'split', showVolume: true, showDroplets: true, showGrass: true,
+  showLeaves: true, showTracers: true, showDust: false, quality: QUALITY,
+};
 const FRONT_SPEED = 0.15; // m/s, as src/volume/probe.ts
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
-const server = await createServer({ server: { port: 0, host: '127.0.0.1', open: false, hmr: false, watch: null }, logLevel: 'error' });
-await server.listen();
-const base = server.resolvedUrls?.local[0];
-if (!base) throw new Error('Vite dev server reported no local URL');
-const url = `${base}volume.html?harness`;
+/** @param {string} root */
+async function devServer(root) {
+  const srv = await createServer({ root, server: { port: 0, host: '127.0.0.1', open: false, hmr: false, watch: null }, logLevel: 'error' });
+  await srv.listen();
+  const base = srv.resolvedUrls?.local[0];
+  if (!base) throw new Error('Vite dev server reported no local URL');
+  return { srv, url: `${base}volume.html?harness` };
+}
+const { srv: server, url } = await devServer(ROOT);
 
 const browser = await chromium.launch({
   headless: true,
@@ -107,15 +148,36 @@ try {
   check('every buffer fits maxStorageBufferBindingSize', table.every((r) => !r.storage || r.bytes <= limit),
     `largest ${big.name} ${(big.bytes / 2 ** 20).toFixed(2)} MiB of ${(limit / 2 ** 20).toFixed(0)} MiB`);
 
-  /** @param {string} name */
-  const shot = async (name) => {
+  /** Shots of this run, by name, as PNG data URLs (for the before/after compare). */
+  /** @type {Map<string, string>} */
+  const shots = new Map();
+  /**
+   * Draw the lit yard (sim paused) from `pose` (default: the app's orbit) and
+   * save it; then back to the physics view.
+   * @param {string} name
+   * @param {Record<string, unknown>} [view]
+   * @param {import('../src/volume/harness').CameraPose | null} [pose]
+   */
+  const shot = async (name, view = {}, pose = null) => {
     if (!SHOTS) return;
     mkdirSync(SHOTS, { recursive: true });
-    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ showVolume: true, showDroplets: true, showGrass: true }));
-    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).run(1));
-    const data = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).snapshot());
+    const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, number, number]} */ [v, p, warm, frames]) => {
+      const h = /** @type {Harness} */ (window.__wmVolume);
+      const orbit = { mode: 'orbit', target: [24, 1, 8], yaw: 1.25, pitch: 0.36, dist: 17 };
+      h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p ?? orbit));
+      // Warm up without drawing the spray (the slow part in software): the
+      // scene steps the same; the mist history starts with the still frames.
+      await h.set({ ...v, showDroplets: false, showVolume: false });
+      await h.render(warm, true);
+      await h.set(v);
+      await h.render(frames);
+      const png = await h.snapshot();
+      h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
+      return png;
+    }, /** @type {[Record<string, unknown>, unknown, number, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, WARM_FRAMES, SHOT_FRAMES]));
+    await page.evaluate((/** @type {Record<string, unknown>} */ v) => /** @type {Harness} */ (window.__wmVolume).set(v), PHYSICS_VIEW);
+    shots.set(name, data);
     writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1] ?? '', 'base64'));
-    await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ showVolume: false, showDroplets: false, showGrass: false }));
     console.log(`  saved ${SHOTS}/${name}.png`);
   };
 
@@ -128,8 +190,8 @@ try {
     await page.evaluate((/** @type {[string, Record<string, unknown>]} */ [id, pt]) => {
       const v = /** @type {Harness} */ (window.__wmVolume);
       v.applyPreset(id);
-      return v.set({ ...pt, showVolume: false, showDroplets: false, showGrass: false });
-    }, /** @type {[string, Record<string, unknown>]} */ ([preset, DT ? { ...patch, dt: Number(DT) } : patch]));
+      return v.set(pt);
+    }, /** @type {[string, Record<string, unknown>]} */ ([preset, { ...PHYSICS_VIEW, ...(DT ? { ...patch, dt: Number(DT) } : patch) }]));
     const framesPer = await page.evaluate((/** @type {number} */ s) => {
       const v = /** @type {Harness} */ (window.__wmVolume);
       return Math.round(s / (v.params.dt * v.params.substeps));
@@ -151,6 +213,12 @@ try {
     return { series, msPerFrame };
   }
 
+  const mask = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).maskCheck());
+  check('glTF yard: houses, trunks and the fence are colliders', ['house_0', 'tree_4_collider', 'fence_back'].every((n) => mask.colliders.includes(n)),
+    `${mask.colliders.length} colliders: ${mask.colliders.join(', ')}`);
+  check('GPU voxelization equals the CPU reference', mask.mismatches === 0 && mask.solid > 0,
+    `${mask.solid} solid cells of ${mask.cells}, ${mask.mismatches} differ`);
+
   const hose = await page.evaluate(() => {
     const v = /** @type {Harness} */ (window.__wmVolume);
     v.applyPreset('hose-tree');
@@ -162,6 +230,10 @@ try {
   console.log(`\n=== latent ON: vertical hose at x=${hose.x.toFixed(2)} z=${hose.z.toFixed(2)}, hero tree ${treeDist} m in +x ===`);
   const on = await experiment('hose-tree');
   await shot('volume-latent-on');
+  // Standing beside the spray, looking into the low sun: the mist forward-scatters.
+  await shot('volume-first-person', {}, { mode: 'walk', x: hose.x - 3.2, z: hose.z + 2.4, yaw: -1.05, pitch: 0.08 });
+  // Wind only: tracers and dust (the march draws dust), no spray or haze.
+  await shot('volume-wind', { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
   const endOn = last(on.series);
   const reach = 3;
   check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);
@@ -209,10 +281,83 @@ try {
   check('face divergence after projection stays small', house.series.every((p) => p.maxDivergence < 0.5),
     `max ${Math.max(...house.series.map((p) => p.maxDivergence)).toExponential(2)} /s`);
 
-  console.log(`\nframe cost on this adapter: ${on.msPerFrame.toFixed(0)} ms/frame (solver + scene update, overlays off)`);
+  console.log(`\nframe cost on this adapter: ${on.msPerFrame.toFixed(0)} ms/frame (solver + field bake + side view; yard layers off)`);
+
+  if (BEFORE && SHOTS) await compareWithBefore(BEFORE, ['hose-tree', 'hose-tree-dry', 'house-spray'], ['volume-latent-on', 'volume-latent-off', 'volume-house'], shots, page);
 } finally {
   await browser.close();
   await server.close();
+}
+
+/**
+ * Run the same presets for the same sim time on git revision `rev` (its own
+ * worktree and dev server, its own harness API: `set`, `run`, `snapshot`),
+ * shoot each, and save `compare-<name>.png`: before | after.
+ * @param {string} rev
+ * @param {string[]} presets
+ * @param {string[]} names
+ * @param {Map<string, string>} after
+ * @param {PageLike} page  a page of this run, used to compose the images
+ */
+async function compareWithBefore(rev, presets, names, after, page) {
+  if (!SHOTS) return;
+  const dir = mkdtempSync(join(tmpdir(), 'wm-before-'));
+  rmSync(dir, { recursive: true, force: true });
+  execFileSync('git', ['worktree', 'add', '--detach', dir, rev], { cwd: ROOT, stdio: 'ignore' });
+  console.log(`\n=== before: ${rev} (${execFileSync('git', ['rev-parse', '--short', rev], { cwd: ROOT }).toString().trim()}) ===`);
+  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  const before = await devServer(dir);
+  try {
+    /** @type {PageLike} */
+    const old = await browser.newPage();
+    old.on('pageerror', (e) => console.log('[before page error]', e.message));
+    await old.goto(before.url, { waitUntil: 'load' });
+    await old.waitForFunction(() => window.__wmVolume || window.__wmVolumeError, null, { timeout: 120000 });
+    for (let i = 0; i < presets.length; i++) {
+      const data = await old.evaluate(async (/** @type {[string, number, number | null]} */ [id, seconds, dt]) => {
+        const v = /** @type {Harness} */ (window.__wmVolume);
+        v.applyPreset(id);
+        await v.set({ showVolume: false, showDroplets: false, showGrass: false, ...(dt ? { dt } : {}) });
+        await v.run(Math.round(seconds / (v.params.dt * v.params.substeps)));
+        await v.set({ showVolume: true, showDroplets: true, showGrass: true });
+        await v.run(1);
+        return v.snapshot();
+      }, /** @type {[string, number, number | null]} */ ([presets[i] ?? '', SECONDS, DT ? Number(DT) : null]));
+      const name = names[i] ?? '';
+      writeFileSync(`${SHOTS}/before-${name}.png`, Buffer.from(String(data).split(',')[1] ?? '', 'base64'));
+      const now = after.get(name);
+      if (!now) continue;
+      const both = await page.evaluate(async (/** @type {[string, string, string]} */ [a, b, label]) => {
+        const load = (/** @type {string} */ src) => new Promise((ok, fail) => {
+          const img = new Image();
+          img.onload = () => ok(img);
+          img.onerror = fail;
+          img.src = src;
+        });
+        const imgs = /** @type {HTMLImageElement[]} */ (await Promise.all([load(a), load(b)]));
+        const ia = /** @type {HTMLImageElement} */ (imgs[0]);
+        const ib = /** @type {HTMLImageElement} */ (imgs[1]);
+        const c = document.createElement('canvas');
+        c.width = ia.width + ib.width + 8;
+        c.height = Math.max(ia.height, ib.height);
+        const g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
+        g.fillStyle = '#000';
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(ia, 0, 0);
+        g.drawImage(ib, ia.width + 8, 0);
+        g.font = 'bold 16px sans-serif';
+        g.fillStyle = '#fff';
+        g.fillText(`before (${label})`, 10, 22);
+        g.fillText('after', ia.width + 18, 22);
+        return c.toDataURL('image/png');
+      }, /** @type {[string, string, string]} */ ([String(data), now, rev]));
+      writeFileSync(`${SHOTS}/compare-${name}.png`, Buffer.from(both.split(',')[1] ?? '', 'base64'));
+      console.log(`  saved ${SHOTS}/compare-${name}.png`);
+    }
+  } finally {
+    await before.srv.close();
+    execFileSync('git', ['worktree', 'remove', '--force', dir], { cwd: ROOT, stdio: 'ignore' });
+  }
 }
 
 if (failures) {
