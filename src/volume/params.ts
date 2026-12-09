@@ -152,7 +152,7 @@ export function defaultVolumeParams(): VolumeParams {
     showLeaves: true,
     showTracers: true,
     showDust: false,
-    dustThreshold: 0.7,
+    dustThreshold: 0.3,
 
     quality: 'medium',
     // Late afternoon, low in the −z sky: the default view looks into the light,

@@ -57,7 +57,7 @@ export interface DrawArgs {
   fields: VolumeFields;
   params: VolumeParams;
   camera: YardCamera;
-  time: number;
+  /** Scene step (s): grass, sway, particles and the scene clock advance by it; 0 freezes them. */
   dt: number;
   /** Display headroom over SDR white on an extended-range canvas; 1 otherwise. */
   headroom: number;
@@ -362,6 +362,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
   let parity = 0;
   let historyValid = false;
   let prevViewProj: Float32Array | null = null;
+  /** Scene clock (s): advances by each frame's scene step, so it stops while paused. */
+  let clock = 0;
 
   function reset(): void {
     device.queue.writeBuffer(state, 0, new Float32Array(MAX_TREES * STATE_PER_TREE));
@@ -372,7 +374,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     historyValid = false;
   }
 
-  function writeUniform(a: DrawArgs, vp: Viewports, v: Volumes, s: Screen | null, tier: QualityTier): { flags: number; blades: number; tracers: number; dust: number } {
+  function writeUniform(a: DrawArgs, vp: Viewports, v: Volumes, s: Screen | null, tier: QualityTier): { flags: number; blades: number; tracers: number; dust: number; march: boolean } {
     const L = YARD_LAYOUT;
     const p = a.params;
     const g = a.fields.grid;
@@ -386,7 +388,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     f32(L.prev_view_proj, [...(prevViewProj ?? vpm)]);
     prevViewProj = vpm;
     f32(L.cam_pos, cam.eye);
-    writer.f32(L.time, a.time);
+    clock += a.dt;
+    writer.f32(L.time, clock);
     f32(L.domain, [VOLUME_DOMAIN.w, VOLUME_DOMAIN.h, VOLUME_DOMAIN.d]);
     writer.f32(L.t_amb, p.tAmb);
     f32(L.h, spacing(g));
@@ -428,8 +431,10 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     f32(L.grass, [centre[0]!, centre[1]!, tier.grassSpacing, tier.grassRadius]);
     ems.forEach((em, i) => f32(L.emitters + i * 16, [em.x, em.y, em.z, em.type === 'air' ? 1 : 0]));
 
+    // The march draws the mist and the dust: either one needs it.
+    const march = p.showVolume || dust > 0;
     let flags = YARD_FLAGS.shadow;
-    if (p.showVolume) flags |= YARD_FLAGS.volume;
+    if (march) flags |= YARD_FLAGS.volume;
     if (p.showDroplets) flags |= YARD_FLAGS.drops;
     if (p.showGrass) flags |= YARD_FLAGS.grass;
     if (p.showLeaves) flags |= YARD_FLAGS.leaves;
@@ -439,7 +444,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     if (historyValid) flags |= YARD_FLAGS.history;
     writer.u32(L.flags, flags);
     device.queue.writeBuffer(uniform, 0, writer.buffer);
-    return { flags, blades, tracers, dust };
+    return { flags, blades, tracers, dust, march };
   }
 
   const ceil = (a: number, b: number) => Math.ceil(a / b);
@@ -520,10 +525,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     // 2. Mist grid and the sun volume.
     enc.clearBuffer(v.acc);
     const mist = cpass('yard mist', a.timing('mist'), true, true);
-    if (p.showVolume) {
-      dispatch(mist, 'splat_drops', ceil(p.maxDroplets, 128));
-      if (u.dust) dispatch(mist, 'splat_dust', ceil(u.dust, 64));
-    }
+    if (p.showVolume) dispatch(mist, 'splat_drops', ceil(p.maxDroplets, 128));
+    if (u.dust) dispatch(mist, 'splat_dust', ceil(u.dust, 64));
     dispatch(mist, 'mist_resolve', ceil(v.mist[0], 4), ceil(v.mist[1], 4), ceil(v.mist[2], 4));
     dispatch(mist, 'sun_volume', ceil(v.sun[0], 4), ceil(v.sun[1], 4), ceil(v.sun[2], 4));
     mist.end();
@@ -557,7 +560,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     // 4. Mist: march, reproject, composite; drops and streaks over it.
     const tVol = a.timing('volume');
     const march = cpass('yard mist march', tVol, true, false);
-    if (p.showVolume) {
+    if (u.march) {
       dispatch(march, 'mist_march', ceil(s.hw, 8), ceil(s.hh, 8));
       dispatch(march, 'mist_temporal', ceil(s.hw, 8), ceil(s.hh, 8));
     }
@@ -568,7 +571,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       depthStencilAttachment: { view: s.depth, depthReadOnly: true },
       ...(tVol && { timestampWrites: { querySet: tVol.querySet, endOfPassWriteIndex: tVol.end } }),
     });
-    if (p.showVolume) {
+    if (u.march) {
       // The composite reads the history just written.
       comp.setPipeline(pipes.composite);
       comp.setBindGroup(0, group('composite', (b) => (b === 12 ? writeHistory! : base(b))));
@@ -577,8 +580,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     if (p.showDroplets) drawWith(comp, 'drops', 6, p.maxDroplets);
     if (u.tracers) drawWith(comp, 'tracers', 6, u.tracers);
     comp.end();
-    historyValid = p.showVolume;
-    if (p.showVolume) parity = 1 - parity;
+    historyValid = u.march;
+    if (u.march) parity = 1 - parity;
 
     // 5. Bloom, tonemap, side view.
     output(a, vp, s, base);

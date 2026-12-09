@@ -76,7 +76,13 @@ const SHOTS = arg('shots', null);
 const QUALITY = arg('quality', 'medium');
 const BEFORE = arg('before', null);
 const PROBE_EVERY = 2; // s of sim time
-/** Frames drawn (sim paused) before a shot, so the mist's temporal accumulation converges. */
+/**
+ * Before a shot: frames with the solver paused and the scene stepping over the
+ * frozen wind (the physics runs drew only the side view, so grass springs,
+ * tracers and dust have not moved yet), then still frames so the mist's
+ * temporal accumulation converges.
+ */
+const WARM_FRAMES = 45;
 const SHOT_FRAMES = 12;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** What the physics runs draw: the side view only, every yard layer off. */
@@ -155,16 +161,17 @@ try {
   const shot = async (name, view = {}, pose = null) => {
     if (!SHOTS) return;
     mkdirSync(SHOTS, { recursive: true });
-    const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, number]} */ [v, p, frames]) => {
+    const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, number, number]} */ [v, p, warm, frames]) => {
       const h = /** @type {Harness} */ (window.__wmVolume);
       const orbit = { mode: 'orbit', target: [24, 1, 8], yaw: 1.25, pitch: 0.36, dist: 17 };
       h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p ?? orbit));
       await h.set(v);
+      await h.render(warm, true);
       await h.render(frames);
       const png = await h.snapshot();
       h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
       return png;
-    }, /** @type {[Record<string, unknown>, unknown, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, SHOT_FRAMES]));
+    }, /** @type {[Record<string, unknown>, unknown, number, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, WARM_FRAMES, SHOT_FRAMES]));
     await page.evaluate((/** @type {Record<string, unknown>} */ v) => /** @type {Harness} */ (window.__wmVolume).set(v), PHYSICS_VIEW);
     shots.set(name, data);
     writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1] ?? '', 'base64'));
@@ -222,7 +229,8 @@ try {
   await shot('volume-latent-on');
   // Standing beside the spray, looking into the low sun: the mist forward-scatters.
   await shot('volume-first-person', {}, { mode: 'walk', x: hose.x - 3.2, z: hose.z + 2.4, yaw: -1.05, pitch: 0.08 });
-  await shot('volume-wind', { showDust: true, showVolume: false, showDroplets: false }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
+  // Wind only: tracers and dust (the march draws dust), no spray or haze.
+  await shot('volume-wind', { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
   const endOn = last(on.series);
   const reach = 3;
   check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);

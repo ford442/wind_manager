@@ -233,6 +233,9 @@ function main(): void {
   let probeBusy = false;
   let lastProbe = 0;
 
+  /** Harness only: step the scene over the frozen wind while the solver is paused. */
+  let animateScene = false;
+
   /**
    * Each frame advances `substeps × dt` of sim time; the scene animates by
    * the same step (nothing moves while paused or while solids are re-voxelized).
@@ -241,9 +244,10 @@ function main(): void {
     camera.update(pollInput(), f.dt);
     const stepping = !params.paused && !solidsJob;
     if (stepping) r.sim.step(params, f.enc, f.timing('solver'));
+    const animate = stepping || (animateScene && !solidsJob);
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
-      time: r.sim.time, dt: stepping ? params.substeps * params.dt : 0, headroom: headroom(),
+      dt: animate ? params.substeps * params.dt : 0, headroom: headroom(),
       timing: (span) => f.timing(span),
     });
   }
@@ -552,6 +556,7 @@ function main(): void {
   if (harness) {
     installVolumeHarness(app, params, camera, {
       applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
+      animateScene: (on) => { animateScene = on; },
     });
   }
   void app.start();

@@ -22,10 +22,13 @@ export interface VolumeHarnessApi {
   /** Advance `frames` frames (solver + scene update + draw), then wait for the GPU. */
   run: (frames: number) => Promise<void>;
   /**
-   * Draw `frames` frames without advancing the sim (the mist's temporal
-   * accumulation converges on a still scene): what a screenshot needs.
+   * Draw `frames` frames without advancing the solver (the mist's temporal
+   * accumulation converges on a still scene): what a screenshot needs. With
+   * `animate`, the scene still steps (grass springs, tree sway, tracers and
+   * dust move through the frozen wind), e.g. to let them settle after runs
+   * that drew only the side view.
    */
-  render: (frames: number) => Promise<void>;
+  render: (frames: number, animate?: boolean) => Promise<void>;
   /** Place the camera: orbit around a target, or first person at (x, z). */
   camera: (pose: CameraPose) => void;
   /**
@@ -58,6 +61,8 @@ interface VolumeHooks {
   rebuildGrid: () => boolean;
   applySolids: () => Promise<void>;
   solidsPending: () => Promise<void> | null;
+  /** While on, a paused frame still steps the scene (not the solver). */
+  animateScene: (on: boolean) => void;
 }
 
 export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParams, camera: YardCamera, hooks: VolumeHooks): void {
@@ -90,13 +95,15 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       await hooks.solidsPending();
       await app.run(frames);
     },
-    async render(frames) {
+    async render(frames, animate = false) {
       const paused = params.paused;
       params.paused = true;
+      hooks.animateScene(animate);
       try {
         await app.run(frames);
       } finally {
         params.paused = paused;
+        hooks.animateScene(false);
       }
     },
     camera(pose) {

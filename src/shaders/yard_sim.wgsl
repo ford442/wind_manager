@@ -102,8 +102,10 @@ fn grass_update(@builtin(global_invocation_id) gid: vec3u) {
 // particles_rw[0, n_tracers): tracers, massless, RK2 through the wind, respawned
 // with a bias toward moving air. [n_tracers, n_tracers + n_dust): dust grains
 // (one particle stands for a puff), lofted from dry ground where the ground
-// wind exceeds wind_vis.y, with a flux ∝ (u − u_t)³ (saltation), relaxing to
-// the air with τ = 0.25 s, settling at 4 cm/s.
+// wind exceeds u_t = wind_vis.y, with a flux ∝ ((u − u_t) / u_t)³ (the cubic
+// excess of saltation, relative to the threshold so a gentle front over a low
+// threshold lifts as visibly as a strong one over a high threshold), relaxing
+// to the air with τ = 0.25 s, settling at 4 cm/s.
 
 fn rng(seed: ptr<function, u32>) -> f32 {
   *seed = pcg(*seed);
@@ -152,10 +154,10 @@ fn update_dust(p0: Particle, seed: ptr<function, u32>) -> Particle {
     let v = wind_at(ground);
     let u = length(v.xz);
     let dry = 1.0 - smoothstep(0.03, 0.25, wet_at(xz));
-    let excess = max(0.0, u - U.wind_vis.y);
-    // Expected spawns per particle-try per second, scaled so a front 1 m/s
-    // over threshold lifts a visible plume from a few thousand slots.
-    let rate = 6.0 * excess * excess * excess * dry;
+    let x = max(0.0, u - U.wind_vis.y) / max(U.wind_vis.y, 0.05);
+    // Expected spawns per particle-try per second: a front 50 % over the
+    // threshold refills a slot every ~1.3 s where it blows.
+    let rate = min(6.0 * x * x * x, 30.0) * dry;
     if (solid_at(ground) > 0.2 || rng(seed) > rate * dt) { return dead(p); }
     p.pos = vec3f(xz.x, 0.04 + 0.12 * rng(seed), xz.y);
     p.vel = vec3f(v.x, 0.35 * u, v.z);
