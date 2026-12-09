@@ -165,8 +165,11 @@ try {
       const h = /** @type {Harness} */ (window.__wmVolume);
       const orbit = { mode: 'orbit', target: [24, 1, 8], yaw: 1.25, pitch: 0.36, dist: 17 };
       h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p ?? orbit));
-      await h.set(v);
+      // Warm up without drawing the spray (the slow part in software): the
+      // scene steps the same; the mist history starts with the still frames.
+      await h.set({ ...v, showDroplets: false, showVolume: false });
       await h.render(warm, true);
+      await h.set(v);
       await h.render(frames);
       const png = await h.snapshot();
       h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
