@@ -566,7 +566,8 @@ fn vs_tracers(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
   if (p.life <= 0.0) { return o; }
   let speed = length(p.vel);
   let head = p.pos;
-  let tail = p.pos - p.vel * U.wind_vis.w;
+  // The path over the last `streak` seconds, at most 1 m long (the jet near the nozzle is fast).
+  let tail = p.pos - p.vel * min(U.wind_vis.w, 1.0 / max(speed, 1.0e-3));
   let ch = U.view_proj * vec4f(head, 1.0);
   let ct = U.view_proj * vec4f(tail, 1.0);
   if (ch.w <= 0.05 || ct.w <= 0.05) { return o; }
@@ -579,11 +580,12 @@ fn vs_tracers(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
   let q = quad_corner(vi);
   let at_head = q.y > 0.0;
   let c = select(ct, ch, at_head);
-  let width_px = 1.4;
+  let width_px = 1.8;
   o.pos = vec4f(c.xy + perp * q.x * width_px * 0.5 * c.w, c.z, c.w);
   o.across = q.x;
   let fade = smoothstep(0.0, 0.5, p.age) * (1.0 - smoothstep(0.75, 1.0, p.age / p.life));
-  let a = U.wind_vis.x * smoothstep(0.06, 0.8, speed) * fade * select(0.15, 1.0, at_head);
+  // A gentle outflow (0.2–0.5 m/s) must read: full strength from 0.45 m/s.
+  let a = U.wind_vis.x * smoothstep(0.03, 0.45, speed) * fade * select(0.25, 1.0, at_head);
   o.color = vec4f(speed_ramp(clamp(speed / 2.5, 0.0, 1.0)) * 2.0, a);
   return o;
 }

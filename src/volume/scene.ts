@@ -125,6 +125,8 @@ const DEPTH: GPUTextureFormat = 'depth32float';
 /** Bloom threshold (scene radiance) and the dust puff cross-section (m²). */
 const BLOOM_THRESHOLD = 1.6;
 const DUST_AREA = 0.004;
+/** Tracer streak: the path over the last 0.8 s (capped at 1 m in the shader). */
+const STREAK_SECONDS = 0.8;
 /** Humidity haze: σ0 (1/m) and the Hänel growth exponent; background fog (1/m). */
 const HAZE_SIGMA0 = 0.002;
 const HAZE_GAMMA = 0.65;
@@ -418,7 +420,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     const dust = p.showDust ? tier.dust : 0;
     u32(L.counts, [p.maxDroplets, ems.length, tracers, dust]);
     f32(L.post, [p.bloom, BLOOM_THRESHOLD, p.tonemap === 'agx' ? 0 : p.tonemap === 'aces' ? 1 : 2, a.headroom]);
-    f32(L.wind_vis, [1, p.dustThreshold, DUST_AREA, 0.25]);
+    f32(L.wind_vis, [1, p.dustThreshold, DUST_AREA, STREAK_SECONDS]);
     u32(L.march, [tier.marchSteps, Math.min(MAX_TREES, yard.trees.length), tier.leavesPerTree, tier.sunSteps]);
     f32(L.haze, [HAZE_SIGMA0, HAZE_GAMMA, p.rhAmb / 100, FOG]);
     // The blade patch: ahead of the walker; between the orbit target and the eye.
