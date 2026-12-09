@@ -260,21 +260,28 @@ npm run check:volume -- --shots shots --before main   # …plus before | after i
 
 `check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), checks that the glTF colliders are in the mask and that the GPU voxelization equals the CPU reference, runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. The physics runs draw only the side view; the shots render the full lit yard, paused, at the end of each experiment (orbit view), plus a first-person shot from beside the hose toward the sun and a wind shot (tracers and dust, no mist). `--before REV` checks out `REV` in a temporary git worktree, serves it on its own Vite server, runs the same presets for the same sim time with that revision's harness, and writes `compare-<shot>.png` (before | after). `--quality low|medium|high` picks the render tier for the shots. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
 
-Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment): **17 / 17 checks pass.**
+Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before 248b224`): **17 / 17 checks pass.** The solver itself is unchanged; its numbers moved slightly from the first volume's (−z front 6.3 m instead of 6.7 m, crown sway 3.5 cm instead of 2.7 cm) because the solids now come from the asset: the back fence is new and the trunks are voxelized from meshes.
 
 | Done when | Measured |
 |---|---|
-| Vertical hose: outflow moves in +x and +z along the ground | Ground front (outward speed > 0.15 m/s) reaches 7.0 m in +x, 6.0 m in +z, 6.3 m in −x, 6.7 m in −z by t = 20 s; 0.4 m/s at 2 m; ground 15 K below ambient (wet-bulb) |
-| …and the hero tree responds when that front arrives | Gust at the tree's base 0.21 m/s at t = 12 s (4.2 m from the hose). Outward crown sway ≤ 0.31 cm while its base is calm, 2.72 cm after the front arrives |
-| Latent heat OFF does not produce that front | Same spray: no front in any direction, no cooling, and the tree is drawn 1.1 cm *toward* the hose (entrainment) instead of pushed away |
-| A house footprint stops velocity in 3D as in 2D | Hose aimed at the left house: |u| = 0 in all 153 solid cells and 0 into every solid face, as the slice's mask enforces; cold air piles against the wall in the side view |
-| Interactive at the budget, multigrid on, scene on | **Not verified on real hardware.** SwiftShader (CPU) takes ~0.54 s per frame, which says nothing about a GPU. The HUD shows GPU solver and scene time from timestamp queries where the adapter has them: that is the number to check. |
+| The yard's solids come from the glTF asset | 9 colliders (3 houses, 5 trunks, the back fence) voxelized on the GPU into 681 solid cells of 110,592; the CPU reference gives the same mask (0 cells differ) |
+| Vertical hose: outflow moves in +x and +z along the ground | Ground front (outward speed > 0.15 m/s) reaches 7.0 m in +x, 6.0 m in +z, 6.3 m in −x, 6.3 m in −z by t = 20 s; 0.4 m/s at 2 m; ground 15 K below ambient (wet-bulb) |
+| …and the hero tree responds when that front arrives | Gust at the tree's base 0.21 m/s at t = 12 s (4.2 m from the hose). Outward crown sway ≤ 0.34 cm while its base is calm, 3.47 cm after the front arrives |
+| Latent heat OFF does not produce that front | Same spray: no front in any direction, no cooling, and the tree is drawn 1.0 cm *toward* the hose (entrainment) instead of pushed away |
+| A house stops velocity in 3D as in 2D | Hose aimed at the left house: |u| = 0 in all 681 solid cells and 0 into every solid face; cold air piles against the wall in the side view |
+| 60 fps on the default grid on a mid-range GPU | **Not verified: no GPU here.** SwiftShader (CPU) takes ~0.77 s per frame for the solver + bake + side view and seconds per frame for the full yard (grass blades and droplets are the heaviest layers in software), which says nothing about a GPU. On a GPU with `timestamp-query`, the *GPU budget* panel shows each pass group against 16.7 ms: that is the number to check, and *Light → quality* is the knob. |
 
-| Latent heat ON | Latent heat OFF |
+| Latent heat ON (orbit) | Latent heat OFF (orbit) |
 |---|---|
-| ![Yard volume, latent heat on](public/gallery/volume-latent-on.png) | ![Yard volume, latent heat off](public/gallery/volume-latent-off.png) |
+| ![Yard volume, latent heat on: lit spray, tracer streaks spreading along the lawn to the hero tree](public/gallery/volume-latent-on.jpg) | ![Yard volume, latent heat off: the same spray, tracers only in a column over the hose](public/gallery/volume-latent-off.jpg) |
+| **First person, beside the hose, toward the sun** | **Wind only: tracers and dust** |
+| ![First person: the spray column, the sun with bloom, outflow streaks across the lawn](public/gallery/volume-first-person.jpg) | ![Tracers spreading from the hose and a dust veil lifted from the dry lawn past the wet patch](public/gallery/volume-wind.jpg) |
 
-Known limits of this first volume: the outflow is about one cell deep (⅓ m) at the tree, so it loads the trunk and lower branches, not the crown (the crown sway has a visual gain, as the slice's tree does). The ray march samples T 72 times per pixel at full resolution, the likeliest cost on integrated GPUs. Wall wetness and the slice's tracers are not ported yet.
+Before | after (`check:volume --before 248b224`, same preset, same sim time):
+
+![Before: the first volume's temperature ray march; after: the lit yard](public/gallery/compare-volume-latent-on.jpg)
+
+Known limits: the outflow is about one cell deep (⅓ m) at the tree, so it loads the trunk and lower branches, not the crown (the crown sway has a visual gain, as the slice's tree does). The mist is single scattering only: a dense spray core is darker than real multiple scattering would make it. Tracers show the wind of the last solver step; they do not feed back into it. Wall wetness is not ported.
 
 ## Solver architecture
 
