@@ -253,11 +253,12 @@ Each item below was found by running the volume; the slice kept its behaviour. B
 ### Checking it
 
 ```bash
-npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings (test/volume/pressure.test.ts, runs in CI)
-npm run check:volume -- --shots shots   # headless Chromium + WebGPU acceptance run (local)
+npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings, voxelizer, glTF, camera, uniform layout (runs in CI)
+npm run check:volume -- --shots shots                 # headless Chromium + WebGPU acceptance run (local)
+npm run check:volume -- --shots shots --before main   # …plus before | after images against another revision
 ```
 
-`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
+`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), checks that the glTF colliders are in the mask and that the GPU voxelization equals the CPU reference, runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. The physics runs draw only the side view; the shots render the full lit yard, paused, at the end of each experiment (orbit view), plus a first-person shot from beside the hose toward the sun and a wind shot (tracers and dust, no mist). `--before REV` checks out `REV` in a temporary git worktree, serves it on its own Vite server, runs the same presets for the same sim time with that revision's harness, and writes `compare-<shot>.png` (before | after). `--quality low|medium|high` picks the render tier for the shots. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
 
 Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment): **17 / 17 checks pass.**
 
