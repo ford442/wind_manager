@@ -32,7 +32,7 @@ export const EXTRA_GROUPS: readonly ExtraGroup[] = [
   },
   {
     toggle: 'coalescence', sliders: ['coalescenceEff'],
-    note: 'Drops sharing a cell merge with K = E π (r₁ + r₂)² |Δv|.',
+    note: 'Drops sharing a cell merge with K = E π (r₁ + r₂)² |Δv|. Shows in the volume; the slice spray is too sparse.',
   },
   {
     toggle: 'surfaceEnergy', sliders: ['sunFlux'],

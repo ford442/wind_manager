@@ -270,8 +270,10 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
     id: 'canopy-hose',
     label: 'Hose through the hero crown (canopy drag + wet leaves)',
     apply: (p) => {
+      // 2 m from the trunk, 25° off vertical: the jet climbs through the crown's
+      // near side (a hose further out falls short: drag stops its drops first).
       const t = heroTree();
-      base(p, [waterEmitter(t.x - 3, t.z, { angleDeg: 30, azimuthDeg: 0, speed: 13 })], true, { canopyDrag: true, canopyLad: 1.5 });
+      base(p, [waterEmitter(t.x - 2, t.z, { angleDeg: 25, azimuthDeg: 0, speed: 14 })], true, { canopyDrag: true, canopyLad: 1.5 });
     },
   },
   {

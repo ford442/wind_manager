@@ -331,8 +331,8 @@ export const SIM_PRESETS: SimPreset[] = [
   },
   {
     id: 'drop-size-sorting',
-    label: 'Drop-size sorting — Rosin–Rammler spray in a crosswind',
-    hint: 'A Rosin–Rammler spray (X = 250 µm, n = 1.6) leans into an air stream: large drops fall out near the nozzle, small ones drift and evaporate downwind.',
+    label: 'Drop-size sorting — Rosin–Rammler spray',
+    hint: 'A Rosin–Rammler spray (X = 250 µm, n = 1.6) sorts itself by size: drag slows a drop as r² while its inertia grows as r³, so drops under 50 µm stop within ~25 cm of the nozzle and evaporate there, while those over 400 µm fly 1–2 m out and highest.',
     patch: {
       latentOn: true,
       overlay: 3,
@@ -347,26 +347,6 @@ export const SIM_PRESETS: SimPreset[] = [
         rMinUm: 15, rMaxUm: 1400, dist: 'rosin-rammler', dScaleUm: 250, dShape: 1.6,
       }),
       em('air', 0.22, 1.2, { useFrac: true, angleDeg: 90, spreadDeg: 18, speed: 7, rate: 6000 }),
-    ],
-  },
-  {
-    id: 'coalescence',
-    label: 'Collision–coalescence — dense mist grows drops',
-    hint: 'A dense log-normal mist (median 60 µm, σg 1.8) with coalescence on: colliding drops merge, the spectrum broadens, and the big ones rain out sooner.',
-    patch: {
-      latentOn: true,
-      coalescence: true,
-      coalescenceEff: 1,
-      overlay: 3,
-      tAmb: 30,
-      rhAmb: 35,
-      showDroplets: true,
-    },
-    emitters: [
-      em('water', LAYOUT.emitterCenter, 0.3, {
-        useFrac: true, angleDeg: 0, spreadDeg: 6, speed: 11, rate: 20000,
-        rMinUm: 10, rMaxUm: 600, dist: 'lognormal', dScaleUm: 60, dShape: 1.8,
-      }),
     ],
   },
   {

@@ -214,7 +214,7 @@ These optional terms close the gaps that matter most for the downdraft story: th
 | Smagorinsky LES | **Smagorinsky LES** (C_s) | `eddy_viscosity` pass + diffusion in `advect` (`advect.wgsl`) | *LES outflow front*; volume: *Hose with Smagorinsky LES (eddy mixing)* |
 | Vorticity confinement | **Vorticity confinement (non-physical)** (ε) | `advect` | *Vorticity confinement (non-physical visual knob)* |
 | Drop-size distribution | per water emitter: **Size distribution** (scale, shape) | `emit` (`sample_radius`, `droplets.wgsl`) | *Drop-size sorting*; volume: *Fine Rosin–Rammler mist with coalescence* |
-| Collision–coalescence | **Collision–coalescence** (E) | `coal_clear`, `coal_pair`, `coal_collide` (`coalesce.wgsl`) | *Collision–coalescence*; volume: the mist preset |
+| Collision–coalescence | **Collision–coalescence** (E) | `coal_clear`, `coal_pair`, `coal_collide` (`coalesce.wgsl`) | volume: *Fine Rosin–Rammler mist with coalescence* (the slice's spray is too sparse to show it; see below) |
 | Canopy | **Canopy drag** (C_d, LAD) | drag in `buoyancy`, interception in `update`, `canopy_evaporate` (`apply_scatter.wgsl`) | *100 ft tree shake*, *Spray into the canopy*; volume: *Hose through the hero crown* |
 | Terrain (slice) | **Terrain** (flat, slope, hill, valley; rise) | solid mask (`src/sim/terrain.ts`, `solids.ts`) | *Katabatic drain* |
 | Surface energy balance | **Sun-heated ground** (S; slice: sun angle, volume: the sun's elevation and azimuth) | `surface_energy` (`apply_scatter.wgsl`), insolation on the CPU (`src/physics/cellData.ts`) | *Sunny afternoon*; volume: *Sunny afternoon: sun-heated lawn vs the hose* |
@@ -254,7 +254,7 @@ log-normal:      E[r^k] = r_med^k · exp(k² ln²σ_g / 2)
 Rosin–Rammler:   E[r^k] = X^k · Γ(1 + k/n)
 ```
 
-and the emitter panel shows the Sauter radius r₃₂ = E[r³] / E[r²] of what the emitter actually sprays (truncated, by quadrature of the sampler, which also gives the water flow readout its mean drop mass). Size sorting is not coded anywhere: drag goes as r², weight as r³, so in a crosswind the large drops of a broad spectrum fall out near the nozzle while the small ones drift downwind and evaporate there. Defaults keep the log-uniform sampler.
+and the emitter panel shows the Sauter radius r₃₂ = E[r³] / E[r²] of what the emitter actually sprays (truncated, by quadrature of the sampler, which also gives the water flow readout its mean drop mass). Size sorting is not coded anywhere: drag goes as r², a drop's inertia and weight as r³, so its stopping distance grows as r². Measured on *Drop-size sorting* (3 s; nozzle at 9.6 m spraying 35° off vertical with an air jet behind it), the drops' mean distance from the nozzle grows with every size class: 0.25 m under 50 µm (those stop at once and evaporate there), 0.45 m at 50–100 µm, 0.67 m at 100–200 µm, 0.95 m at 200–400 µm, 1.2 m at 400–800 µm and 2 m above, and so does their mean height (0.65 m to 1.5 m). Defaults keep the log-uniform sampler.
 
 #### Collision–coalescence
 
@@ -267,7 +267,9 @@ p = ξ_j K dt / ΔV · [n (n − 1) / 2] / ⌊n/2⌋               probability f
 r′ = (γ r_j³ + r_k³)^(1/3)                                merged radius; mass and momentum are conserved
 ```
 
-`coal_clear` empties one slot per cell; `coal_pair` lets each drop either park in its cell's slot or take the drop already parked there (compare-and-swap), which makes ⌊n/2⌋ disjoint random pairs; `coal_collide` applies the update. In the slice every drop is one real drop, so a coalescence merges two drops into one; in the volume each parcel carries `dropsPerParcel` drops, and each drop of the parcel with fewer drops absorbs γ drops of the other parcel. Pairs form in whatever order the GPU schedules them, so runs with coalescence on are not bit-reproducible (the parity presets leave it off). Not modelled: breakup, and E's dependence on the two sizes (one E for all pairs).
+`coal_clear` empties one slot per cell; `coal_pair` lets each drop either park in its cell's slot or take the drop already parked there (compare-and-swap), which makes ⌊n/2⌋ disjoint random pairs; `coal_collide` applies the update. In the slice every drop is one real drop, so a coalescence merges two drops into one; in the volume each parcel carries `dropsPerParcel` drops, and each drop of the parcel with fewer drops absorbs γ drops of the other parcel. Pairs form in whatever order the GPU schedules them, so runs with coalescence on are not bit-reproducible (the parity presets leave it off).
+
+What it does depends on how many real drops share a cell. In the volume's *Fine Rosin–Rammler mist with coalescence* (2 s, on vs off) the merged spectrum leaves 6 % fewer parcels in flight (53 600 vs 57 300) and, with less drop surface to evaporate from, cools the air at the source less (12.3 K vs 13.1 K below ambient). The slice cannot show it: each slice drop is one real drop in a 1 m-deep slab, a spray orders of magnitude sparser than a real one, so p per pair and substep is around 10⁻⁷ and only 0.4 % of a dense slice mist merges in 3 s. The slice keeps the toggle (the kernels are shared) but has no preset for it. Not modelled: breakup, and E's dependence on the two sizes (one E for all pairs).
 
 #### Canopy drag, interception and wet leaves
 
@@ -435,8 +437,7 @@ Schematic previews below — load the matching preset in-app for the full intera
 | **Low humidity / high temp** | Hot dry air → maximum evaporative cooling | ![Dry hot](public/gallery/dry-hot.svg) |
 | **LES outflow front** | Smagorinsky eddy viscosity: warm air mixed into the cold core, less eddy energy (toggle it to compare) | — |
 | **Vorticity confinement** | Non-physical: livelier small eddies; compare with the LES preset | — |
-| **Drop-size sorting** | Rosin–Rammler spray in a crosswind: big drops fall near the nozzle, small ones drift | — |
-| **Collision–coalescence** | Dense log-normal mist: drops merge and rain out sooner | — |
+| **Drop-size sorting** | Rosin–Rammler spray: big drops fly farthest and highest, small ones stop near the nozzle and evaporate | — |
 | **Spray into the canopy** | Foliage catches the spray and slows the jet; wet leaves keep cooling the crown | — |
 | **Katabatic drain** | Spray at the top of a 2 m slope: the cold pool drains downhill | — |
 | **Sunny afternoon** | Sun-heated lawn, cool shadows under trees and houses; the outflow pushes through thermals | — |
