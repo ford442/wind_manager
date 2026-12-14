@@ -39,6 +39,16 @@ export interface VolumeHarnessApi {
   probe: () => Promise<VolumeProbe>;
   snapshot: () => Promise<string>;
   adapter: () => string;
+  /**
+   * The canopy: fluid cells with leaves, their leaf area (m²), and the water
+   * the leaves hold (kg; the `wet` buffer's canopy slots) in how many cells,
+   * and the mean wind speed through the leaves.
+   */
+  canopy: () => Promise<{
+    ladCells: number; leafAreaM2: number; waterKg: number; wetCells: number; meanSpeed: number;
+    /** Bounds (m) of the leafy cells: [min, max] corners, x y z. */
+    ladBox: [number[], number[]] | null;
+  }>;
   /** Raw readback of the current fields, for parity captures and debugging. */
   dump: () => Promise<Record<string, number[]>>;
   /** Destroy the device as a driver reset would; resolves once the app has rebuilt. */
@@ -141,6 +151,31 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     adapter: () => {
       const info = app.gpu?.adapter.info;
       return `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.description ?? ''}`.trim();
+    },
+    async canopy() {
+      const { fields } = res();
+      const g = fields.grid;
+      const cellVol = spacing(g).reduce((a, b) => a * b, 1);
+      const floor = g.nx * g.nz;
+      const water = (await read(fields.wet, (floor + fields.n) * 4)).slice(floor);
+      const vel = await read(fields.vel0, fields.n * 16);
+      let speed = 0;
+      const h = spacing(g);
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      let ladCells = 0, leafAreaM2 = 0, waterKg = 0, wetCells = 0;
+      fields.cellData.lad.forEach((lad, k) => {
+        if (lad > 0) {
+          ladCells++;
+          leafAreaM2 += lad * cellVol;
+          speed += Math.hypot(vel[4 * k]!, vel[4 * k + 1]!, vel[4 * k + 2]!);
+          const ijk = [k % g.nx, Math.floor(k / g.nx) % g.ny, Math.floor(k / (g.nx * g.ny))];
+          ijk.forEach((c, a) => { lo[a] = Math.min(lo[a]!, c * h[a]!); hi[a] = Math.max(hi[a]!, (c + 1) * h[a]!); });
+        }
+        const w = water[k]!;
+        if (w > 0) { wetCells++; waterKg += w * cellVol; }
+      });
+      return { ladCells, leafAreaM2, waterKg, wetCells, meanSpeed: ladCells ? speed / ladCells : 0, ladBox: ladCells ? [lo, hi] : null };
     },
     async dump() {
       const { fields } = res();

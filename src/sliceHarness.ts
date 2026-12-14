@@ -33,6 +33,14 @@ export interface SliceHarnessApi {
   dropStats: (edgesUm?: number[]) => Promise<{
     live: number; meanR: number; r32: number; edgesUm: number[]; counts: number[]; meanX: number[]; meanY: number[];
   }>;
+  /**
+   * The canopy: fluid cells with leaves, their leaf area (m² per metre of
+   * depth), the water the leaves hold (kg per metre; the `wet` buffer's canopy
+   * slots) in how many cells, and the mean wind speed and air temperature in them.
+   */
+  canopy: () => Promise<{
+    ladCells: number; leafArea: number; water: number; wetCells: number; meanSpeed: number; meanT: number;
+  }>;
   diagnostics: () => Promise<{
     minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean;
   }>;
@@ -132,6 +140,28 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       }
       const mean = (v: number[]) => v.map((x, b) => ((counts[b] ?? 0) > 0 ? x / (counts[b] ?? 1) : 0));
       return { live, meanR: live ? s1 / live : 0, r32: s2 > 0 ? s3 / s2 : 0, edgesUm, counts, meanX: mean(sx), meanY: mean(sy) };
+    },
+    async canopy() {
+      const f = res().sim.getFields();
+      const n = f.n;
+      const cellArea = f.h * f.h;
+      const water = (await read(f.wet, (f.surfaceSlots + n) * 4)).slice(f.surfaceSlots);
+      const vel = await read(f.vel0, n * 8);
+      const T = await read(f.T0, n * 4);
+      let ladCells = 0, leafArea = 0, w = 0, wetCells = 0, speed = 0, tSum = 0;
+      f.cellData.lad.forEach((lad, k) => {
+        if (lad > 0) {
+          ladCells++;
+          leafArea += lad * cellArea;
+          speed += Math.hypot(vel[2 * k]!, vel[2 * k + 1]!);
+          tSum += T[k]!;
+        }
+        if (water[k]! > 0) { wetCells++; w += water[k]! * cellArea; }
+      });
+      return {
+        ladCells, leafArea, water: w, wetCells,
+        meanSpeed: ladCells ? speed / ladCells : 0, meanT: ladCells ? tSum / ladCells : Number.NaN,
+      };
     },
     async diagnostics() {
       const r = res();
