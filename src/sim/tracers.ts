@@ -94,6 +94,8 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
   // `flush` and copied into `uniform` inside the encoder before each pass.
   let slotCap = 0;
   let slotsUsed = 0;
+  /** Tracers spawned since reset: the pool slot of the next spawn (mod the pool). */
+  let spawned = 0;
   let staging: GPUBuffer | null = null;
   let stagingData = new ArrayBuffer(0);
   let dv = new DataView(stagingData);
@@ -164,7 +166,7 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
     return group;
   }
 
-  function packTracerParams(slot: number, p: Params, spawnCount: number, seed: number) {
+  function packTracerParams(slot: number, p: Params, spawnCount: number, seed: number, slotBase: number) {
     const h = cellSize(p);
     const pool = tracerPoolSize(p);
     let o = slot * TRACER_SLOT_BYTES;
@@ -181,6 +183,7 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
     f32(p.domainH);
     u32(seed);
     f32(0.1);
+    u32(slotBase);
   }
 
   const wg = (n: number, size: number) => Math.ceil(n / size);
@@ -196,7 +199,8 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
   ) {
     const pool = tracerPoolSize(p);
     const slot = ensureSlot();
-    packTracerParams(slot, p, spawnCount, seed);
+    packTracerParams(slot, p, spawnCount, seed, spawned % pool);
+    spawned += spawnCount;
     // A slot copied inside the encoder, not `queue.writeBuffer(uniform)`: queue
     // writes all land before submit, so every pass would see the last seed.
     enc.copyBufferToBuffer(staging!, slot * TRACER_SLOT_BYTES, uniform, 0, TRACER_PARAM_BYTES);
@@ -217,6 +221,12 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
 
     pass.end();
   }
+
+  const clearPool = tracers.reset;
+  tracers.reset = (queue) => {
+    clearPool(queue);
+    spawned = 0;
+  };
 
   tracers.begin = () => {
     slotsUsed = 0;

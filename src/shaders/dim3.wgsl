@@ -80,7 +80,10 @@ struct Emitter {
   d_shape : f32,
   u_lo    : f32,
   u_hi    : f32,
-  _pad0   : u32,
+  // Pool slot of this row's first drop (water rows; src/volume/step.ts): drop
+  // `gid.x` goes to slot + gid.x, so where a drop lands never depends on
+  // thread scheduling.
+  slot    : u32,
 };
 
 // Multigrid level size (src/volume/fields.ts writes nx, ny, nz, 0).

@@ -68,6 +68,39 @@
     .budget-bar i { display: block; height: 100%; background: var(--accent); }
     .budget-row.total .budget-bar i { background: var(--good); }
     .budget-row.over .budget-bar i { background: var(--bad); }
+    /* --- measure panel ----------------------------------------------------- */
+    .tool { margin-top: 10px; }
+    .tool-row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
+    .tool-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+    .tool-group h2 { width: 100%; margin: 0; }
+    .tool input[type=number], .tool input[type=text] {
+      background: #0a1218; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 6px; font: 12px ui-monospace, monospace; width: 5em;
+    }
+    .tool #seed { width: 8em; }
+    #probe-list { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; }
+    .probe-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: 6px;
+      border: 1px solid var(--border); background: #0d1520; font-size: 11px;
+    }
+    .probe-chip button { padding: 0 6px; font-size: 12px; line-height: 18px; }
+    .tool-main { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+    .tool-main > div:first-child { min-width: 0; overflow-x: auto; }
+    @media (max-width: 1100px) { .tool-main { grid-template-columns: 1fr; } }
+    #diag-table th, #diag-table td { padding: 3px 6px; border-bottom: 1px solid #172231; text-align: right; }
+    #diag-table thead th { color: var(--muted); font: 600 11px ui-sans-serif, system-ui, sans-serif; }
+    #diag-table tbody th { text-align: left; color: var(--muted); font: 400 12px ui-sans-serif, system-ui, sans-serif; }
+    #diag-table td { white-space: nowrap; font-size: 12px; }
+    #diag-table td.theory { color: var(--muted); }
+    .tool .swatch { display: inline-block; width: 4px; height: 14px; border-radius: 2px; vertical-align: -2px; margin-right: 6px; }
+    .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; min-width: 0; }
+    .chart { min-width: 0; background: #0d1520; border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; }
+    .chart select { margin: 4px 0 0 4px; }
+    .uplot { font-family: ui-sans-serif, system-ui, sans-serif; color: var(--text); }
+    .uplot .u-title { font-size: 12px; font-weight: 600; color: var(--text); }
+    .uplot .u-legend { font-size: 11px; color: var(--muted); }
+    .uplot .u-legend .u-value { color: var(--text); font-family: ui-monospace, monospace; }
+    .bad { color: var(--bad); }
   </style>
 </head>
 <body>
@@ -96,6 +129,65 @@
           ground to move the selected source there. First person: click the view to look with the mouse (Esc
           releases) · W A S D / arrows walk · Shift runs · Q E turn · R F look up / down. A gamepad works in
           both (sticks move and look, triggers zoom).</div>
+
+        <section class="panel tool" id="tool" aria-label="Measure">
+          <div class="tool-row">
+            <div class="tool-group" title="Probes read the fields at a point (trilinear), every frame. The yard spans x 0–32 m, y 0–8 m (up), z 0–16 m.">
+              <h2>Probes</h2>
+              <select id="probe-kind" aria-label="Probe kind">
+                <option value="anemometer">Anemometer</option>
+                <option value="thermometer">Thermometer</option>
+                <option value="hygrometer">Hygrometer</option>
+              </select>
+              x <input type="number" id="probe-x" value="16" step="0.25" aria-label="Probe x (m)">
+              y <input type="number" id="probe-y" value="0.3" step="0.1" aria-label="Probe height y (m)">
+              z <input type="number" id="probe-z" value="8" step="0.25" aria-label="Probe z (m)">
+              <button id="probe-add" type="button">+ Add</button>
+              <button id="probe-clear" type="button">Clear</button>
+              <div id="probe-list"></div>
+            </div>
+            <div class="tool-group" title="The seed fixes every random number of a run: the same seed and settings reproduce it frame for frame on the same GPU.">
+              <h2>Run</h2>
+              Seed <input type="number" id="seed" min="0" max="4294967295" step="1" aria-label="Seed">
+              <button id="seed-new" type="button">New seed</button>
+            </div>
+            <div class="tool-group">
+              <h2>Export</h2>
+              <button id="export-csv" type="button" title="Probe series and diagnostics">CSV</button>
+              <button id="export-png" type="button">PNG</button>
+              <button id="export-webm" type="button">● Record WebM</button>
+              <button id="export-vtk" type="button" title="Legacy VTK volume of the fields, for ParaView">VTK</button>
+              <span id="export-status" class="hint" style="margin:0"></span>
+            </div>
+            <div class="tool-group" title="Current conditions from Open-Meteo (no key). Only the place you type is sent, to open-meteo.com.">
+              <h2>Weather</h2>
+              <input type="text" id="weather-place" placeholder="Place or lat, lon" aria-label="Weather location" style="width:14em">
+              <button id="weather-import" type="button">Import</button>
+              <div id="weather-status" class="hint" style="width:100%"></div>
+            </div>
+          </div>
+          <details style="margin-top:8px">
+            <summary>Instrument settings</summary>
+            <div class="tool-row" style="margin-top:6px">
+              <label class="tool-group" title="Air whose virtual temperature is this far below ambient counts as cold pool">Cold-pool ΔT<sub>v</sub> &gt; <input type="number" id="inst-dtv" min="0.05" max="5" step="0.05"> K</label>
+              <label class="tool-group" title="Height of the ground layer whose strongest wind is the max outflow">Outflow layer <input type="number" id="inst-layer" min="0.05" max="3" step="0.05"> m</label>
+              <label class="tool-group" title="Outward ground wind that marks the gust front">Gust front &gt; <input type="number" id="inst-gust" min="0.01" max="5" step="0.01"> m/s</label>
+              <label class="tool-group" title="Froude number k in the theory line U = k √(g′h)">Theory k <input type="number" id="inst-k" min="0.1" max="2" step="0.05"></label>
+            </div>
+          </details>
+          <div class="tool-main">
+            <div>
+              <table id="diag-table"></table>
+              <div class="hint" id="inst-status"></div>
+            </div>
+            <div class="charts">
+              <div class="chart" id="chart-front"></div>
+              <div class="chart" id="chart-speed"></div>
+              <div class="chart"><select id="probe-quantity" aria-label="Probe quantity"></select><div id="chart-probes"></div></div>
+              <div class="chart" id="chart-budget"></div>
+            </div>
+          </div>
+        </section>
       </div>
       <aside>
         <div class="panel">

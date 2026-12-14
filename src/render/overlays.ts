@@ -27,6 +27,11 @@ export interface Renderer {
     f: Fields,
     canvasW: number,
     canvasH: number,
+    /**
+     * Seconds on the app's frame clock (animates the wet-ground sparkle).
+     * Not the wall clock, so a replayed run draws the same frames.
+     */
+    clock: number,
     drawAfter?: (pass: GPURenderPassEncoder) => void,
     /** Optional GPU timestamps around this render pass. */
     timing?: PassTiming,
@@ -202,7 +207,7 @@ export async function createRenderer(
   return {
     rebuildBindGroups,
 
-    draw(enc, view, p, f, canvasW, canvasH, drawAfter, timing) {
+    draw(enc, view, p, f, canvasW, canvasH, clock, drawAfter, timing) {
       let o = 0;
       dv.setUint32(o, p.nx, true); o += 4;
       dv.setUint32(o, p.ny, true); o += 4;
@@ -213,7 +218,7 @@ export async function createRenderer(
       dv.setFloat32(o, canvasW, true); o += 4;
       dv.setFloat32(o, canvasH, true); o += 4;
       dv.setFloat32(o, p.showWetGround ? 1 : 0, true); o += 4;
-      dv.setFloat32(o, performance.now() / 1000, true); o += 4;
+      dv.setFloat32(o, clock, true); o += 4;
       const pool = tracerPoolSize(p);
       dv.setUint32(o, pool, true); o += 4;
       dv.setFloat32(o, p.tracerLifetime, true); o += 4;

@@ -67,7 +67,7 @@ export const SIM_PARAMS_LAYOUT = {
  * |     48 | d_shape    | f32  | `emitter.dShape`                   |
  * |     52 | u_lo       | f32  | `truncationBounds(emitter).uLo`    |
  * |     56 | u_hi       | f32  | `truncationBounds(emitter).uHi`    |
- * |  60–63 | _pad       |      |                                    |
+ * |     60 | slot       | u32  | pool slot of the row's first drop  |
  */
 export const EMITTER_PARAMS_LAYOUT = {
   x: 0,
@@ -85,6 +85,7 @@ export const EMITTER_PARAMS_LAYOUT = {
   dShape: 48,
   uLo: 52,
   uHi: 56,
+  slot: 60,
   STRIDE: 64,
 } as const;
 
@@ -105,6 +106,8 @@ export interface EmitterDispatch {
   emitter: Emitter;
   count: number;
   seed: number;
+  /** Water: pool slot of this row's first drop (drop i lands in `slot + i`). */
+  slot: number;
 }
 
 export interface SubstepPackInput {
@@ -152,6 +155,7 @@ export function packEmitterParams(w: UniformWriter, base: number, d: EmitterDisp
   w.f32(base + L.dShape, em.dShape);
   w.f32(base + L.uLo, b.uLo);
   w.f32(base + L.uHi, b.uHi);
+  w.u32(base + L.slot, d.slot);
 }
 
 /** Pack one substep slot (params + emitter array) at `slotBase` in `w`. */

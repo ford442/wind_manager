@@ -271,7 +271,12 @@ fn emit(@builtin(global_invocation_id) gid: vec3u) {
   if (em.kind != 0u || gid.x >= em.count) { return; }
   var seed = pcg(em.seed ^ (gid.x * 0x9E3779B9u + 1u));
 
-  let slot = atomicAdd(&emit_counter, 1u) % P.max_droplets;
+  // The CPU gives each water row a run of pool slots (Emitter.slot): a
+  // drop's slot is fixed by its row and index, not by which thread got to an
+  // atomic first, so the same seed fills the same pool on every run. The
+  // counter only counts drops emitted (the HUD's "Emitted").
+  atomicAdd(&emit_counter, 1u);
+  let slot = (em.slot + gid.x) % P.max_droplets;
   let dir = emit_dir(em, &seed);
   let speed = em.speed * (0.8 + 0.4 * rand01(&seed));
   let r = sample_radius(em, rand01(&seed));

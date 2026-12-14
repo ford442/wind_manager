@@ -37,9 +37,16 @@ export function resetAdvancedToDefaults(p: Params): void {
   Object.assign(p, ADVANCED_DEFAULTS);
 }
 
+/**
+ * Clamp the grid, domain, shared physics and emitter positions to their
+ * ranges, and warn about risky combinations. Unless `nudge` is false it also
+ * raises the substeps when the substep looks too long for the grid; a replay
+ * passes false, since it must run exactly the values it recorded.
+ */
 export function sanitizeAdvancedParams(
   p: Params,
   prev?: { nx: number; ny: number },
+  { nudge = true }: { nudge?: boolean } = {},
 ): AdvancedSanitizeResult {
   const warnings: string[] = [];
   const adjusted: string[] = [];
@@ -68,7 +75,7 @@ export function sanitizeAdvancedParams(
       `Substep dt ${(effectiveDt * 1000).toFixed(1)} ms may exceed advection limit ` +
         `(~${(cflDt * 1000).toFixed(1)} ms for h=${(h * 1000).toFixed(0)} mm)`,
     );
-    if (p.substeps < 4 && p.dt > cflDt * 1.4) {
+    if (nudge && p.substeps < 4 && p.dt > cflDt * 1.4) {
       p.substeps = Math.min(8, p.substeps + 1);
       adjusted.push(`Substeps raised to ${p.substeps}`);
     }

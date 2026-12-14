@@ -97,6 +97,11 @@ export interface GpuAppOptions<R> {
   frame: (resources: R, f: FrameContext) => void;
   /** After each looped frame is submitted (HUD, periodic readbacks). */
   afterFrame?: (resources: R, stats: FrameStats) => void;
+  /**
+   * After every frame's submit, looped or harness (`run`): start the
+   * `mapAsync` of readbacks the frame copied (never awaited here).
+   */
+  afterSubmit?: (resources: R) => void;
   /** State changes for the status panel / HUD. */
   onState?: (state: GpuAppState, message: string) => void;
   /** An uncaptured GPU error; return 'continue' to keep the loop running. */
@@ -419,6 +424,7 @@ export class GpuApp<R> {
     profiler?.endFrame(enc);
     gpu.device.queue.submit([enc.finish()]);
     profiler?.poll();
+    this.opts.afterSubmit?.(r);
   }
 
   private readonly tick = (): void => {

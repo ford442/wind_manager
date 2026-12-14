@@ -2,6 +2,7 @@ import type { Emitter } from './emitters';
 import type { TerrainKind } from './terrain';
 import { defaultEmitters } from './emitters';
 import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
+import { DEFAULT_SEED } from './seed';
 
 export { qSat } from '../physics/params';
 
@@ -25,7 +26,7 @@ export interface Params extends PhysicsParams {
   /** Sun direction from the zenith (degrees; negative: sun on the left). */
   sunAngleDeg: number;
 
-  /** Wall-clock burst length when triggered (space / button). */
+  /** Burst length when triggered (space / button), in sim seconds: it ticks by the frame's `dt × substeps`. */
   burstDuration: number;
   /** Emission-rate multiplier during an active burst. */
   burstMultiplier: number;
@@ -33,6 +34,13 @@ export interface Params extends PhysicsParams {
   burstRemaining: number;
 
   maxDroplets: number;
+
+  /**
+   * Run seed (src/sim/seed.ts): every random number the GPU draws derives
+   * from it, so the same seed, parameters and recorded changes give the same
+   * run. Takes effect at the next reset.
+   */
+  seed: number;
 
   paused: boolean;
   overlay: number;
@@ -82,6 +90,8 @@ export function defaultParams(): Params {
     burstRemaining: 0,
 
     maxDroplets: 200000,
+
+    seed: DEFAULT_SEED,
 
     paused: false,
     overlay: 2,

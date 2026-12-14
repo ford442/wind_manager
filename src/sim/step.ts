@@ -13,12 +13,15 @@ import {
 } from './simParamsUniform';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
 import { physicsPasses } from '../physics/params';
-import { createSolver, type SubstepDispatch } from '../solver/solver';
+import { createSolver, type SolverBudget, type SubstepDispatch } from '../solver/solver';
 import { SLICE_VARIANT } from '../solver/variant';
+import { dispatchSeedBase } from './seed';
 
 export interface Sim {
   time: number;
   frame: number;
+  /** The live `Params` uniform the solver kernels read (the instruments bind it too). */
+  readonly params: GPUBuffer;
   getFields: () => Fields;
   rebuildBindGroups: () => void;
   setFields: (f: Fields) => void;
@@ -63,7 +66,8 @@ export async function createSim(
   fields: Fields,
   drops: Droplets,
   tracers: TracerSystem | null,
-  _params: Params,
+  initial: Params,
+  budget?: () => SolverBudget,
 ): Promise<Sim> {
   const solver = await createSolver(device, {
     label: 'sim',
@@ -72,12 +76,14 @@ export async function createSim(
     emitterBytes: EMITTER_ARRAY_BYTES,
     upload: SUBSTEP_UPLOAD_LAYOUT,
   });
-  const rebuildBindGroups = (): void => solver.setFields(fields, drops);
+  const rebuildBindGroups = (): void => solver.setFields(fields, drops, budget?.());
   rebuildBindGroups();
 
   let time = 0;
   let frame = 0;
-  let seed = 1;
+  let seed = dispatchSeedBase(initial.seed);
+  /** Drops emitted since reset: the pool slot of the next one (mod the pool). */
+  let emitted = 0;
 
   /** Per-substep emitter list and dispatch sizes (drop counts rounded per substep). */
   function planEmitters(p: Params): { list: EmitterDispatch[]; dispatch: SubstepDispatch } {
@@ -88,9 +94,14 @@ export async function createSim(
       if (list.length >= MAX_EMITTERS) break;
       const count = Math.max(0, Math.round((effectiveEmitRate(p, em) * p.dt) / p.substeps));
       if (count <= 0) continue;
-      list.push({ emitter: em, count, seed: seed++ });
-      if (em.type === 'water') maxWater = Math.max(maxWater, count);
-      else maxAir = Math.max(maxAir, count);
+      const water = em.type === 'water';
+      list.push({ emitter: em, count, seed: seed++, slot: water ? emitted % p.maxDroplets : 0 });
+      if (water) {
+        emitted += count;
+        maxWater = Math.max(maxWater, count);
+      } else {
+        maxAir = Math.max(maxAir, count);
+      }
     }
     return {
       list,
@@ -105,6 +116,7 @@ export async function createSim(
   const sim: Sim = {
     time: 0,
     frame: 0,
+    params: solver.params,
     getFields: () => fields,
     rebuildBindGroups,
 
@@ -116,7 +128,8 @@ export async function createSim(
     reset(p: Params): void {
       time = 0;
       frame = 0;
-      seed = 1;
+      seed = dispatchSeedBase(p.seed);
+      emitted = 0;
       p.burstRemaining = 0;
       fields.reset(device.queue, p);
       drops.reset(device.queue);

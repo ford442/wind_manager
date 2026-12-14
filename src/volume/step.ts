@@ -1,8 +1,9 @@
 import { MAX_EMITTERS } from '../sim/emitters';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
 import { physicsPasses } from '../physics/params';
-import { createSolver, type SubstepDispatch } from '../solver/solver';
+import { createSolver, type SolverBudget, type SubstepDispatch } from '../solver/solver';
 import { VOLUME_VARIANT } from '../solver/variant';
+import { dispatchSeedBase } from '../sim/seed';
 import type { VolumeFields } from './fields';
 import type { VolumeParams } from './params';
 import {
@@ -34,7 +35,7 @@ export interface VolumeSim {
  * (fractional emission carried between substeps). Recording model as in
  * `src/sim/step.ts`.
  */
-export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): Promise<VolumeSim> {
+export async function createVolumeSim(device: GPUDevice, fields: VolumeFields, budget?: () => SolverBudget): Promise<VolumeSim> {
   const solver = await createSolver(device, {
     label: 'vol',
     variant: VOLUME_VARIANT,
@@ -43,12 +44,14 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
     upload: VOL_SUBSTEP_LAYOUT,
   });
   const bind = (f: VolumeFields): void =>
-    solver.setFields(f, { pool: f.drops, counter: f.dropCounter, partner: f.partner });
+    solver.setFields(f, { pool: f.drops, counter: f.dropCounter, partner: f.partner }, budget?.());
   bind(fields);
 
   let time = 0;
   let frame = 0;
   let seed = 1;
+  /** Parcels emitted since reset: the pool slot of the next one (mod the pool). */
+  let emitted = 0;
   /** Fractional emission carried between substeps so low rates still emit. */
   const carry = new Map<VolumeParams['emitters'][number], number>();
 
@@ -62,9 +65,14 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
       const count = Math.max(0, Math.floor(exact));
       carry.set(em, exact - count);
       if (count <= 0) continue;
-      list.push({ emitter: em, count, seed: seed++ });
-      if (em.type === 'water') maxWater = Math.max(maxWater, count);
-      else maxAir = Math.max(maxAir, count);
+      const water = em.type === 'water';
+      list.push({ emitter: em, count, seed: seed++, slot: water ? emitted % p.maxDroplets : 0 });
+      if (water) {
+        emitted += count;
+        maxWater = Math.max(maxWater, count);
+      } else {
+        maxAir = Math.max(maxAir, count);
+      }
     }
     return {
       list,
@@ -87,7 +95,8 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
     reset(p) {
       time = 0;
       frame = 0;
-      seed = 1;
+      seed = dispatchSeedBase(p.seed);
+      emitted = 0;
       carry.clear();
       fields.reset(device.queue, p);
       sim.time = 0;
