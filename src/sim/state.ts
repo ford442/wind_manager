@@ -7,7 +7,9 @@ import {
 } from './emitters';
 import { sanitizeAdvancedParams } from './advanced';
 import { defaultParams, type Params } from './params';
+import { TERRAIN_RISE_MAX, isTerrainKind, type TerrainKind } from './terrain';
 import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/params';
+import { DROP_SIZE_DEFAULTS, clampDropSize, isDropSizeDist, type DropSizeDist } from '../physics/dropsize';
 
 export const STATE_VERSION = 1;
 const HASH_PREFIX = '#s=';
@@ -22,6 +24,10 @@ export interface SavedEmitter {
   rate: number;
   rMinUm: number;
   rMaxUm: number;
+  /** Optional in the JSON (older links: log-uniform). */
+  dist: DropSizeDist;
+  dScaleUm: number;
+  dShape: number;
 }
 
 /**
@@ -35,6 +41,10 @@ export interface SavedState extends PhysicsParams {
   ny: number;
   domainW: number;
   domainH: number;
+  /** Optional in the JSON (older links: flat ground, sun at 35°). */
+  terrain: TerrainKind;
+  terrainRise: number;
+  sunAngleDeg: number;
   overlay: number;
   showArrows: boolean;
   showDroplets: boolean;
@@ -81,6 +91,9 @@ function toSavedEmitter(em: Emitter): SavedEmitter {
     rate: em.rate,
     rMinUm: em.rMinUm,
     rMaxUm: em.rMaxUm,
+    dist: em.dist,
+    dScaleUm: em.dScaleUm,
+    dShape: em.dShape,
   };
 }
 
@@ -95,15 +108,10 @@ export function serializeState(p: Params): SavedState {
     ny: p.ny,
     domainW: p.domainW,
     domainH: p.domainH,
-    dt: p.dt,
-    substeps: p.substeps,
-    pressureCycles: p.pressureCycles,
-    tAmb: p.tAmb,
-    rhAmb: p.rhAmb,
-    latentOn: p.latentOn,
-    solidObstacles: p.solidObstacles,
-    relax: p.relax,
-    damp: p.damp,
+    ...(Object.fromEntries(PHYSICS_KEYS.map((k) => [k, p[k]])) as unknown as PhysicsParams),
+    terrain: p.terrain,
+    terrainRise: p.terrainRise,
+    sunAngleDeg: p.sunAngleDeg,
     overlay: p.overlay,
     showArrows: p.showArrows,
     showDroplets: p.showDroplets,
@@ -132,7 +140,7 @@ function parseEmitter(raw: unknown): SavedEmitter | null {
   const type: EmitterType | null =
     o.type === 'water' ? 'water' : o.type === 'air' ? 'air' : null;
   if (!type) return null;
-  return {
+  const em: SavedEmitter = {
     type,
     x: num(o.x, 0),
     y: num(o.y, 0),
@@ -142,7 +150,12 @@ function parseEmitter(raw: unknown): SavedEmitter | null {
     rate: num(o.rate, type === 'water' ? 6000 : 5000),
     rMinUm: num(o.rMinUm, 50),
     rMaxUm: num(o.rMaxUm, 800),
+    dist: isDropSizeDist(o.dist) ? o.dist : DROP_SIZE_DEFAULTS.dist,
+    dScaleUm: num(o.dScaleUm, DROP_SIZE_DEFAULTS.dScaleUm),
+    dShape: num(o.dShape, DROP_SIZE_DEFAULTS.dShape),
   };
+  clampDropSize(em);
+  return em;
 }
 
 export function parseSavedState(raw: unknown): { state: SavedState } | { error: string } {
@@ -175,6 +188,9 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
     // Older v1 links only have jacobiIters: pressureCycles takes its default,
     // and links made before obstacles existed get solidObstacles on.
     ...decodePhysics(o, 'slice'),
+    terrain: isTerrainKind(o.terrain) ? o.terrain : defs.terrain,
+    terrainRise: Math.max(0, Math.min(TERRAIN_RISE_MAX, num(o.terrainRise, defs.terrainRise))),
+    sunAngleDeg: Math.max(-80, Math.min(80, num(o.sunAngleDeg, defs.sunAngleDeg))),
     overlay: num(o.overlay, defs.overlay),
     showArrows: bool(o.showArrows, defs.showArrows),
     showDroplets: bool(o.showDroplets, defs.showDroplets),
@@ -208,6 +224,9 @@ export function applySavedState(target: Params, saved: SavedState): ApplyStateRe
   target.domainW = saved.domainW;
   target.domainH = saved.domainH;
   Object.assign(target, Object.fromEntries(PHYSICS_KEYS.map((k) => [k, saved[k]])));
+  target.terrain = saved.terrain;
+  target.terrainRise = saved.terrainRise;
+  target.sunAngleDeg = saved.sunAngleDeg;
   target.overlay = saved.overlay;
   target.showArrows = saved.showArrows;
   target.showDroplets = saved.showDroplets;

@@ -21,7 +21,7 @@ const EDGES   : u32 = 4u;
 
 struct Params {
   // Global per-substep values. Layout: SIM_PARAMS_LAYOUT in
-  // src/sim/simParamsUniform.ts (64 bytes). Per-emitter data is `Emitter`.
+  // src/sim/simParamsUniform.ts (96 bytes). Per-emitter data is `Emitter`.
   nx           : u32,
   ny           : u32,
   h            : f32,
@@ -38,6 +38,16 @@ struct Params {
   _pad0        : u32,
   _pad1        : u32,
   _pad2        : u32,
+  // Extended physics (PHYSICS_EXT_LAYOUT in src/physics/params.ts): the same
+  // offsets 64..95 in both apps. Each is the term's coefficient, 0 when off.
+  les_cs       : f32, // Smagorinsky C_s
+  vort_eps     : f32, // vorticity confinement ε (non-physical)
+  canopy_cd    : f32, // canopy drag coefficient C_d
+  coal_eff     : f32, // collision–coalescence efficiency E
+  seb_on       : f32, // surface energy balance
+  _ext0        : f32,
+  _ext1        : f32,
+  _ext2        : f32,
 };
 
 // One drop (src/sim/droplets.ts, 24 bytes). Also read by render.wgsl.
@@ -49,7 +59,7 @@ struct Droplet {
 };
 
 // Per-emitter parameters for one substep. Layout: EMITTER_PARAMS_LAYOUT in
-// src/sim/simParamsUniform.ts (48-byte stride). `angle` is from vertical,
+// src/sim/simParamsUniform.ts (64-byte stride). `angle` is from vertical,
 // `spread` the half-width of the fan, both in radians.
 struct Emitter {
   x      : f32,
@@ -62,8 +72,14 @@ struct Emitter {
   r_min  : f32,
   r_max  : f32,
   seed   : u32,
-  _pad0  : u32,
-  _pad1  : u32,
+  // Drop-size distribution (src/physics/dropsize.ts): DIST_*, its scale (m)
+  // and shape, and the CDF at r_min / r_max (truncated inverse-CDF sampling).
+  dist    : u32,
+  d_scale : f32,
+  d_shape : f32,
+  u_lo    : f32,
+  u_hi    : f32,
+  _pad0   : u32,
 };
 
 // Multigrid level size (src/sim/fields.ts writes nx, ny, 0, 0).
@@ -83,6 +99,18 @@ fn params_spacing(p: Params) -> VecN {
 // Every slice drop is one real drop.
 fn drop_mult(d: Droplet) -> f32 {
   return 1.0;
+}
+
+// Wetness slots before the canopy water (solver.wgsl `canopy_slot`): the
+// ground columns, then the wall faces.
+fn surface_slots(p: Params) -> u32 {
+  return p.nx + N_SOLIDS * N_SOLID_FACES;
+}
+
+// Set a drop's multiplicity (coalescence). A slice drop is one real drop, so
+// anything below one half kills it.
+fn set_mult(d: ptr<function, Droplet>, m: f32) {
+  (*d).alive = select(0u, 1u, m >= 0.5);
 }
 
 fn drop_alive(d: Droplet) -> bool {

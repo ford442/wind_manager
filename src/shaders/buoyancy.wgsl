@@ -1,5 +1,5 @@
-// buoyancy.wgsl — virtual-temperature buoyancy, damping, and the edge / wall
-// pass before the pressure projection.
+// buoyancy.wgsl — virtual-temperature buoyancy, damping, canopy drag, and the
+// edge / wall pass before the pressure projection.
 
 @group(0) @binding(1) var<storage, read_write> vel : array<VelCell>;
 @group(0) @binding(2) var<storage, read_write> tf : array<f32>;
@@ -43,11 +43,27 @@ fn buoyancy(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   v *= 1.0 - P.damp * P.dt;
+  if (P.canopy_cd > 0.0) {
+    // Porous canopy drag F = −C_d LAD |u| u, semi-implicit so a dense crown
+    // slows the air without reversing it: u ← u / (1 + dt C_d LAD |u|).
+    let lad = cell_lad(k);
+    if (lad > 0.0) {
+      v = v / (1.0 + P.dt * P.canopy_cd * lad * length(v));
+    }
+  }
   vel[k] = widen(v);
   if (!RELAX_IN_ADVECT) {
     tf[k] += (P.t_amb - tf[k]) * P.relax * P.dt;
     qf[k] += (P.q_amb - qf[k]) * P.relax * P.dt;
   }
+}
+
+// On a lateral (open) side of the domain.
+fn on_side_edge(c: VecNi, n: VecNi) -> bool {
+  for (var a = 0u; a < DIM; a++) {
+    if (a != 1u && (c[a] == 0 || c[a] == n[a] - 1)) { return true; }
+  }
+  return false;
 }
 
 // Domain edges (open sides, open top, floor) and solid walls, before the
@@ -74,6 +90,9 @@ fn boundaries(@builtin(global_invocation_id) gid: vec3u) {
       for (var s = 0u; s < 2u; s++) {
         let o = select(c + axis_unit(a), c - axis_unit(a), s == 1u);
         if (!fluid(o)) { continue; }
+        // Skip side-edge cells, which this pass rewrites. Only terrain
+        // reaches the side edges (other solids are kept clear of them).
+        if (on_side_edge(o, n)) { continue; }
         let kk = cell_idx(o, n);
         t_sum += tf[kk];
         q_sum += qf[kk];

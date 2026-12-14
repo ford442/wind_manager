@@ -98,12 +98,15 @@ fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f3
     let w = lateral_weight(st, c);
     var g = corner(st, c);
     g.y = 0;
+    let f = floor_slot(g, n);
+    // The column's lowest air row: 0 on flat ground, above the terrain.
+    let gr = ground_row(f);
     let s = splash * w;
+    g.y = gr;
     deposit(cell_idx(g, n), w, dq, dtemp, s);
-    g.y = 1;
+    g.y = gr + 1;
     deposit(cell_idx(g, n), w * 0.4, dq * 0.4, dtemp * 0.4, s * 0.4);
-    g.y = 0;
-    deposit_wet(floor_slot(g, n), w, wet_amt * w);
+    deposit_wet(f, w, wet_amt * w);
   }
 }
 
@@ -114,6 +117,11 @@ fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f3
 // are the slice's: left / right walls and roofs (wall wetness slots).
 fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
   if (m_liquid <= 1.0e-15) { return; }
+  if (u32(id) >= N_SOLIDS) {
+    // Terrain (TERRAIN_ID): the drop has landed on the ground.
+    vaporize_on_ground(p_from, v, m_liquid, mcell, wet_amt);
+    return;
+  }
   let nx = i32(P.nx);
   let h = cell_h();
   let fc = VecNi(floor(p_from / h));
@@ -181,6 +189,79 @@ fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
   }
 }
 
+// --- drop sizes (src/physics/dropsize.ts) ------------------------------------
+
+// erf⁻¹(x), Giles' single-precision polynomial (relative error < 1.3e-7).
+// Twin of erfinvApprox (src/physics/dropsize.ts) and ref/wind_ref.cpp.
+fn erfinv_approx(x: f32) -> f32 {
+  var w = -log((1.0 - x) * (1.0 + x));
+  var p : f32;
+  if (w < 5.0) {
+    w = w - 2.5;
+    p = 2.81022636e-8;
+    p = 3.43273939e-7 + p * w;
+    p = -3.5233877e-6 + p * w;
+    p = -4.39150654e-6 + p * w;
+    p = 0.00021858087 + p * w;
+    p = -0.00125372503 + p * w;
+    p = -0.00417768164 + p * w;
+    p = 0.246640727 + p * w;
+    p = 1.50140941 + p * w;
+  } else {
+    w = sqrt(w) - 3.0;
+    p = -0.000200214257;
+    p = 0.000100950558 + p * w;
+    p = 0.00134934322 + p * w;
+    p = -0.00367342844 + p * w;
+    p = 0.00573950773 + p * w;
+    p = -0.0076224613 + p * w;
+    p = 0.00943887047 + p * w;
+    p = 1.00167406 + p * w;
+    p = 2.83297682 + p * w;
+  }
+  return p * x;
+}
+
+// Standard normal quantile Φ⁻¹(u) = √2 erf⁻¹(2u − 1).
+fn probit(u: f32) -> f32 {
+  return 1.41421356 * erfinv_approx(2.0 * u - 1.0);
+}
+
+// Log-normal quantile r_med σ_g^Φ⁻¹(u).
+fn lognormal_quantile(u: f32, r_med: f32, sigma_g: f32) -> f32 {
+  return r_med * exp(log(sigma_g) * probit(u));
+}
+
+// Rosin–Rammler quantile X (−ln(1 − u))^(1/n).
+fn rosin_rammler_quantile(u: f32, x: f32, n: f32) -> f32 {
+  return x * pow(-log(1.0 - u), 1.0 / n);
+}
+
+// A radius from the emitter's distribution, truncated to [r_min, r_max]:
+// uniform u is mapped onto [F(r_min), F(r_max)] (u_lo, u_hi from the CPU),
+// then through the quantile. Log-uniform keeps the original sampler exactly.
+fn sample_radius(em: Emitter, u: f32) -> f32 {
+  if (em.dist == DIST_LOGUNIFORM) {
+    return em.r_min * pow(em.r_max / em.r_min, u);
+  }
+  let v = clamp(em.u_lo + (em.u_hi - em.u_lo) * u, 1.0e-7, 0.99999988);
+  var r : f32;
+  if (em.dist == DIST_LOGNORMAL) {
+    r = lognormal_quantile(v, em.d_scale, em.d_shape);
+  } else {
+    r = rosin_rammler_quantile(v, em.d_scale, em.d_shape);
+  }
+  return clamp(r, em.r_min, em.r_max);
+}
+
+// --- canopy interception -----------------------------------------------------
+
+// Chance that foliage of leaf area density `lad` (m²/m³) catches a drop
+// travelling `dist` metres through it: 1 − exp(−G · LAD · dist).
+fn interception_probability(lad: f32, dist: f32) -> f32 {
+  return 1.0 - exp(-LEAF_G * lad * dist);
+}
+
 // --- kernels -----------------------------------------------------------------
 
 @compute @workgroup_size(64)
@@ -193,7 +274,7 @@ fn emit(@builtin(global_invocation_id) gid: vec3u) {
   let slot = atomicAdd(&emit_counter, 1u) % P.max_droplets;
   let dir = emit_dir(em, &seed);
   let speed = em.speed * (0.8 + 0.4 * rand01(&seed));
-  let r = em.r_min * pow(em.r_max / em.r_min, rand01(&seed));
+  let r = sample_radius(em, rand01(&seed));
   let origin = emit_origin(em, &seed);
   drops[slot] = new_drop(origin, dir * speed, r, em);
 }
@@ -265,6 +346,28 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
 
   let m_liquid = mult * RHO_W * (4.0 / 3.0) * PI * r_new * r_new * r_new;
   let wet_amt = clamp((m_liquid / mcell) / 2.0e-4, 0.02, 0.55);
+
+  // Canopy interception: leaves in the drop's cell catch it with probability
+  // 1 − exp(−G LAD |v| dt); its water joins the leaf film (canopy slots,
+  // kg/m³), which `canopy_evaporate` (apply_scatter.wgsl) dries.
+  if (P.canopy_cd > 0.0) {
+    let kc = cell_idx(VecNi(floor(pos_new / h)), n);
+    if (inside(VecNi(floor(pos_new / h)), n) && solid[kc] == 0u) {
+      let lad = cell_lad(kc);
+      if (lad > 0.0) {
+        var iseed = pcg(P.seed ^ (di * 0x85EBCA6Bu + 0x27D4EB2Fu));
+        if (rand01(&iseed) < interception_probability(lad, length(vel_new) * P.dt)) {
+          // Water beyond what the leaves hold drips off (canopy_evaporate caps
+          // the film too); capping each drop here also keeps one big volume
+          // parcel from overflowing the fixed-point accumulator.
+          deposit_wet(canopy_slot(kc), 1.0, min(m_liquid / cell_volume(), LEAF_WATER_CAP * lad));
+          kill_drop(&d);
+          drops[di] = d;
+          return;
+        }
+      }
+    }
+  }
 
   // Solid contact (house or trunk). The midpoint is tested too so a fast drop
   // cannot skip a thin trunk in one substep.

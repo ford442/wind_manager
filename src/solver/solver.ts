@@ -1,3 +1,4 @@
+import type { PhysicsPasses } from '../physics/params';
 import { UniformWriter } from '../sim/uniformWriter';
 import { solverModule } from '../shaders/modules';
 import { compilePasses, PassScheduler, type ComputePass, type Workgroups } from './graph';
@@ -29,20 +30,31 @@ export interface SolverFields {
   T1: GPUBuffer;
   q0: GPUBuffer;
   q1: GPUBuffer;
+  /** Mask, then the static cell data (src/physics/cellData.ts). */
   readonly solid: GPUBuffer;
   readonly accQT: GPUBuffer;
   readonly accM: GPUBuffer;
-  /** Wetness slots (one f32 each; the slot count is its size / 4). */
+  /** Wetness slots, then canopy water and skin temperature (src/physics/cellData.ts). */
   readonly wet: GPUBuffer;
   readonly accWet: GPUBuffer;
+  /** Wetness slots at the start of `wet` (the `apply_wet*` threads). */
+  readonly surfaceSlots: number;
+  /** Floor slots (one per ground column). */
+  readonly floorSlots: number;
   /** Surface-humidity integral, for `splashVaporizes` variants. */
   readonly qDep?: GPUBuffer;
+  /** Per cell (ν_t, |ω|): the eddy-viscosity pass's output. */
+  readonly turb: GPUBuffer;
+  /** Per cell [parked drop, drop count]: coalescence pairing. */
+  readonly coalCells: GPUBuffer;
   readonly pressure: readonly SolverPressureLevel[];
 }
 
 export interface SolverDroplets {
   readonly pool: GPUBuffer;
   readonly counter: GPUBuffer;
+  /** One u32 per drop: its coalescence partner. */
+  readonly partner: GPUBuffer;
 }
 
 /** Byte layout of one substep's upload slot (params, then the emitter array). */
@@ -71,6 +83,8 @@ export interface SubstepDispatch {
   /** Drop pool capacity (`update` threads). */
   readonly maxDroplets: number;
   readonly pressureCycles: number;
+  /** The optional extended-physics passes to record (src/physics/params.ts). */
+  readonly physics: PhysicsPasses;
 }
 
 export interface Solver {
@@ -104,6 +118,7 @@ interface SubstepView {
   readonly emitters: GPUBuffer;
   readonly drops: GPUBuffer;
   readonly dropCounter: GPUBuffer;
+  readonly partner: GPUBuffer;
   readonly vel0: GPUBuffer;
   readonly T0: GPUBuffer;
   readonly q0: GPUBuffer;
@@ -116,6 +131,8 @@ interface SubstepView {
   readonly wet: GPUBuffer;
   readonly accWet: GPUBuffer;
   readonly qDep: GPUBuffer | undefined;
+  readonly turb: GPUBuffer;
+  readonly coalCells: GPUBuffer;
   /** Finest pressure level: divergence writes its rhs (and p0), project reads p0. */
   readonly rhs: GPUBuffer;
   readonly p: GPUBuffer;
@@ -133,6 +150,7 @@ interface SubstepGrid extends SubstepDispatch {
   readonly n: readonly [number, number, number];
   readonly cells: number;
   readonly wetSlots: number;
+  readonly floorSlots: number;
 }
 
 type Dims = readonly [number, number, number];
@@ -148,9 +166,12 @@ const levelDims = (l: SolverPressureLevel): Dims => [l.nx, l.ny, l.nz ?? 1];
 
 /**
  * The substep both apps run, as a pass graph: emit → air_inject → update →
- * apply → wetness → advect → buoyancy → boundaries → divergence → V-cycles →
- * project. The variant picks the WGSL build (dimension, policies) and the
- * entry points where the two discretizations differ.
+ * [coalescence] → apply → wetness → [canopy evaporation] → [surface energy] →
+ * [eddy viscosity] → advect → buoyancy → boundaries → divergence → V-cycles →
+ * project. Bracketed passes are the optional extended physics, recorded only
+ * when on (`SubstepDispatch.physics`). The variant picks the WGSL build
+ * (dimension, policies) and the entry points where the two discretizations
+ * differ.
  */
 export async function createSolver(device: GPUDevice, opts: SolverOptions): Promise<Solver> {
   const { variant: v, upload: layout } = opts;
@@ -162,6 +183,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   const advect = solverModule(v, 'advect');
   const buoyancy = solverModule(v, 'buoyancy');
   const pressure = solverModule(v, 'pressure');
+  const coalesce = solverModule(v, 'coalesce');
 
   type SP = ComputePass<SubstepView, SubstepGrid>;
   type LP = ComputePass<LevelView, LevelView>;
@@ -171,7 +193,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   const wetPass: SP = v.policies.splashVaporizes
     ? {
         name: 'apply_wet', module: scatter, entry: 'apply_wet',
-        bindings: (b) => ({ 0: b.params, 3: b.q0, 7: b.wet, 8: b.accWet, 9: need(b.qDep, 'a qDep buffer') }),
+        bindings: (b) => ({ 0: b.params, 3: b.q0, 5: b.solid, 7: b.wet, 8: b.accWet, 9: need(b.qDep, 'a qDep buffer') }),
         dispatch: (g) => [wg1(g.wetSlots, 64)],
       }
     : {
@@ -206,8 +228,36 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       dispatch: (g) => [wg1(g.cells, 64)],
     } satisfies SP,
     wet: wetPass,
+    coalClear: {
+      name: 'coal_clear', module: coalesce, entry: 'coal_clear',
+      bindings: (b) => ({ 0: b.params, 2: b.coalCells }),
+      dispatch: (g) => [wg1(g.cells, 64)],
+    } satisfies SP,
+    coalPair: {
+      name: 'coal_pair', module: coalesce, entry: 'coal_pair',
+      bindings: (b) => ({ 0: b.params, 1: b.drops, 2: b.coalCells, 3: b.partner }),
+      dispatch: (g) => [wg1(g.maxDroplets, 128)],
+    } satisfies SP,
+    coalCollide: {
+      name: 'coal_collide', module: coalesce, entry: 'coal_collide',
+      bindings: (b) => ({ 0: b.params, 1: b.drops, 2: b.coalCells, 3: b.partner }),
+      dispatch: (g) => [wg1(g.maxDroplets, 128)],
+    } satisfies SP,
+    canopy: {
+      name: 'canopy_evaporate', module: scatter, entry: 'canopy_evaporate',
+      bindings: (b) => ({ 0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 5: b.solid, 7: b.wet, 8: b.accWet }),
+      dispatch: (g) => [wg1(g.cells, 64)],
+    } satisfies SP,
+    surfaceEnergy: {
+      name: 'surface_energy', module: scatter, entry: 'surface_energy',
+      bindings: (b) => ({ 0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 5: b.solid, 7: b.wet }),
+      dispatch: (g) => [wg1(g.floorSlots, 64)],
+    } satisfies SP,
+    eddy: cellsPass('eddy_viscosity', advect, 'eddy_viscosity', (b) => ({
+      0: b.params, 1: b.vel0, 7: b.solid, 8: b.turb,
+    })),
     advect: cellsPass('advect', advect, 'advect', (b) => ({
-      0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 4: b.vel1, 5: b.T1, 6: b.q1, 7: b.solid,
+      0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 4: b.vel1, 5: b.T1, 6: b.q1, 7: b.solid, 8: b.turb,
     })),
     // Buoyancy, boundaries and the projection act on the advected half,
     // which the swap then makes current.
@@ -293,9 +343,10 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
     const finest = f.pressure[0];
     if (!finest) throw new Error('solver: no pressure levels');
     const view = (vel0: GPUBuffer, vel1: GPUBuffer, T0: GPUBuffer, T1: GPUBuffer, q0: GPUBuffer, q1: GPUBuffer): SubstepView => ({
-      params: paramsUniform, emitters: emitterUniform, drops: d.pool, dropCounter: d.counter,
+      params: paramsUniform, emitters: emitterUniform, drops: d.pool, dropCounter: d.counter, partner: d.partner,
       vel0, T0, q0, vel1, T1, q1,
       solid: f.solid, accQT: f.accQT, accM: f.accM, wet: f.wet, accWet: f.accWet, qDep: f.qDep,
+      turb: f.turb, coalCells: f.coalCells,
       rhs: finest.rhs, p: finest.p0,
     });
     views = [view(f.vel0, f.vel1, f.T0, f.T1, f.q0, f.q1), view(f.vel1, f.vel0, f.T1, f.T0, f.q1, f.q0)];
@@ -325,7 +376,8 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
 
   function substepPasses() {
     return [
-      passes.emit, passes.air, passes.update, passes.apply, passes.wet,
+      passes.emit, passes.air, passes.update, passes.coalClear, passes.coalPair, passes.coalCollide,
+      passes.apply, passes.wet, passes.canopy, passes.surfaceEnergy, passes.eddy,
       passes.advect, passes.buoyancy, passes.boundaries, passes.divergence, passes.project,
     ];
   }
@@ -374,15 +426,26 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
         ...d,
         n: levelDims(finest),
         cells: f.n,
-        wetSlots: f.wet.size / 4,
+        wetSlots: f.surfaceSlots,
+        floorSlots: f.floorSlots,
       };
+      const x = d.physics;
       const pass = enc.beginComputePass({
         label: `${opts.label} substep`,
         ...(timestampWrites && { timestampWrites }),
       });
       if (d.maxWater > 0) scheduler.run(pass, passes.emit, b, g);
       if (d.maxAir > 0) scheduler.run(pass, passes.air, b, g);
-      for (const p of [passes.update, passes.apply, passes.wet, passes.advect, passes.buoyancy, passes.boundaries, passes.divergence]) {
+      scheduler.run(pass, passes.update, b, g);
+      if (x.coalescence) {
+        for (const p of [passes.coalClear, passes.coalPair, passes.coalCollide]) scheduler.run(pass, p, b, g);
+      }
+      scheduler.run(pass, passes.apply, b, g);
+      scheduler.run(pass, passes.wet, b, g);
+      if (x.canopy) scheduler.run(pass, passes.canopy, b, g);
+      if (x.surfaceEnergy) scheduler.run(pass, passes.surfaceEnergy, b, g);
+      if (x.eddy) scheduler.run(pass, passes.eddy, b, g);
+      for (const p of [passes.advect, passes.buoyancy, passes.boundaries, passes.divergence]) {
         scheduler.run(pass, p, b, g);
       }
       for (let i = 0; i < d.pressureCycles; i++) vCycle(pass, 0);

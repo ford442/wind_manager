@@ -1,5 +1,6 @@
 import { MAX_EMITTERS } from '../sim/emitters';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
+import { physicsPasses } from '../physics/params';
 import { createSolver, type SubstepDispatch } from '../solver/solver';
 import { VOLUME_VARIANT } from '../solver/variant';
 import type { VolumeFields } from './fields';
@@ -41,7 +42,8 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
     emitterBytes: VOL_EMITTER_ARRAY_BYTES,
     upload: VOL_SUBSTEP_LAYOUT,
   });
-  const bind = (f: VolumeFields): void => solver.setFields(f, { pool: f.drops, counter: f.dropCounter });
+  const bind = (f: VolumeFields): void =>
+    solver.setFields(f, { pool: f.drops, counter: f.dropCounter, partner: f.partner });
   bind(fields);
 
   let time = 0;
@@ -69,6 +71,7 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
       dispatch: {
         entries: list.length, maxWater, maxAir,
         maxDroplets: p.maxDroplets, pressureCycles: p.pressureCycles,
+        physics: physicsPasses(p),
       },
     };
   }
@@ -91,6 +94,8 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields): 
       sim.frame = 0;
     },
     step(p, enc, timing) {
+      // Canopy and sun changes land before this frame's substeps.
+      fields.sync(device.queue, p);
       const n = p.substeps;
       const w = solver.staging(n);
       const plans: SubstepDispatch[] = [];

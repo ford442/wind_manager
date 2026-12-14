@@ -167,9 +167,11 @@ export const SIM_PRESETS: SimPreset[] = [
   {
     id: 'tree-shake',
     label: '100 ft tree shake — hero demo',
-    hint: 'Hose at the left fence; the outflow rides over and around the three houses and travels ~90+ ft to the tall canopy on the right.',
+    hint: 'Hose at the left fence; the outflow rides over and around the three houses and travels ~90+ ft to the tall canopy on the right, and through it (canopy drag on).',
     patch: {
       latentOn: true,
+      // The crowns are porous: the gust pushes through the foliage, not past a ghost.
+      canopyDrag: true,
       overlay: 1,
       tAmb: 34,
       rhAmb: 12,
@@ -283,6 +285,146 @@ export const SIM_PRESETS: SimPreset[] = [
         speed: 12,
         rate: 8000,
       }),
+    ],
+  },
+  // --- Extended physics (README "Extended physics"): one preset per term. ---
+  {
+    id: 'les-front',
+    label: 'LES outflow front — Smagorinsky eddy mixing',
+    hint: 'Smagorinsky eddy viscosity on: shear in the spray jet and the outflow head mixes warm air into the cold core and drains the eddies’ energy, as subgrid turbulence does. Toggle it off to compare (and see the vorticity confinement preset for the opposite, non-physical knob).',
+    patch: {
+      latentOn: true,
+      turbulence: true,
+      overlay: 2,
+      tAmb: 34,
+      rhAmb: 12,
+      showTracers: true,
+      showTracerStreaks: true,
+      showArrows: false,
+    },
+    emitters: [
+      em('water', LAYOUT.emitterLeft, 0.25, {
+        useFrac: true, angleDeg: 3, spreadDeg: 10, speed: 15, rate: 16500, rMinUm: 30, rMaxUm: 500,
+      }),
+    ],
+  },
+  {
+    id: 'vortex-confinement',
+    label: 'Vorticity confinement (non-physical visual knob)',
+    hint: 'NOT physics: vorticity confinement re-injects the small eddies the semi-Lagrangian step smooths away. Compare with the LES preset.',
+    patch: {
+      latentOn: true,
+      vortConfinement: true,
+      vortEps: 0.6,
+      overlay: 1,
+      tAmb: 34,
+      rhAmb: 12,
+      showTracers: true,
+      showTracerStreaks: true,
+      showArrows: false,
+    },
+    emitters: [
+      em('water', LAYOUT.emitterLeft, 0.25, {
+        useFrac: true, angleDeg: 3, spreadDeg: 10, speed: 15, rate: 16500, rMinUm: 30, rMaxUm: 500,
+      }),
+    ],
+  },
+  {
+    id: 'drop-size-sorting',
+    label: 'Drop-size sorting — Rosin–Rammler spray in a crosswind',
+    hint: 'A Rosin–Rammler spray (X = 250 µm, n = 1.6) leans into an air stream: large drops fall out near the nozzle, small ones drift and evaporate downwind.',
+    patch: {
+      latentOn: true,
+      overlay: 3,
+      tAmb: 32,
+      rhAmb: 20,
+      showDroplets: true,
+      showArrows: true,
+    },
+    emitters: [
+      em('water', 0.3, 0.5, {
+        useFrac: true, angleDeg: 35, spreadDeg: 8, speed: 9, rate: 9000,
+        rMinUm: 15, rMaxUm: 1400, dist: 'rosin-rammler', dScaleUm: 250, dShape: 1.6,
+      }),
+      em('air', 0.22, 1.2, { useFrac: true, angleDeg: 90, spreadDeg: 18, speed: 7, rate: 6000 }),
+    ],
+  },
+  {
+    id: 'coalescence',
+    label: 'Collision–coalescence — dense mist grows drops',
+    hint: 'A dense log-normal mist (median 60 µm, σg 1.8) with coalescence on: colliding drops merge, the spectrum broadens, and the big ones rain out sooner.',
+    patch: {
+      latentOn: true,
+      coalescence: true,
+      coalescenceEff: 1,
+      overlay: 3,
+      tAmb: 30,
+      rhAmb: 35,
+      showDroplets: true,
+    },
+    emitters: [
+      em('water', LAYOUT.emitterCenter, 0.3, {
+        useFrac: true, angleDeg: 0, spreadDeg: 6, speed: 11, rate: 20000,
+        rMinUm: 10, rMaxUm: 600, dist: 'lognormal', dScaleUm: 60, dShape: 1.8,
+      }),
+    ],
+  },
+  {
+    id: 'canopy-spray',
+    label: 'Spray into the canopy — wet leaves cool the crown',
+    hint: 'Canopy drag on: a hose aimed into the hero tree — the foliage catches the spray, slows the jet, and the wet leaves keep evaporating after the drops are gone.',
+    patch: {
+      latentOn: true,
+      canopyDrag: true,
+      canopyLad: 2,
+      overlay: 2,
+      tAmb: 33,
+      rhAmb: 15,
+      showTrees: true,
+      showDroplets: true,
+      showTracers: true,
+    },
+    emitters: [
+      em('water', 0.8, 0.4, { useFrac: true, angleDeg: 38, spreadDeg: 8, speed: 13, rate: 12000, rMinUm: 30, rMaxUm: 400 }),
+    ],
+  },
+  {
+    id: 'katabatic',
+    label: 'Katabatic drain — cold pool on a slope',
+    hint: 'Terrain on: the spray at the top of a 2 m slope cools the air, and the cold pool drains downhill (to the left) under its own weight.',
+    patch: {
+      latentOn: true,
+      terrain: 'slope',
+      terrainRise: 2,
+      overlay: 2,
+      tAmb: 33,
+      rhAmb: 15,
+      showTracers: true,
+      showTracerStreaks: true,
+      showArrows: false,
+    },
+    emitters: [
+      em('water', 0.86, 0.3, { useFrac: true, angleDeg: 0, spreadDeg: 10, speed: 12, rate: 14000, rMinUm: 30, rMaxUm: 500 }),
+    ],
+  },
+  {
+    id: 'sunny-afternoon',
+    label: 'Sunny afternoon — sun-heated ground vs the downdraft',
+    hint: 'Surface energy balance on: the sun heats the lawn (not the shaded patches under trees and beside houses), thermals rise, and the spray’s cold outflow has to push through them.',
+    patch: {
+      latentOn: true,
+      surfaceEnergy: true,
+      sunFlux: 850,
+      sunAngleDeg: 35,
+      overlay: 2,
+      tAmb: 32,
+      rhAmb: 20,
+      showTracers: true,
+      showTracerStreaks: true,
+      showArrows: false,
+    },
+    emitters: [
+      em('water', LAYOUT.emitterLeft, 0.25, { useFrac: true, angleDeg: 4, spreadDeg: 10, speed: 14, rate: 14000, rMinUm: 30, rMaxUm: 500 }),
     ],
   },
 ];

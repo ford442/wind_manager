@@ -416,6 +416,12 @@
         </div>
 
         <div class="section">
+          <div class="label">Extended physics</div>
+          <!-- Built from the shared schema by src/ui/physicsExtras.ts (README "Extended physics"). -->
+          <div id="extended-physics"></div>
+        </div>
+
+        <div class="section">
           <div class="label">Overlay</div>
           <div class="btn-row">
             <button id="ov-none" title="Hide field overlay — show backyard scene only">None</button>
@@ -510,6 +516,18 @@
           <div class="slider">
             <div class="row"><span>Max droplet radius</span><span id="r-max-val"></span></div>
             <input type="range" id="r-max" min="100" max="1500" step="25" value="800">
+          </div>
+          <div class="slider">
+            <div class="row"><span>Drop-size distribution</span><span id="emit-dist-val"></span></div>
+            <select id="emit-dist" aria-label="Drop-size distribution"></select>
+          </div>
+          <div class="slider">
+            <div class="row"><span id="emit-dscale-label">Median radius</span><span id="emit-dscale-val"></span></div>
+            <input type="range" id="emit-dscale" min="10" max="1200" step="5" value="200">
+          </div>
+          <div class="slider">
+            <div class="row"><span id="emit-dshape-label">Spread σ_g</span><span id="emit-dshape-val"></span></div>
+            <input type="range" id="emit-dshape" min="0.8" max="4" step="0.05" value="2">
           </div>
         </div>
 

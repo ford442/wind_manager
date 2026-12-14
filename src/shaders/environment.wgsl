@@ -85,15 +85,21 @@ struct TreeDef {
 // order, then one trunk per tree. Houses and trunks are drawn from these so
 // what blocks the wind is what is on screen.
 struct SolidDef {
-  a : vec4f, // x0, x1, top (body box: [x0, x1] x [0, top]), kind (0 house, 1 trunk)
+  a : vec4f, // x0, x1, top (body box: [x0, x1] x [base, top]), kind (0 house, 1 trunk)
   b : vec4f, // roof apex x, roof half base, roof height, layout index
+  c : vec4f, // base (the ground under it), unused
 };
+
+// Ground profile samples across the domain (src/sim/terrain.ts terrainProfile).
+const GROUND_SAMPLES : u32 = 128u;
 
 struct SceneLayout {
   trees  : array<TreeDef, N_TREES>,
   houses : array<vec4f, N_HOUSES>, // xFrac, wFrac, hFrac, chimney (0/1)
   clouds : array<vec4f, N_CLOUDS>, // xFrac, yFrac, s, phase
   solids : array<SolidDef, N_SOLIDS>,
+  // Ground height (m) at GROUND_SAMPLES evenly spaced x, four per vec4f.
+  ground : array<vec4f, 32>,
 };
 
 @group(0) @binding(0) var<uniform> E : EnvParams;
@@ -151,6 +157,16 @@ fn ground_moisture(world_x: f32) -> vec3f {
 
 // --- Helpers -----------------------------------------------------------------
 
+// Terrain height (m) under world x (0 on flat ground).
+fn ground_h(world_x: f32) -> f32 {
+  let s = clamp(world_x / E.domain_w * f32(GROUND_SAMPLES) - 0.5, 0.0, f32(GROUND_SAMPLES - 1u));
+  let i0 = u32(floor(s));
+  let i1 = min(i0 + 1u, GROUND_SAMPLES - 1u);
+  let g0 = scene.ground[i0 / 4u][i0 % 4u];
+  let g1 = scene.ground[i1 / 4u][i1 % 4u];
+  return mix(g0, g1, s - f32(i0));
+}
+
 fn has(f: u32) -> bool { return (E.flags & f) != 0u; }
 
 fn px_per_m() -> f32 { return E.canvas_w / E.domain_w; }
@@ -198,7 +214,7 @@ fn blade_def(i: u32) -> Blade {
 // House body from its rasterized solid: centre x (px), ground y (px), w, h (px).
 fn house_px(hi: u32) -> vec4f {
   let sd = scene.solids[hi].a;
-  let ground = world_to_px(vec2f(0.5 * (sd.x + sd.y), 0.0));
+  let ground = world_to_px(vec2f(0.5 * (sd.x + sd.y), scene.solids[hi].c.x));
   let top = world_to_px(vec2f(0.0, sd.z)).y;
   return vec4f(ground, (sd.y - sd.x) * px_per_m(), ground.y - top);
 }
@@ -224,7 +240,7 @@ fn env_update(@builtin(global_invocation_id) gid: vec3u) {
   if (g < N_TREES) {
     let td = scene.trees[g];
     let wx = td.a.x * E.domain_w;
-    let sample_y = td.a.y * td.b.x;
+    let sample_y = scene.solids[N_HOUSES + g].c.x + td.a.y * td.b.x;
     let v = sample_vel(vec2f(wx, sample_y));
     let sway_scale = px_per_m() * 0.11 * td.a.z;
     let wind_x = v.x * 0.82 + v.y * 0.14;
@@ -268,7 +284,7 @@ fn env_update(@builtin(global_invocation_id) gid: vec3u) {
   let bi = g - OBJ_THREADS;
   if (bi >= E.n_blades || bi >= MAX_BLADES) { return; }
   let b = blade_def(bi);
-  let vx = sample_vel(vec2f(b.x, 0.05)).x;
+  let vx = sample_vel(vec2f(b.x, ground_h(b.x) + 0.05)).x;
   let goal = clamp(vx * 18.0, -1.15, 1.15) + sin(time * 2.1 + b.phase) * 0.04;
   let step = min(1.0, E.grass_resp * dt);
   let k = S_BLADE + bi;
@@ -315,6 +331,15 @@ fn fs_env_backdrop(in: BackOut) -> @location(0) vec4f {
 
   if (y < ground_y + H * 0.05) {
     c = over(c, sky_color(y, ground_y), E.sky_alpha);
+  }
+
+  // Terrain: earth under the ground line, a grass edge along it.
+  let wx = x / E.canvas_w * E.domain_w;
+  let wy = (1.0 - y / H) * E.domain_h;
+  let gh = ground_h(wx);
+  if (gh > 0.0 && wy < gh) {
+    let depth = (gh - wy) * px_per_m();
+    c = over(c, mix(rgb(0x3f6212u), rgb(0x3b2f22u), smoothstep(2.0, 10.0, depth)), 0.95);
   }
 
   if (y >= ground_y) {
@@ -505,7 +530,7 @@ fn tree_px(ti: u32) -> TreePx {
   let td = scene.trees[ti];
   var o : TreePx;
   // Rooted on the trunk's rasterized column (snapped to the sim grid).
-  o.ground = world_to_px(vec2f(scene.solids[N_HOUSES + ti].b.x, 0.0));
+  o.ground = world_to_px(vec2f(scene.solids[N_HOUSES + ti].b.x, scene.solids[N_HOUSES + ti].c.x));
   o.h_px = (td.a.y / E.domain_h) * E.canvas_h * td.a.z;
   o.trunk = state[S_TREE + ti * 2u];
   o.foliage = state[S_TREE + ti * 2u + 1u];
@@ -689,7 +714,7 @@ fn blade_stroke(bi: u32) -> Stroke {
   if (!has(F_GRASS) || bi >= E.n_blades || bi >= MAX_BLADES) { return no_stroke(); }
   let b = blade_def(bi);
   let angle = state[S_BLADE + bi];
-  let base = world_to_px(vec2f(b.x, 0.0));
+  let base = world_to_px(vec2f(b.x, ground_h(b.x)));
   let len = b.height * E.canvas_h;
   let bend = sin(angle) * len;
   return Stroke(

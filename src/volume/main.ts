@@ -6,6 +6,7 @@ import { compileShaderModule } from '../gpu/shader';
 import { voxelizeModule } from '../shaders/modules';
 import { YardCamera, combineInputs, gamepadInput, keyboardInput, type CameraInput } from './camera';
 import { createVolumeFields, type VolumeFields } from './fields';
+import type { VolCrown } from './cellData';
 import {
   VOLUME_GRIDS, checkVolumeBuffers, formatBytes, gridById, largestVolumeBuffer, spacing, volumeBufferTable,
 } from './grid';
@@ -20,6 +21,8 @@ import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
 import { formatPhysics, physicsRange } from '../ui/physicsRange';
+import { buildPhysicsExtras } from '../ui/physicsExtras';
+import { DIST_LABEL, DROP_SIZE_DISTS, clampDropSize, isDropSizeDist, sauterRadius } from '../physics/dropsize';
 
 /**
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
@@ -105,13 +108,17 @@ async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, param
   for (const w of yard.warnings) console.warn(`[yard asset] ${w}`);
   const spec = voxelizeModule();
   const voxelizer = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
-  const fields = createVolumeFields(device, params);
+  const fields = createVolumeFields(device, params, yardCrowns(yard));
   fields.setMask(device.queue, await voxelizer.run(fields.solid, fields.grid, spacing(fields.grid), params.solidObstacles));
   const sim = await createVolumeSim(device, fields);
   const renderer = await createYardRenderer(device, format, yard);
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
   return { device, fields, sim, renderer, probe, voxelizer, yard };
 }
+
+/** The yard trees' crowns, as leaf area for the canopy terms. */
+const yardCrowns = (yard: YardScene): VolCrown[] =>
+  yard.trees.map((t) => ({ centre: t.crown, radius: t.crownRadius }));
 
 function destroyVolumeGpu(r: VolumeGpu): void {
   r.fields.destroy();
@@ -218,7 +225,7 @@ function main(): void {
     }
     r.fields.destroy();
     r.probe.destroy();
-    r.fields = createVolumeFields(r.device, params);
+    r.fields = createVolumeFields(r.device, params, yardCrowns(r.yard));
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
     r.sim.setFields(r.fields);
     void applySolids();
@@ -465,6 +472,8 @@ function main(): void {
     bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
     bindSelect('side-field', () => params.sideField, (v) => { params.sideField = v; }),
+    // Canopy, sun and terrain changes reach the GPU at the next frame (VolumeFields.sync).
+    buildPhysicsExtras($('extended-physics'), params, 'volume'),
   ];
 
   $('load-preset').addEventListener('click', () => applyPreset(presetSel.value));
@@ -517,6 +526,7 @@ function main(): void {
       flow.textContent = `Water flow ≈ ${waterFlowGs(em).toFixed(0)} g/s (${(waterFlowGs(em) * 0.06).toFixed(1)} L/min)`;
       host.append(flow);
     }
+    if (em.type === 'water') renderDropSizeFields(host, em);
     for (const [key, label, min, max, step] of EMITTER_FIELDS) {
       if (em.type === 'air' && (key === 'dropsPerParcel' || key === 'rMinUm' || key === 'rMaxUm')) continue;
       const row = document.createElement('label');
@@ -534,6 +544,48 @@ function main(): void {
       row.append(input);
       host.append(row);
     }
+  }
+
+  /** Drop-size distribution of a hose: kind, then its scale and shape (src/physics/dropsize.ts). */
+  function renderDropSizeFields(host: HTMLElement, em: VolumeEmitter): void {
+    const row = document.createElement('label');
+    row.className = 'row';
+    row.textContent = 'drop sizes ';
+    const sel = document.createElement('select');
+    for (const d of DROP_SIZE_DISTS) sel.add(new Option(DIST_LABEL[d], d));
+    sel.value = em.dist;
+    sel.addEventListener('change', () => {
+      if (isDropSizeDist(sel.value)) em.dist = sel.value;
+      clampDropSize(em);
+      syncUi();
+    });
+    row.append(sel);
+    host.append(row);
+    if (em.dist === 'loguniform') return;
+    const rr = em.dist === 'rosin-rammler';
+    const fields: [('dScaleUm' | 'dShape'), string, number][] = [
+      ['dScaleUm', rr ? 'characteristic radius X (µm)' : 'median radius (µm)', 5],
+      ['dShape', rr ? 'spread n' : 'spread σ_g', 0.05],
+    ];
+    for (const [key, label, step] of fields) {
+      const r = document.createElement('label');
+      r.className = 'row';
+      r.textContent = label;
+      const input = document.createElement('input');
+      input.type = 'number';
+      Object.assign(input, { step, value: String(Number(em[key]).toFixed(step < 1 ? 2 : 0)) });
+      input.addEventListener('change', () => {
+        em[key] = Number(input.value);
+        clampDropSize(em);
+        syncUi();
+      });
+      r.append(input);
+      host.append(r);
+    }
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = `Sauter mean radius r₃₂ ≈ ${(sauterRadius(em) * 1e6).toFixed(0)} µm`;
+    host.append(hint);
   }
 
   function renderBufferTable(): void {

@@ -15,6 +15,8 @@
     "check:wgsl": "node scripts/validate-wgsl.mjs",
     "check:volume": "node scripts/volume-acceptance.mjs",
     "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure",
+    "build:ref-wasm": "emcmake cmake -S ref -B build/ref-wasm -DCMAKE_BUILD_TYPE=Release && cmake --build build/ref-wasm",
+    "check:ref:wasm": "npm run build:ref-wasm && ctest --test-dir build/ref-wasm --output-on-failure && WIND_REF_WASM=require vitest run test/ref",
     "parity": "node scripts/parity.mjs",
     "build:yard": "node scripts/build-yard-asset.mjs"
   },

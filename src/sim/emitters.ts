@@ -1,4 +1,6 @@
 import type { Params } from './params';
+import { DROP_SIZE_DEFAULTS, type DropSizeDist } from '../physics/dropsize';
+import { groundHeightAt, terrainRows } from './terrain';
 
 export type EmitterType = 'water' | 'air';
 
@@ -15,6 +17,12 @@ export interface Emitter {
   rate: number;
   rMinUm: number;
   rMaxUm: number;
+  /** Drop-size distribution over [rMinUm, rMaxUm] (src/physics/dropsize.ts). */
+  dist: DropSizeDist;
+  /** Log-normal median / Rosin–Rammler characteristic radius (µm). */
+  dScaleUm: number;
+  /** Log-normal σ_g / Rosin–Rammler spread n. */
+  dShape: number;
 }
 
 let nextId = 1;
@@ -36,6 +44,9 @@ export function createEmitter(
     rate: type === 'water' ? 6000 : 5000,
     rMinUm: 50,
     rMaxUm: 800,
+    dist: DROP_SIZE_DEFAULTS.dist,
+    dScaleUm: DROP_SIZE_DEFAULTS.dScaleUm,
+    dShape: DROP_SIZE_DEFAULTS.dShape,
     ...partial,
   };
 }
@@ -102,10 +113,18 @@ export function emitterPositionBounds(p: Params): {
   return { xMin: m, xMax: p.domainW - m, yMin: m, yMax: p.domainH - m };
 }
 
-export function clampEmitterPosition(em: Emitter, p: Params): void {
+/** Keep the nozzle in the domain and above the ground (terrain included). */
+export function clampEmitterPosition(em: Emitter, p: Params, rows = terrainRows(p)): void {
   const { xMin, xMax, yMin, yMax } = emitterPositionBounds(p);
   em.x = Math.max(xMin, Math.min(xMax, em.x));
-  em.y = Math.max(yMin, Math.min(yMax, em.y));
+  const ground = groundHeightAt({ nx: p.nx, h: p.domainW / p.nx, terrain: rows }, em.x);
+  em.y = Math.max(yMin + ground, Math.min(yMax, em.y));
+}
+
+/** Re-seat every emitter after the ground or domain changed. */
+export function clampAllEmitters(p: Params): void {
+  const rows = terrainRows(p);
+  for (const em of p.emitters) clampEmitterPosition(em, p, rows);
 }
 
 export function emitDirection(em: Emitter): [number, number] {

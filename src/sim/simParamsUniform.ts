@@ -1,11 +1,14 @@
 import { cellSize, type Params } from './params';
-import { writePhysicsUniform } from '../physics/params';
+import { PHYSICS_EXT_LAYOUT, writePhysicsUniform } from '../physics/params';
 import { MAX_EMITTERS, type Emitter } from './emitters';
+import { DIST_CODE, truncationBounds } from '../physics/dropsize';
 import type { UniformWriter } from './uniformWriter';
 
 /**
  * GPU uniform `Params` — global per-substep values shared by every sim kernel.
- * Must match `struct Params` in `src/shaders/dim2.wgsl`. Total **64 bytes**.
+ * Must match `struct Params` in `src/shaders/dim2.wgsl`. Total **96 bytes**:
+ * the slice's 64-byte core, then the extended-physics block both apps share
+ * (`PHYSICS_EXT_LAYOUT` in src/physics/params.ts, offsets 64–95).
  *
  * | Offset | WGSL field     | Type | CPU source                          |
  * |-------:|----------------|------|-------------------------------------|
@@ -23,6 +26,7 @@ import type { UniformWriter } from './uniformWriter';
  * |     44 | damp           | f32  | `params.damp`                       |
  * |     48 | emitter_count  | u32  | live entries in the emitter array   |
  * |  52–63 | _pad           |      |                                     |
+ * |  64–95 | les_cs … _ext2 | f32  | `PHYSICS_EXT_LAYOUT` (`physicsCoefficients`) |
  */
 export const SIM_PARAMS_LAYOUT = {
   nx: 0,
@@ -38,12 +42,13 @@ export const SIM_PARAMS_LAYOUT = {
   relax: 40,
   damp: 44,
   emitterCount: 48,
-  BYTE_LENGTH: 64,
+  ...PHYSICS_EXT_LAYOUT,
+  BYTE_LENGTH: PHYSICS_EXT_LAYOUT.END,
 } as const;
 
 /**
  * One element of `E : array<Emitter, MAX_EMITTERS>` in `droplets.wgsl` (`struct Emitter` in `dim2.wgsl`).
- * Stride **48 bytes** (uniform array stride must be a multiple of 16).
+ * Stride **64 bytes** (uniform array stride must be a multiple of 16).
  *
  * | Offset | WGSL field | Type | CPU source                         |
  * |-------:|------------|------|------------------------------------|
@@ -57,7 +62,12 @@ export const SIM_PARAMS_LAYOUT = {
  * |     28 | r_min      | f32  | `emitter.rMinUm * 1e-6` (m)        |
  * |     32 | r_max      | f32  | `emitter.rMaxUm * 1e-6` (m)        |
  * |     36 | seed       | u32  | per-emitter RNG seed               |
- * |  40–47 | _pad       |      |                                    |
+ * |     40 | dist       | u32  | `DIST_CODE[emitter.dist]`          |
+ * |     44 | d_scale    | f32  | `emitter.dScaleUm * 1e-6` (m)      |
+ * |     48 | d_shape    | f32  | `emitter.dShape`                   |
+ * |     52 | u_lo       | f32  | `truncationBounds(emitter).uLo`    |
+ * |     56 | u_hi       | f32  | `truncationBounds(emitter).uHi`    |
+ * |  60–63 | _pad       |      |                                    |
  */
 export const EMITTER_PARAMS_LAYOUT = {
   x: 0,
@@ -70,7 +80,12 @@ export const EMITTER_PARAMS_LAYOUT = {
   rMin: 28,
   rMax: 32,
   seed: 36,
-  STRIDE: 48,
+  dist: 40,
+  dScale: 44,
+  dShape: 48,
+  uLo: 52,
+  uHi: 56,
+  STRIDE: 64,
 } as const;
 
 export const EMITTER_ARRAY_BYTES = MAX_EMITTERS * EMITTER_PARAMS_LAYOUT.STRIDE;
@@ -131,6 +146,12 @@ export function packEmitterParams(w: UniformWriter, base: number, d: EmitterDisp
   w.f32(base + L.rMin, em.rMinUm * 1e-6);
   w.f32(base + L.rMax, em.rMaxUm * 1e-6);
   w.u32(base + L.seed, d.seed);
+  const b = truncationBounds(em);
+  w.u32(base + L.dist, DIST_CODE[em.dist]);
+  w.f32(base + L.dScale, em.dScaleUm * 1e-6);
+  w.f32(base + L.dShape, em.dShape);
+  w.f32(base + L.uLo, b.uLo);
+  w.f32(base + L.uHi, b.uHi);
 }
 
 /** Pack one substep slot (params + emitter array) at `slotBase` in `w`. */

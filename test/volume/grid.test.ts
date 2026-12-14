@@ -82,8 +82,12 @@ describe('volumeBufferTable', () => {
     expect(row('vel0').bytes).toBe(n * VOL_BYTES.vel);
     expect(row('T0').bytes).toBe(n * VOL_BYTES.scalar);
     expect(row('droplets').bytes).toBe(VOLUME_MAX_DROPLETS * VOL_BYTES.droplet);
-    // The wet map is per floor cell.
-    expect(row('wet').count).toBe(yard.nx * yard.nz);
+    // Wetness and skin temperature per floor cell, canopy water per cell.
+    expect(row('wet').count).toBe(2 * yard.nx * yard.nz + n);
+    // The mask, leaf area per cell, sunlight and ground row per floor cell.
+    expect(row('solid').count).toBe(2 * n + 2 * yard.nx * yard.nz);
+    expect(row('turb').bytes).toBe(n * VOL_BYTES.turb);
+    expect(row('coalescence partners').count).toBe(VOLUME_MAX_DROPLETS);
   });
 
   it('lists a graph and fields row for each pressure level', () => {

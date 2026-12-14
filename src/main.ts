@@ -15,6 +15,7 @@ import { setupPresets } from './ui/presets';
 import { setupAdvanced } from './ui/advanced';
 import { setupEmitterInteraction } from './ui/emitter';
 import { setupEmitterPanel, syncEmitterPanelUI } from './ui/emitterPanel';
+import { setupSliceExtras } from './ui/sliceExtras';
 import { setupBurst, syncBurstUI } from './ui/burst';
 import { setupShare } from './ui/share';
 import { setupHelp } from './ui/help';
@@ -173,6 +174,11 @@ function main(): void {
     },
   });
   setupEmitterPanel(params);
+  // Terrain, sun and canopy changes reach the GPU at the next frame (Fields.sync).
+  setupSliceExtras(params, () => {
+    syncEmitterPanelUI(params);
+    share.notifyChange();
+  });
   setupBurst(params);
   setupHelp();
   setupEmitterInteraction(canvas, params, () => {

@@ -6,6 +6,8 @@ export interface Droplets {
   max: number;
   pool: GPUBuffer;
   counter: GPUBuffer;
+  /** One u32 per drop: its coalescence partner (coalesce.wgsl). */
+  partner: GPUBuffer;
   reset: (queue: GPUQueue) => void;
   destroy: () => void;
 }
@@ -16,6 +18,7 @@ export function createDroplets(device: GPUDevice, p: Params): Droplets {
   const max = p.maxDroplets;
   const pool = device.createBuffer({ size: max * DROPLET_STRIDE, usage });
   const counter = device.createBuffer({ size: 4, usage });
+  const partner = device.createBuffer({ size: max * 4, usage });
 
   const reset = (queue: GPUQueue): void => {
     queue.writeBuffer(pool, 0, new ArrayBuffer(max * DROPLET_STRIDE));
@@ -26,10 +29,12 @@ export function createDroplets(device: GPUDevice, p: Params): Droplets {
     max,
     pool,
     counter,
+    partner,
     reset,
     destroy() {
       pool.destroy();
       counter.destroy();
+      partner.destroy();
     },
   };
 }

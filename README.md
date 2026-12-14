@@ -42,6 +42,8 @@ npm run dev
 | `npm run verify` | Lint + typecheck + tests + production build (pre-push / CI) |
 | `npm run check:wgsl` | Validate every concatenated shader module with Naga (needs `naga`, see below) |
 | `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` + a C++17 compiler) |
+| `npm run build:ref-wasm` | Build the C++ reference to WebAssembly (needs [Emscripten](https://emscripten.org/): `emcmake` on the `PATH`); `npm test` then also runs the goldens against it |
+| `npm run check:ref:wasm` | `build:ref-wasm`, the C++ test under Node, and the golden table in Vitest against the WASM build (fails if it is missing) |
 | `npm run check:volume` | Headless acceptance run of the yard volume in Chromium + WebGPU (needs Playwright; see [Yard volume](#yard-volume-volumehtml)) |
 | `npm run build:yard` | Rebuild `public/models/yard.glb` (houses, fence, trees, colliders) from the shared layout |
 | `npm run parity` | Capture what both apps compute on a revision, and compare two captures (needs Playwright; see [Solver parity](#solver-parity-npm-run-parity)) |
@@ -56,13 +58,13 @@ npm run verify
 
 This runs ESLint (`eslint.config.js`), TypeScript checking (`tsconfig.json`: `strict` plus `noUncheckedIndexedAccess`, `noImplicitOverride`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`), the Vitest suite and the Vite production build.
 
-The CPU numerical checks of the pressure solvers live in the Vitest suite: `test/sim/pressure.test.ts` (operator `A = GᵀG`, Galerkin levels, wall constraints, V-cycle vs. the old 30-iteration Jacobi solve) and `test/volume/pressure.test.ts` (the yard volume's operator, levels and V-cycle settings, including the constants its variant compiles into `pressure.wgsl`). Beside them are tests for the shared solver build (`test/solver/`: variant preludes, the shader module manifest, the pass scheduler), the physics schema (`test/physics/`), the GPU app lifecycle and device-loss recovery (`test/gpu/app.test.ts`, against a fake device), `sim/params`, `sim/state` (JSON and URL-hash round trips), `sim/advanced` and `sim/presets` clamping, `volume/grid` buffer tables and `volume/camera` matrices.
+The CPU numerical checks of the pressure solvers live in the Vitest suite: `test/sim/pressure.test.ts` (operator `A = GᵀG`, Galerkin levels, wall constraints, V-cycle vs. the old 30-iteration Jacobi solve) and `test/volume/pressure.test.ts` (the yard volume's operator, levels and V-cycle settings, including the constants its variant compiles into `pressure.wgsl`). Beside them are tests for the shared solver build (`test/solver/`: variant preludes, the shader module manifest, the pass scheduler), the physics schema and the CPU twins of the extended physics (`test/physics/`), the C++ golden table run against those twins and, when built, the WebAssembly reference (`test/ref/goldens.test.ts`), the GPU app lifecycle and device-loss recovery (`test/gpu/app.test.ts`, against a fake device), `sim/params`, `sim/state` (JSON and URL-hash round trips), `sim/advanced` and `sim/presets` clamping, `volume/grid` buffer tables and `volume/camera` matrices.
 
-`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref` in its `ref` job, on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/solver/`, `src/physics/`, or `ref/`, and a parity capture (below) before one that changes what the solver records.
+`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref` and `check:ref:wasm` in its `ref` job (which also re-derives the golden table and fails if it differs from the committed one), on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/solver/`, `src/physics/`, or `ref/`, and a parity capture (below) before one that changes what the solver records.
 
 #### Shader validation (`npm run check:wgsl`)
 
-No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is eighteen modules: the five solver stages for **both** variants (slice and volume), the tracers, the environment, the slice renderer, and the yard's simulation, mist, scene, post and voxelization modules. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
+No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is twenty modules: the six solver stages (the five below plus `coalesce`) for **both** variants (slice and volume), the tracers, the environment, the slice renderer, and the yard's simulation, mist, scene, post and voxelization modules. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
 
 ```bash
 cargo install naga-cli --version 30.0.2 --locked   # once; or set NAGA=/path/to/naga
@@ -73,9 +75,15 @@ Naga is not Tint (Chrome's compiler), so a pass means "Naga accepts it", which a
 
 #### C++ scalar reference (`npm run check:ref`)
 
-The solver stays in WGSL on the GPU. `ref/` is not a second simulator: it restates only the closed-form scalars documented below (`q_sat`, virtual temperature, one d² radius step and the mass it implies, and the latent `ΔT`), in one translation unit, and pins them to golden values for dry 30 °C air (20 % RH) and a 100 µm drop, with latent heat on and off. The golden values were derived independently at 50-digit precision, and the relative tolerance is `1e-9`: tight enough to catch a transposed digit in a constant, loose enough to ignore compiler differences.
+The solver stays in WGSL on the GPU. `ref/` is not a second simulator: it restates only the closed-form scalars documented below, in one translation unit: `q_sat`, virtual temperature, one d² radius step and the mass it implies, the latent `ΔT`, and every closed-form term of the [extended physics](#extended-physics) (Smagorinsky ν_t for a given strain, its stability limit, the vorticity-confinement force, the slice's terrain profiles, canopy drag and interception, wet-leaf evaporation, the drop-size quantiles and moments, the coalescence kernel and probability, and the ground skin's energy balance). The scenario is dry 30 °C air (20 % RH), the slice's cell and substep, and a 100 µm drop, with latent heat on and off.
 
-`scripts/check-ref-parity.mjs` stops `ref/` from drifting away from the code it mirrors: the constants in `ref/wind_ref.hpp` must equal those in `common.wgsl`; the pinned formulas must still appear verbatim in `common.wgsl`, `droplets.wgsl`, `solver.wgsl`, `src/physics/params.ts` and this README; and the test's scenario (`SCENARIO_*` in `ref/wind_ref_test.cpp`: ambient T and RH, dt, cell size) must be the slice's defaults, read from the physics schema itself. If it fires after an intentional change, update `ref/`, re-derive the golden values in `ref/wind_ref_test.cpp`, then update the pin.
+The golden values live in one table, `ref/goldens.inc` (one `G(label, fn, want, rel_tol, args…)` line per case, 120 cases), generated by `ref/derive_goldens.py`: a 50-digit [mpmath](https://mpmath.org/) evaluation of each formula, written there from scratch and never calling `ref/`. The relative tolerance is `1e-9`: tight enough to catch a transposed digit in a constant, loose enough to ignore compiler differences. Three implementations run that same table:
+
+- **C++, native**: `ref/wind_ref_test.cpp` expands it against the flat C API `ref/wind_ref_c.h` (`check:ref`).
+- **C++, WebAssembly**: `npm run build:ref-wasm` compiles `ref/` with Emscripten (`emcmake cmake`) into one self-contained ES module, `build/ref-wasm/wind_ref.mjs`; `test/ref/goldens.test.ts` loads it in Vitest and runs every golden. The C++ test also runs under Node there (`ctest`).
+- **TypeScript**: the same Vitest file runs every golden against the CPU twins in `src/physics/` (and `terrainHeight` in `src/sim/terrain.ts`) on every `npm test`, WASM or not.
+
+`scripts/check-ref-parity.mjs` stops `ref/` from drifting away from the code it mirrors: the constants in `ref/wind_ref.hpp` must equal those in `common.wgsl`, and so must the `PHYS` table of the TypeScript twins (`src/physics/constants.ts`); the pinned formulas must still appear verbatim in the shaders, the twins and this README; and the test's scenario (`SCENARIO_*` in `ref/wind_ref_test.cpp`: ambient T and RH, dt, cell size) must be the slice's defaults, read from the physics schema itself. If it fires after an intentional change, update `ref/`, change the formula in `ref/derive_goldens.py` and re-run it (`python3 ref/derive_goldens.py`, needs `pip install mpmath`), then update the pin.
 
 #### Solver parity (`npm run parity`)
 
@@ -150,7 +158,7 @@ The status panel reports **Max |div u|** in s⁻¹ from the final velocity field
 
 ### Solid obstacles
 
-Houses and tree trunks from the shared backyard layout (`src/render/sceneData.ts`) are **solid**. On every reset (and when the domain, grid or the **Obstacles** toggle changes) `src/sim/solids.ts` rasterizes them into one per-cell mask (`Fields.solid`): each house is a box plus its stepped roof triangle, each trunk a narrow column up to half the tree height. Foliage stays porous (not modeled). The stylized scene draws houses and trunks from the same snapped boxes, so a house that blocks the wind sits on exactly the cells that block it; the field overlays hatch solid cells.
+Houses and tree trunks from the shared backyard layout (`src/render/sceneData.ts`) are **solid**. On every reset (and when the domain, grid or the **Obstacles** toggle changes) `src/sim/solids.ts` rasterizes them into one per-cell mask (`Fields.solid`): each house is a box plus its stepped roof triangle, each trunk a narrow column up to half the tree height. Foliage is porous: with **Canopy drag** on it slows the air, catches spray and holds water (see [Extended physics](#extended-physics)); with **Terrain** on, the ground profile joins the same mask. The stylized scene draws houses and trunks from the same snapped boxes, so a house that blocks the wind sits on exactly the cells that block it; the field overlays hatch solid cells.
 
 - **Walls**: velocity inside a solid is zero, and a fluid cell next to a solid face has zero wall-normal velocity. The floor (`j = 0`) stays a no-through floor.
 - **Pressure**: solid cells are not pressure unknowns. Gradient rows normal to solid faces are disabled, and every multigrid level respects that connectivity. Velocity inside a solid stays zero.
@@ -197,11 +205,117 @@ Semi-implicit Stokes drag with Reynolds correction. Droplets feel gravity and in
 - Fixed-point atomic accumulation for GPU scatter deposits
 - Default grid: 512×128 over a 32 m × 8 m domain (~62 mm cells)
 
+### Extended physics
+
+These optional terms close the gaps that matter most for the downdraft story: the gust front's eddies, the spray's spread of drop sizes, drops merging, trees that the air has to push through, sloping ground, and a sun-heated afternoon the downdraft has to fight. Each one is a toggle under **Extended physics** (the slice's right panel, the volume's own panel) and is **off by default**: a saved state, link or preset that does not name it runs exactly as before, because a term that is off records no pass and each kernel branch it adds tests a coefficient that is then 0. Each term has a CPU twin in `src/physics/` (unit-tested), golden values in `ref/` (see [C++ scalar reference](#c-scalar-reference-npm-run-checkref)) and a preset that shows it.
+
+| Term | Toggle (coefficients) | Where | Presets |
+|---|---|---|---|
+| Smagorinsky LES | **Smagorinsky LES** (C_s) | `eddy_viscosity` pass + diffusion in `advect` (`advect.wgsl`) | *LES outflow front*; volume: *Hose with Smagorinsky LES (eddy mixing)* |
+| Vorticity confinement | **Vorticity confinement (non-physical)** (ε) | `advect` | *Vorticity confinement (non-physical visual knob)* |
+| Drop-size distribution | per water emitter: **Size distribution** (scale, shape) | `emit` (`sample_radius`, `droplets.wgsl`) | *Drop-size sorting*; volume: *Fine Rosin–Rammler mist with coalescence* |
+| Collision–coalescence | **Collision–coalescence** (E) | `coal_clear`, `coal_pair`, `coal_collide` (`coalesce.wgsl`) | *Collision–coalescence*; volume: the mist preset |
+| Canopy | **Canopy drag** (C_d, LAD) | drag in `buoyancy`, interception in `update`, `canopy_evaporate` (`apply_scatter.wgsl`) | *100 ft tree shake*, *Spray into the canopy*; volume: *Hose through the hero crown* |
+| Terrain (slice) | **Terrain** (flat, slope, hill, valley; rise) | solid mask (`src/sim/terrain.ts`, `solids.ts`) | *Katabatic drain* |
+| Surface energy balance | **Sun-heated ground** (S; slice: sun angle, volume: the sun's elevation and azimuth) | `surface_energy` (`apply_scatter.wgsl`), insolation on the CPU (`src/physics/cellData.ts`) | *Sunny afternoon*; volume: *Sunny afternoon: sun-heated lawn vs the hose* |
+
+#### Turbulence: Smagorinsky eddy viscosity
+
+```
+ν_t = (C_s Δ)² |S|,   |S| = √(2 S_ij S_ij),   S_ij = ½ (∂u_i/∂x_j + ∂u_j/∂x_i),   Δ = (Π h_a)^(1/DIM)
+∂u/∂t += ∇·(ν_t ∇u),   ∂T/∂t += ∇·(ν_t/Pr_t ∇T),   ∂q/∂t += ∇·(ν_t/Pr_t ∇q),   Pr_t = 0.7
+```
+
+One extra pass per substep (`eddy_viscosity`) computes ν_t in every cell from centred velocity differences (zero velocity inside solids, zero gradient across the domain edge) into the `turb` buffer. `advect` then adds the explicit eddy diffusion to the advected u, T and q: the viscosity of a face is the mean of its two cells; solid faces are no-slip for u and carry no flux of T or q; the domain edges carry none. Explicit diffusion is stable only while `dt · ν · Σ 1/h²` stays below ½, so ν_t is capped at `NU_T_CFL / (dt Σ 1/h²)` (NU_T_CFL = 0.3; 0.07 m²/s on the slice's default grid). C_s defaults to Lilly's 0.17 (range 0.05–0.3). The semi-Lagrangian step's own numerical diffusion is still there; the eddy viscosity adds the physical, shear-dependent mixing on top of it, strongest in the spray jet and the head of the outflow. What that does, measured on the slice (*LES outflow front*, 5 s, LES on vs off): the flow's kinetic energy drops 24 % and its enstrophy 23 %, and the cold core is diluted by entrained warm air (coldest cell 33.05 °C instead of 32.36 °C at 34 °C ambient). A closure removes energy, so it does not by itself make the front roll up into billows: at 6 cm cells the resolved eddies are limited by the advection scheme, and a less diffusive one (MacCormack / BFECC) would be the next step for that. Not modelled: wall damping (van Driest) or a dynamic C_s, so the first cell over the ground is a little over-diffused.
+
+#### Vorticity confinement (non-physical)
+
+```
+f = ε Δ (N × ω),   N = ∇|ω| / |∇|ω||,   ω = ∇ × u
+```
+
+**This is a visual knob, not physics**, and is labelled so wherever it appears. It re-injects the small eddies the semi-Lagrangian step smears out (Fedkiw et al. 2001): it adds energy that no physical process supplies. Use it to make a coarse run look livelier; do not read gust speeds off a run with it on. |ω| is stored by the `eddy_viscosity` pass (`turb.y`), so the force needs no extra pass.
+
+#### Droplet size distribution
+
+Each water emitter samples drop radii from its own distribution, by inverse CDF:
+
+```
+log-uniform:     r = r_min · (r_max / r_min)^U                  (the original sampler, unchanged)
+log-normal:      r = r_med · σ_g^Φ⁻¹(U′)
+Rosin–Rammler:   r = X · (−ln(1 − U′))^(1/n),   F(r) = 1 − exp(−(r/X)^n)
+U′ = F(r_min) + (F(r_max) − F(r_min)) · U
+```
+
+U is uniform; mapping it onto `[F(r_min), F(r_max)]` truncates the distribution to the emitter's radius range without rejection, so a drop costs one quantile. The CPU computes the two bounds (`truncationBounds`); Φ⁻¹ on the GPU is Giles' single-precision erf⁻¹ polynomial (within 1e-7 of the exact function; `ref/` checks both). The untruncated moments are closed-form,
+
+```
+log-normal:      E[r^k] = r_med^k · exp(k² ln²σ_g / 2)
+Rosin–Rammler:   E[r^k] = X^k · Γ(1 + k/n)
+```
+
+and the emitter panel shows the Sauter radius r₃₂ = E[r³] / E[r²] of what the emitter actually sprays (truncated, by quadrature of the sampler, which also gives the water flow readout its mean drop mass). Size sorting is not coded anywhere: drag goes as r², weight as r³, so in a crosswind the large drops of a broad spectrum fall out near the nozzle while the small ones drift downwind and evaporate there. Defaults keep the log-uniform sampler.
+
+#### Collision–coalescence
+
+The super-droplet method (Shima et al. 2009), one random pairing per cell and substep:
+
+```
+K = E · π (r₁ + r₂)² · |v₁ − v₂|                       collision kernel (swept volume × efficiency E)
+p = ξ_j K dt / ΔV · [n (n − 1) / 2] / ⌊n/2⌋               probability for one sampled pair of the n drops in a cell
+γ = min(⌊p⌋ + [u < p − ⌊p⌋], ⌊ξ_j / ξ_k⌋)                coalescences (ξ: real drops per parcel, ξ_j ≥ ξ_k)
+r′ = (γ r_j³ + r_k³)^(1/3)                                merged radius; mass and momentum are conserved
+```
+
+`coal_clear` empties one slot per cell; `coal_pair` lets each drop either park in its cell's slot or take the drop already parked there (compare-and-swap), which makes ⌊n/2⌋ disjoint random pairs; `coal_collide` applies the update. In the slice every drop is one real drop, so a coalescence merges two drops into one; in the volume each parcel carries `dropsPerParcel` drops, and each drop of the parcel with fewer drops absorbs γ drops of the other parcel. Pairs form in whatever order the GPU schedules them, so runs with coalescence on are not bit-reproducible (the parity presets leave it off). Not modelled: breakup, and E's dependence on the two sizes (one E for all pairs).
+
+#### Canopy drag, interception and wet leaves
+
+Tree crowns get a leaf area density LAD (m²/m³, the **Leaf area density** slider): ellipses around each crown in the slice, spheres at each crown of the glTF yard in the volume. LAD lives in the static cell data after the solid mask. Then, in crown cells:
+
+```
+F = −C_d · LAD · |u| u                             porous drag, applied as u ← u / (1 + dt · C_d · LAD · |u|)
+P = 1 − exp(−G · LAD · |v| dt)                     chance that leaves catch a drop in dt (G = 0.5)
+W ≤ W_max = 0.2 kg/m² · LAD                        water held per m³ of crown; the excess drips off
+g_v = 0.0071 · √(max(|u|, 0.1 m/s) / 0.05 m)       leaf boundary-layer conductance for vapour (m/s)
+Δq = (q_sat(T) − q) · (1 − exp(−LAD · g_v · f_wet · dt)),   f_wet = (W / W_max)^(2/3),   ΔT = −L_v Δq / c_p
+```
+
+The semi-implicit drag slows the air through a crown however dense it is, but cannot reverse it. A caught drop's water joins the leaf film (one value per cell, kg/m³; at most what that cell's leaves hold) and the drop dies; `canopy_evaporate` dries the film into its cell with latent cooling, so a wetted crown keeps cooling the air after the spray stops. **100 ft tree shake** now runs with canopy drag on, so the outflow has to move air through the foliage rather than past a picture of it. Not modelled: the drag on the trunks' upwind wake (trunks are solid), leaf flutter feeding back on the flow, and the water that drips off (it is not tracked).
+
+#### Terrain (slice)
+
+```
+slope:   z(x) = H · clamp((x/W − 0.1) / 0.8, 0, 1)
+hill:    z(x) = H · (1 − smoothstep(|x/W − 0.5| / 0.35))
+valley:  z(x) = H · smoothstep(|x/W − 0.5| / 0.35)
+```
+
+The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (mask value `TERRAIN_ID + 1`). The pressure solve, the walls, advection, tracers and spray therefore treat it like any solid; houses and trunks stand on it, emitters are kept above it, drops that hit it splash on the column's own ground row, and the scene draws it as earth. The four edge columns stay level, so the open side boundaries never copy from a terrain cell. There is no katabatic force: cold air on a slope is denser than the air beside it at the same height, so buoyancy and the pressure solve drain it downhill on their own. Limits: the ground is a staircase of 6 cm steps, which adds some form drag to the drainage flow; the yard volume stays flat (its glTF lawn is flat).
+
+#### Surface energy balance (sun-heated ground)
+
+A thin ground skin per floor column (slice) or floor cell (volume), with its temperature T_s in the `wet` buffer:
+
+```
+C dT_s/dt = SW − LW − H − G − L_v E
+SW = (1 − α) (S cos i · τ + f_dif · S · sin e)
+LW = ε σ (T_s⁴ − (T_amb − ΔT_sky)⁴)
+H  = (h_free + h_forced |u|) (T_s − T_air)
+G  = λ (T_s − T_amb)
+E  = ρ v_e w (q_sat(T_s) − q_air)⁺
+```
+
+with α = 0.23, f_dif = 0.15, ε = 0.95, ΔT_sky = 18 K, h_free = 5.7 W/(m²·K), h_forced = 3.8 W/(m²·K) per m/s, λ = 10 W/(m²·K), C = 4000 J/(m²·K) and v_e = 5 mm/s (`SEB_*` in `common.wgsl`). S is the **Direct sun** slider (850 W/m²), i the angle between the sun and the ground's normal (terrain tilts it), e the sun's elevation, w the ground's wetness. The beam's transmittance τ is computed on the CPU while the term is on, whenever the sun, the canopy or the mask changes, by marching from each ground cell toward the sun: 0 behind a house or trunk, `exp(−G ∫ LAD ds)` through foliage. Houses and crowns therefore cast real cold shadows. Terrain shades and tilts the ground by the smooth profile its cells approximate, not by the staircase, so a uniform slope is lit uniformly.
+
+`surface_energy` steps T_s semi-implicitly (LW linearized about T_s; H and G implicit), so it is stable at any dt, and heats the air cell above by `H · dt / (ρ c_p Δy)`. In the volume, the wet ground's evaporation E also moistens that cell, in place of the wet-ground rule (which takes the same 5 mm/s transfer at the air's temperature and cools the air instead of the skin); in the slice, drops already vaporize on impact, so wet ground only cools the skin. The skin starts in equilibrium with its sunlight (the afternoon has been going for hours): with the sun 35° from the zenith, an open dry lawn on a 30 °C day sits near 53 °C while full shade sits just below the air (29 °C), so the sunlit lawn drives thermals the cold outflow has to push through. Not modelled: transpiration (the lawn is dry; a watered lawn would stay much cooler), heat conduction below one skin layer, clouds.
+
 ### What is *not* modeled
 
-- Radiation, cloud microphysics, turbulence closures (LES/RANS)
-- Droplet–droplet interaction, breakup, or size sorting
-- Topography, moving obstacles, and canopy drag (houses and trunks are static solids; foliage is visual)
+- Clouds and the microphysics beyond collision–coalescence: condensational growth, breakup, ice; a size-dependent collision efficiency
+- RANS closures, wall-damped or dynamic Smagorinsky, backscatter
+- Transpiration, soil moisture and heat below one skin layer, cloud shading (the sky is always clear)
+- Terrain in the yard volume, sloping (cut) cells instead of a staircase, moving obstacles
 - Coriolis, large-scale weather forcing
 
 ---
@@ -229,11 +343,11 @@ The budget is about 10⁵ cells over 32 m × 8 m × 16 m (x along the yard, y up
 
 | Grid | Cells | Spacing | All buffers | Largest storage buffer |
 |---|---:|---|---:|---|
-| **96 × 24 × 48** (default) | 110,592 | ⅓ m cubes | 27.7 MiB | droplets 6.10 MiB |
-| 128 × 32 × 64 | 262,144 | ¼ m cubes | 48.8 MiB | pressure graph 8.00 MiB |
-| 256 × 48 × 8 | 98,304 | 125 × 167 × 2000 mm | 25.9 MiB | droplets 6.10 MiB |
+| **96 × 24 × 48** (default) | 110,592 | ⅓ m cubes | 31.5 MiB | droplets 6.10 MiB |
+| 128 × 32 × 64 | 262,144 | ¼ m cubes | 56.7 MiB | pressure graph 8.00 MiB |
+| 256 × 48 × 8 | 98,304 | 125 × 167 × 2000 mm | 29.4 MiB | droplets 6.10 MiB |
 
-`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q, solid 4 B each, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each).
+`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q 4 B each, the solid mask and leaf area density 4 B each (plus sunlight and ground row per floor cell), canopy water 4 B in `wet` and `accWet` each, eddy viscosity and |ω| 8 B, a coalescence slot 8 B, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each, plus a 4 B coalescence partner). The extended-physics buffers cost 3.8 MiB on the default grid and are allocated whether or not a term is on, so toggling one never reallocates.
 
 ### Where the volume differs from the slice, and why
 
@@ -300,9 +414,9 @@ solver.wgsl         the Params uniform and grid helpers every stage shares
 
 A policy is a `const bool` in the prelude, so `if (BUOYANCY_Y_SPREAD) { … }` costs nothing at run time; where the two apps used different arithmetic (the slice's nested `mix` interpolation, the volume's trilinear weights), the generic code keeps each dimension's order, so the refactor left both apps bit-identical (`npm run parity`). `src/shaders/modules.ts` lists every module and is what `check:wgsl` validates.
 
-**Pass graph.** Each stage is a `ComputePass { module, entry, bindings, dispatch }` (`src/solver/graph.ts`). `bindings` reads a *view* (one half of the vel/T/q ping-pong, one multigrid level), and the scheduler keeps one bind group per (pass, view), built when the buffers change, so nothing is allocated per frame. `src/solver/solver.ts` defines the substep (emit → air_inject → update → apply → wetness → advect → buoyancy → boundaries → divergence → V-cycles → project) and the per-frame upload ring; `src/sim/step.ts` and `src/volume/step.ts` keep only their emitter planning (and the slice's tracers).
+**Pass graph.** Each stage is a `ComputePass { module, entry, bindings, dispatch }` (`src/solver/graph.ts`). `bindings` reads a *view* (one half of the vel/T/q ping-pong, one multigrid level), and the scheduler keeps one bind group per (pass, view), built when the buffers change, so nothing is allocated per frame. `src/solver/solver.ts` defines the substep (emit → air_inject → update → [coalescence] → apply → wetness → [canopy] → [surface energy] → [eddy viscosity] → advect → buoyancy → boundaries → divergence → V-cycles → project; a bracketed pass is recorded only while its extended-physics term is on) and the per-frame upload ring; `src/sim/step.ts` and `src/volume/step.ts` keep only their emitter planning (and the slice's tracers).
 
-**Shared parameters.** `src/physics/params.ts` is one schema (label, unit, range, step, default, format) for the parameters both apps share: ambient T and RH, latent heat, obstacles, dt, substeps, pressure cycles, relaxation and damping. It provides both apps' defaults (the volume's day is hotter and drier), the sliders' ranges and labels, the decode and clamping of saved states and share links, the shared part of both `Params` uniforms, and the C++ reference's scenario (`check:ref`).
+**Shared parameters.** `src/physics/params.ts` is one schema (label, unit, range, step, default, format) for the parameters both apps share: ambient T and RH, latent heat, obstacles, dt, substeps, pressure cycles, relaxation and damping, and the extended-physics toggles and coefficients (both apps build their **Extended physics** panel from it, `src/ui/physicsExtras.ts`). It provides both apps' defaults (the volume's day is hotter and drier), the sliders' ranges and labels, the decode and clamping of saved states and share links, the shared part of both `Params` uniforms, and the C++ reference's scenario (`check:ref`).
 
 **GPU lifecycle.** `src/gpu/app.ts` (`GpuApp`) owns what both pages used to repeat: adapter and device with the limits the app needs, canvas configuration and resize, `uncapturederror` routing, timestamp-query profiling (the HUD's GPU time per span) and the frame loop, paused while the tab is hidden. **A lost device is recovered without a reload**: the app requests a new device and rebuilds every GPU resource from the current parameters (simulation restarts from t = 0), retrying with backoff. If the device is lost three times within 30 s it stops and the panel offers *Retry*; a validation error stops the loop and offers *Restart GPU*. The harness APIs expose `loseDevice()` to test this.
 
@@ -319,6 +433,13 @@ Schematic previews below — load the matching preset in-app for the full intera
 | **Twin hoses** | Two columns; gusts collide and swirl near center | ![Dual hose](public/gallery/dual-hose.svg) |
 | **Water + air sources** | Evaporative downdraft plus momentum-only air steering | ![Water + air](public/gallery/water-plus-air.svg) |
 | **Low humidity / high temp** | Hot dry air → maximum evaporative cooling | ![Dry hot](public/gallery/dry-hot.svg) |
+| **LES outflow front** | Smagorinsky eddy viscosity: warm air mixed into the cold core, less eddy energy (toggle it to compare) | — |
+| **Vorticity confinement** | Non-physical: livelier small eddies; compare with the LES preset | — |
+| **Drop-size sorting** | Rosin–Rammler spray in a crosswind: big drops fall near the nozzle, small ones drift | — |
+| **Collision–coalescence** | Dense log-normal mist: drops merge and rain out sooner | — |
+| **Spray into the canopy** | Foliage catches the spray and slows the jet; wet leaves keep cooling the crown | — |
+| **Katabatic drain** | Spray at the top of a 2 m slope: the cold pool drains downhill | — |
+| **Sunny afternoon** | Sun-heated lawn, cool shadows under trees and houses; the outflow pushes through thermals | — |
 
 **Reproducibility:** use **Share → Copy link** to encode the full state in the URL hash (`#s=…`), or **Export JSON** for offline archives.
 
