@@ -50,6 +50,16 @@ export interface SolverFields {
   readonly pressure: readonly SolverPressureLevel[];
 }
 
+/**
+ * The instruments' buffers (src/instruments/gpu.ts). When the solver has
+ * them, each substep also sums the vapour the drops release (exactly what
+ * `apply` adds) into the instruments' running evaporation total.
+ */
+export interface SolverBudget {
+  readonly partials: GPUBuffer;
+  readonly out: GPUBuffer;
+}
+
 export interface SolverDroplets {
   readonly pool: GPUBuffer;
   readonly counter: GPUBuffer;
@@ -91,8 +101,11 @@ export interface Solver {
   readonly variant: SolverVariant;
   /** The live `Params` uniform the kernels read. */
   readonly params: GPUBuffer;
-  /** Point the solver at a new buffer set (grid rebuild); prebuilds its bind groups. */
-  setFields: (fields: SolverFields, drops: SolverDroplets) => void;
+  /**
+   * Point the solver at a new buffer set (grid rebuild); prebuilds its bind
+   * groups. With `budget`, every substep records the evaporation budget.
+   */
+  setFields: (fields: SolverFields, drops: SolverDroplets, budget?: SolverBudget) => void;
   /**
    * The writer for a frame of `substeps` slots: pack slot s at
    * `s * upload.STRIDE`, then {@link Solver.upload} once.
@@ -136,6 +149,9 @@ interface SubstepView {
   /** Finest pressure level: divergence writes its rhs (and p0), project reads p0. */
   readonly rhs: GPUBuffer;
   readonly p: GPUBuffer;
+  /** Instruments (absent: no budget passes). */
+  readonly partials: GPUBuffer | undefined;
+  readonly out: GPUBuffer | undefined;
 }
 
 /** One multigrid level; `pIn`/`pOut` select the smoother's ping-pong. */
@@ -166,7 +182,7 @@ const levelDims = (l: SolverPressureLevel): Dims => [l.nx, l.ny, l.nz ?? 1];
 
 /**
  * The substep both apps run, as a pass graph: emit → air_inject → update →
- * [coalescence] → apply → wetness → [canopy evaporation] → [surface energy] →
+ * [coalescence] → [evaporation budget] → apply → wetness → [canopy evaporation] → [surface energy] →
  * [eddy viscosity] → advect → buoyancy → boundaries → divergence → V-cycles →
  * project. Bracketed passes are the optional extended physics, recorded only
  * when on (`SubstepDispatch.physics`). The variant picks the WGSL build
@@ -184,6 +200,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   const buoyancy = solverModule(v, 'buoyancy');
   const pressure = solverModule(v, 'pressure');
   const coalesce = solverModule(v, 'coalesce');
+  const instruments = solverModule(v, 'instruments');
 
   type SP = ComputePass<SubstepView, SubstepGrid>;
   type LP = ComputePass<LevelView, LevelView>;
@@ -242,6 +259,18 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       name: 'coal_collide', module: coalesce, entry: 'coal_collide',
       bindings: (b) => ({ 0: b.params, 1: b.drops, 2: b.coalCells, 3: b.partner }),
       dispatch: (g) => [wg1(g.maxDroplets, 128)],
+    } satisfies SP,
+    // Evaporation budget: after the drops deposit, before `apply` takes the
+    // accumulators (src/shaders/instruments.wgsl).
+    budgetPartial: {
+      name: 'budget_partial', module: instruments, entry: 'budget_partial',
+      bindings: (b) => ({ 0: b.params, 4: b.accQT, 5: b.solid, 6: need(b.partials, 'instrument buffers') }),
+      dispatch: (g) => [wg1(g.cells, 128)],
+    } satisfies SP,
+    budgetTotal: {
+      name: 'budget_total', module: instruments, entry: 'budget_total',
+      bindings: (b) => ({ 0: b.params, 6: need(b.partials, 'instrument buffers'), 7: need(b.out, 'instrument buffers') }),
+      dispatch: () => [1],
     } satisfies SP,
     canopy: {
       name: 'canopy_evaporate', module: scatter, entry: 'canopy_evaporate',
@@ -337,8 +366,11 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   /** Per level: smoother views (p0 → p1, p1 → p0); the restrict / prolong view. */
   let levels: { smooth: [LevelView, LevelView]; transfer: LevelView }[] = [];
 
-  function setFields(f: SolverFields, d: SolverDroplets): void {
+  let budgeted = false;
+
+  function setFields(f: SolverFields, d: SolverDroplets, budget?: SolverBudget): void {
     fields = f;
+    budgeted = Boolean(budget);
     scheduler.reset();
     const finest = f.pressure[0];
     if (!finest) throw new Error('solver: no pressure levels');
@@ -348,6 +380,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       solid: f.solid, accQT: f.accQT, accM: f.accM, wet: f.wet, accWet: f.accWet, qDep: f.qDep,
       turb: f.turb, coalCells: f.coalCells,
       rhs: finest.rhs, p: finest.p0,
+      partials: budget?.partials, out: budget?.out,
     });
     views = [view(f.vel0, f.vel1, f.T0, f.T1, f.q0, f.q1), view(f.vel1, f.vel0, f.T1, f.T0, f.q1, f.q0)];
     parity0Vel = f.vel0;
@@ -377,6 +410,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   function substepPasses() {
     return [
       passes.emit, passes.air, passes.update, passes.coalClear, passes.coalPair, passes.coalCollide,
+      ...(budgeted ? [passes.budgetPartial, passes.budgetTotal] : []),
       passes.apply, passes.wet, passes.canopy, passes.surfaceEnergy, passes.eddy,
       passes.advect, passes.buoyancy, passes.boundaries, passes.divergence, passes.project,
     ];
@@ -439,6 +473,10 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       scheduler.run(pass, passes.update, b, g);
       if (x.coalescence) {
         for (const p of [passes.coalClear, passes.coalPair, passes.coalCollide]) scheduler.run(pass, p, b, g);
+      }
+      if (b.out) {
+        scheduler.run(pass, passes.budgetPartial, b, g);
+        scheduler.run(pass, passes.budgetTotal, b, g);
       }
       scheduler.run(pass, passes.apply, b, g);
       scheduler.run(pass, passes.wet, b, g);

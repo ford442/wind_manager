@@ -10,6 +10,9 @@ struct TracerParams {
   domain_h    : f32,
   seed        : u32,
   margin      : f32,
+  // Pool slot of this pass's first spawn (src/sim/tracers.ts): spawn i goes
+  // to slot_base + i, independent of thread scheduling.
+  slot_base   : u32,
 };
 
 @group(0) @binding(0) var<uniform> T : TracerParams;
@@ -40,7 +43,9 @@ fn seed_tracers(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= T.spawn_count) { return; }
   var rng = pcg(T.seed ^ (gid.x * 0x85EBCA6Bu + 1u));
 
-  let slot = atomicAdd(&slot_counter, 1u) % T.max_tracers;
+  // The counter only counts spawns; the slot is fixed by the CPU's run.
+  atomicAdd(&slot_counter, 1u);
+  let slot = (T.slot_base + gid.x) % T.max_tracers;
   let m = T.margin;
   let pos = vec2f(
     m + rand01(&rng) * (T.domain_w - 2.0 * m),

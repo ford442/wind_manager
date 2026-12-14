@@ -23,6 +23,8 @@ import { installVolumeHarness } from './harness';
 import { formatPhysics, physicsRange } from '../ui/physicsRange';
 import { buildPhysicsExtras } from '../ui/physicsExtras';
 import { DIST_LABEL, DROP_SIZE_DISTS, clampDropSize, isDropSizeDist, sauterRadius } from '../physics/dropsize';
+import type { Instruments } from '../instruments/gpu';
+import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
 
 /**
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
@@ -54,6 +56,8 @@ export interface VolumeGpu {
   probe: ProbeBuffers;
   voxelizer: Voxelizer;
   yard: YardScene;
+  /** Probes and diagnostics (src/volume/tool.ts). */
+  instruments: Instruments;
 }
 
 /** Highlight headroom assumed on an HDR display (× SDR white); WebGPU does not report it. */
@@ -110,10 +114,13 @@ async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, param
   const voxelizer = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
   const fields = createVolumeFields(device, params, yardCrowns(yard));
   fields.setMask(device.queue, await voxelizer.run(fields.solid, fields.grid, spacing(fields.grid), params.solidObstacles));
-  const sim = await createVolumeSim(device, fields);
+  const instruments = await createVolumeInstruments(device);
+  instruments.allocate(fields);
+  const sim = await createVolumeSim(device, fields, () => instruments.budget);
+  instruments.setFields(fields, sim.params);
   const renderer = await createYardRenderer(device, format, yard);
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
-  return { device, fields, sim, renderer, probe, voxelizer, yard };
+  return { device, fields, sim, renderer, probe, voxelizer, yard, instruments };
 }
 
 /** The yard trees' crowns, as leaf area for the canopy terms. */
@@ -125,6 +132,7 @@ function destroyVolumeGpu(r: VolumeGpu): void {
   r.probe.destroy();
   r.renderer.destroy();
   r.voxelizer.destroy();
+  r.instruments.destroy();
 }
 
 function main(): void {
@@ -147,13 +155,15 @@ function main(): void {
     spans: ['solver', ...YARD_SPANS],
     build: (gpu, format) => buildVolumeGpu(gpu.device, format, params),
     destroy: destroyVolumeGpu,
-    onReady: () => {
+    onReady: (r) => {
       // A new device starts from t = 0 with the current parameters.
       probe = null;
+      tool.bind(r);
       reset();
       renderBufferTable();
     },
     frame: recordFrame,
+    afterSubmit: (r) => tool.afterSubmit(r),
     afterFrame: afterFrame,
     onState: onAppState,
     onGpuError: (_kind, message) => {
@@ -178,7 +188,10 @@ function main(): void {
   function reset(): void {
     app.resources?.sim.reset(params);
     app.resources?.renderer.reset();
+    tool.reset(app.resources);
   }
+
+  const tool: VolumeTool = setupVolumeTool(app, canvas, params, { reset, onAmbient: () => syncUi() });
 
   // --- Solids: the glTF colliders voxelized on the GPU ---------------------------------
 
@@ -227,6 +240,7 @@ function main(): void {
     r.probe.destroy();
     r.fields = createVolumeFields(r.device, params, yardCrowns(r.yard));
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
+    r.instruments.setFields(r.fields, r.sim.params);
     r.sim.setFields(r.fields);
     void applySolids();
     reset();
@@ -250,7 +264,10 @@ function main(): void {
   function recordFrame(r: VolumeGpu, f: FrameContext): void {
     camera.update(pollInput(), f.dt);
     const stepping = !params.paused && !solidsJob;
-    if (stepping) r.sim.step(params, f.enc, f.timing('solver'));
+    if (stepping) {
+      r.sim.step(params, f.enc, f.timing('solver'));
+      tool.record(r, f.enc);
+    }
     const animate = stepping || (animateScene && !solidsJob);
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
@@ -265,6 +282,7 @@ function main(): void {
   }
 
   function afterFrame(r: VolumeGpu): void {
+    tool.afterFrame(r);
     const now = performance.now();
     if (!probeBusy && now - lastProbe > 1000 && !params.paused) {
       probeBusy = true;
@@ -609,6 +627,7 @@ function main(): void {
     installVolumeHarness(app, params, camera, {
       applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
       animateScene: (on) => { animateScene = on; },
+      tool: tool.harness,
     });
   }
   void app.start();

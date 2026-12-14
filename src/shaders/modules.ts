@@ -13,6 +13,7 @@ import advectSrc from './advect.wgsl?raw';
 import buoyancySrc from './buoyancy.wgsl?raw';
 import coalesceSrc from './coalesce.wgsl?raw';
 import pressureSrc from './pressure.wgsl?raw';
+import instrumentsSrc from './instruments.wgsl?raw';
 import tracersSrc from './tracers.wgsl?raw';
 import environmentSrc from './environment.wgsl?raw';
 import renderSrc from './render.wgsl?raw';
@@ -63,6 +64,12 @@ export const SOLVER_STAGES = {
       'divergence_centred', 'project_centred', 'divergence_face', 'project_face',
       'pressure_smooth', 'restrict_residual', 'prolongate',
     ],
+  },
+  // Not a physics stage: the evaporation budget the solver records in each
+  // substep, and the frame's probes and diagnostics (src/instruments/).
+  instruments: {
+    src: instrumentsSrc,
+    entryPoints: ['budget_partial', 'budget_total', 'cells_partial', 'columns_partial', 'finalize'],
   },
 } as const;
 

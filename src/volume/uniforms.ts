@@ -29,7 +29,7 @@ export const VOL_PARAMS_LAYOUT = {
 } as const;
 
 /**
- * `Emitter` in dim3.wgsl — 64-byte stride.
+ * `Emitter` in dim3.wgsl — 80-byte stride.
  *
  * | Offset | Field | | Offset | Field |
  * |---:|---|---|---:|---|
@@ -43,12 +43,12 @@ export const VOL_PARAMS_LAYOUT = {
  * | | | | 60 | d_scale (m) |
  * | | | | 64 | d_shape |
  * | | | | 68, 72 | u_lo, u_hi (`truncationBounds`) |
- * | | | | 76–79 | pad |
+ * | | | | 76 | slot (u32: pool slot of the row's first parcel) |
  */
 export const VOL_EMITTER_LAYOUT = {
   pos: 0, size: 12, angle: 16, azimuth: 20, spread: 24, speed: 28,
   count: 32, kind: 36, rMin: 40, rMax: 44, seed: 48, mult: 52,
-  dist: 56, dScale: 60, dShape: 64, uLo: 68, uHi: 72,
+  dist: 56, dScale: 60, dShape: 64, uLo: 68, uHi: 72, slot: 76,
   STRIDE: 80,
 } as const;
 
@@ -65,6 +65,8 @@ export interface VolEmitterDispatch {
   emitter: VolumeEmitter;
   count: number;
   seed: number;
+  /** Water: pool slot of this row's first parcel (parcel i lands in `slot + i`). */
+  slot: number;
 }
 
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -111,6 +113,7 @@ export function packVolEmitter(w: UniformWriter, base: number, d: VolEmitterDisp
   w.f32(base + L.dShape, e.dShape);
   w.f32(base + L.uLo, b.uLo);
   w.f32(base + L.uHi, b.uHi);
+  w.u32(base + L.slot, d.slot);
 }
 
 export function packVolSubstep(

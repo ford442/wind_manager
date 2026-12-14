@@ -10,8 +10,16 @@ import { defaultParams, type Params } from './params';
 import { TERRAIN_RISE_MAX, isTerrainKind, type TerrainKind } from './terrain';
 import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/params';
 import { DROP_SIZE_DEFAULTS, clampDropSize, isDropSizeDist, type DropSizeDist } from '../physics/dropsize';
+import { DEFAULT_SEED, sanitizeSeed } from './seed';
+import { parseReplayLog, type ReplayLog } from './replay';
 
-export const STATE_VERSION = 1;
+/**
+ * Codec version. v2 adds the run seed, the burst settings and an optional
+ * replay log (src/sim/replay.ts); v1 links still load (seed 1, the seed every
+ * run used before seeds existed, so an old link reproduces as it did).
+ */
+export const STATE_VERSION = 2;
+const READABLE_VERSIONS: readonly number[] = [1, 2];
 const HASH_PREFIX = '#s=';
 
 export interface SavedEmitter {
@@ -37,6 +45,10 @@ export interface SavedEmitter {
  */
 export interface SavedState extends PhysicsParams {
   v: typeof STATE_VERSION;
+  /** Run seed (src/sim/seed.ts). Optional in the JSON (v1 links: 1). */
+  seed: number;
+  burstDuration: number;
+  burstMultiplier: number;
   nx: number;
   ny: number;
   domainW: number;
@@ -64,7 +76,15 @@ export interface SavedState extends PhysicsParams {
   stylizedView: boolean;
   emitters: SavedEmitter[];
   selectedEmitter: number;
+  /**
+   * Parameter changes recorded after the reset this state describes: with
+   * the same seed they replay the run frame for frame (src/sim/replay.ts).
+   */
+  replay?: ReplayLog;
 }
+
+/** Keys a replay patch never carries: changing them rebuilds the grid, which resets the run. */
+export const GRID_KEYS: ReadonlySet<string> = new Set(['v', 'nx', 'ny', 'domainW', 'domainH', 'replay']);
 
 export interface ApplyStateResult {
   needsGridRebuild: boolean;
@@ -104,6 +124,9 @@ export function serializeState(p: Params): SavedState {
 
   return {
     v: STATE_VERSION,
+    seed: p.seed,
+    burstDuration: p.burstDuration,
+    burstMultiplier: p.burstMultiplier,
     nx: p.nx,
     ny: p.ny,
     domainW: p.domainW,
@@ -164,8 +187,8 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
   }
   const o = raw as Record<string, unknown>;
   const version = o.v;
-  if (version !== STATE_VERSION) {
-    return { error: `Unsupported state version ${String(version)} (expected ${STATE_VERSION})` };
+  if (typeof version !== 'number' || !READABLE_VERSIONS.includes(version)) {
+    return { error: `Unsupported state version ${String(version)} (expected ${READABLE_VERSIONS.join(' or ')})` };
   }
 
   const defs = defaultParams();
@@ -179,6 +202,9 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
 
   const state: SavedState = {
     v: STATE_VERSION,
+    seed: sanitizeSeed(num(o.seed, DEFAULT_SEED)),
+    burstDuration: Math.max(0.05, Math.min(10, num(o.burstDuration, defs.burstDuration))),
+    burstMultiplier: Math.max(1, Math.min(100, num(o.burstMultiplier, defs.burstMultiplier))),
     nx: num(o.nx, defs.nx),
     ny: num(o.ny, defs.ny),
     domainW: num(o.domainW, defs.domainW),
@@ -211,14 +237,24 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
     emitters,
     selectedEmitter: num(o.selectedEmitter, 0),
   };
+  const replay = version >= 2 ? parseReplayLog(o.replay) : null;
+  if (replay) state.replay = replay;
 
   return { state };
 }
 
-export function applySavedState(target: Params, saved: SavedState): ApplyStateResult {
+/**
+ * Apply a saved state to `target`. Ranges are clamped either way; with
+ * `exact` the stability nudge (more substeps for a coarse grid) is skipped, so
+ * a replay link runs exactly the parameters its run used.
+ */
+export function applySavedState(target: Params, saved: SavedState, { exact = false }: { exact?: boolean } = {}): ApplyStateResult {
   const prev = { nx: target.nx, ny: target.ny };
   const warnings: string[] = [];
 
+  target.seed = saved.seed;
+  target.burstDuration = saved.burstDuration;
+  target.burstMultiplier = saved.burstMultiplier;
   target.nx = saved.nx;
   target.ny = saved.ny;
   target.domainW = saved.domainW;
@@ -259,7 +295,7 @@ export function applySavedState(target: Params, saved: SavedState): ApplyStateRe
   const sel = Math.max(0, Math.min(defs.length - 1, Math.round(saved.selectedEmitter)));
   target.selectedEmitterId = target.emitters[sel]?.id ?? target.emitters[0]?.id ?? null;
 
-  const result = sanitizeAdvancedParams(target, prev);
+  const result = sanitizeAdvancedParams(target, prev, { nudge: !exact });
   return {
     needsGridRebuild: result.needsGridRebuild,
     warnings: [...warnings, ...result.warnings],
@@ -270,6 +306,11 @@ export function applySavedState(target: Params, saved: SavedState): ApplyStateRe
 export function exportStateJson(p: Params, pretty = true): string {
   const state = serializeState(p);
   return pretty ? JSON.stringify(state, null, 2) : JSON.stringify(state);
+}
+
+/** A share hash for an already-serialized state (e.g. the reset state + a replay log). */
+export function encodeSavedStateHash(state: SavedState): string {
+  return HASH_PREFIX + toBase64Url(JSON.stringify(state));
 }
 
 export function importStateJson(json: string): { state: SavedState } | { error: string } {
@@ -328,7 +369,7 @@ export function pushStateToUrl(p: Params, replace = true): void {
   }
 }
 
-export function shareableUrl(p: Params): string {
-  const hash = encodeStateHash(p);
+export function shareableUrl(p: Params | SavedState): string {
+  const hash = 'v' in p ? encodeSavedStateHash(p) : encodeStateHash(p);
   return `${location.origin}${location.pathname}${location.search}${hash}`;
 }

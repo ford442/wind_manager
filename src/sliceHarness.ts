@@ -6,7 +6,37 @@ import type { ApplyStateResult } from './sim/state';
 import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
 import { readBufferOnce } from './gpu/readback';
 import type { GpuApp } from './gpu/app';
-import type { SliceGpu } from './main';
+import type { ScenarioId, SliceGpu } from './main';
+import type { ProbeDef, RawRecord } from './instruments/layout';
+import type { ProbeQuantity } from './instruments/log';
+
+/** The measure-and-compare tool, for scripts/tool-acceptance.mjs. */
+export interface SliceToolHarness {
+  /** Replace the probes (ids p1, p2, … are assigned). */
+  setProbes: (defs: Omit<ProbeDef, 'id'>[]) => void;
+  /** Resolve once every instrument sample in flight was delivered (then the charts refresh). */
+  drain: () => Promise<void>;
+  /** The CSV export of a scenario's series. */
+  csv: (id?: ScenarioId) => string;
+  columns: (id?: ScenarioId) => string[];
+  /** What a chart draws now: its line labels and `[x, ...lines]` (alignment gaps as null). */
+  chart: (name: 'front' | 'speed' | 'probes' | 'budget') => { labels: string[]; data: (number | null)[][] };
+  setProbeQuantity: (q: ProbeQuantity) => void;
+  compare: (on: boolean) => Promise<void>;
+  edit: (id: ScenarioId) => void;
+  /** The replay link of a scenario's current run. */
+  replayLink: (id?: ScenarioId) => string | null;
+  /** The last GPU record delivered. */
+  latestRaw: (id?: ScenarioId) => RawRecord | null;
+  /** The CPU twin (src/instruments/cpu.ts) on the current fields. */
+  cpuRecord: (id?: ScenarioId) => Promise<Omit<RawRecord, 'evapRaw'>>;
+  /** Scenario B's last frame (PNG data URL). */
+  snapshotB: () => Promise<string>;
+  /** Recorded changes still to replay (null: not replaying). */
+  replayRemaining: () => number | null;
+  /** Trigger a burst on the edited scenario, as the Burst button does. */
+  burst: () => void;
+}
 
 /**
  * `?harness` API of the slice (`window.__wmSlice`), the counterpart of the
@@ -38,6 +68,7 @@ export interface SliceHarnessApi {
   }>;
   snapshot: () => Promise<string>;
   adapter: () => string;
+  tool: SliceToolHarness;
   /** Destroy the device as a driver reset would; resolves once the app has rebuilt. */
   loseDevice: () => Promise<void>;
   /** GpuApp state and device generation (1 after start, +1 per recovery). */
@@ -51,13 +82,16 @@ declare global {
 interface SliceHooks {
   applySimulationChanges: (result?: ApplyStateResult) => void;
   resetSim: () => void;
+  tool: SliceToolHarness;
 }
 
 export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks: SliceHooks): void {
-  const res = (): SliceGpu => {
+  const gpu = (): SliceGpu => {
     if (!app.resources) throw new Error(`slice harness: no GPU resources (state ${app.state})`);
     return app.resources;
   };
+  /** Scenario A (what `set`, `dump` and the parity captures use) and the device. */
+  const res = () => ({ ...gpu().a, device: gpu().device });
   const settle = () => res().device.queue.onSubmittedWorkDone();
   const read = async (src: GPUBuffer, bytes: number, kind: 'f32' | 'u32' = 'f32'): Promise<number[]> => {
     const data = await readBufferOnce(res().device, src, bytes);
@@ -142,6 +176,7 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       };
     },
     snapshot: () => app.snapshot(),
+    tool: hooks.tool,
     adapter: () => {
       const info = app.gpu?.adapter.info;
       return `${info?.vendor ?? ''} ${info?.description ?? ''}`.trim();

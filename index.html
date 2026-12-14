@@ -246,6 +246,62 @@
     @media (max-width: 720px) {
       .hint .hint-touch { display: inline; }
     }
+    /* --- measure & compare tool ------------------------------------------ */
+    .canvas-wrap + .canvas-wrap { margin-top: 6px; }
+    .scn-badge {
+      position: absolute; top: 8px; left: 8px; z-index: 2; pointer-events: none;
+      display: none; align-items: center; gap: 6px; padding: 3px 8px 3px 6px; border-radius: 6px;
+      background: rgba(13, 21, 32, 0.85); font-size: 12px; font-weight: 600;
+    }
+    .comparing .scn-badge { display: inline-flex; }
+    .scn-badge .swatch, .tool .swatch {
+      display: inline-block; width: 4px; height: 14px; border-radius: 2px; vertical-align: -2px; margin-right: 6px;
+    }
+    .comparing .canvas-wrap.editing { border-color: var(--accent); }
+    .probe-marker {
+      position: absolute; z-index: 2; pointer-events: none; transform: translate(-50%, -50%);
+      width: 12px; height: 12px; border-radius: 50%; background: #f8fafc; box-shadow: 0 0 0 3px #0d1520;
+    }
+    .probe-marker span {
+      position: absolute; left: 12px; top: -14px; font-size: 11px; font-weight: 600; color: #f8fafc;
+      text-shadow: 0 0 3px #000, 0 0 2px #000; white-space: nowrap;
+    }
+    .canvas-wrap.placing, .canvas-wrap.placing canvas { cursor: copy !important; }
+    .tool {
+      margin-top: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    }
+    .tool-row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
+    .tool-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+    .tool-group .label { width: 100%; margin-bottom: 0; }
+    .tool input[type=number], .tool input[type=text], .tool select {
+      background: #17222f; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+      padding: 5px 6px; font-size: 12px; margin: 0; width: auto;
+    }
+    .tool input[type=number] { width: 7.5em; font-family: ui-monospace, monospace; }
+    .tool .num-sm { width: 4.5em !important; }
+    #probe-list { display: flex; flex-wrap: wrap; gap: 4px; }
+    .probe-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: 6px;
+      border: 1px solid var(--border); background: #0d1520; font-size: 11px;
+    }
+    .probe-chip button { padding: 0 6px; min-height: 0; font-size: 12px; line-height: 18px; }
+    .tool-main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 12px; margin-top: 12px; }
+    @media (max-width: 1100px) { .tool-main { grid-template-columns: 1fr; } }
+    #diag-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    #diag-table th, #diag-table td { padding: 3px 6px; border-bottom: 1px solid #172231; text-align: right; }
+    #diag-table thead th { color: var(--muted); font-weight: 600; font-size: 11px; }
+    #diag-table tbody th { text-align: left; color: var(--muted); font-weight: 400; }
+    #diag-table td { font-family: ui-monospace, monospace; white-space: nowrap; }
+    #diag-table td.theory { color: var(--muted); }
+    .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; min-width: 0; }
+    .chart { min-width: 0; background: #0d1520; border: 1px solid var(--border); border-radius: 8px; padding: 4px 6px; }
+    .chart select { margin: 4px 0 0 4px; }
+    .uplot { font-family: ui-sans-serif, system-ui, sans-serif; color: var(--text); }
+    .uplot .u-title { font-size: 12px; font-weight: 600; color: var(--text); }
+    .uplot .u-legend { font-size: 11px; color: var(--muted); }
+    .uplot .u-legend .u-value { color: var(--text); font-family: ui-monospace, monospace; }
+    .tool details summary { cursor: pointer; font-size: 11px; color: var(--muted); }
+    .bad { color: var(--bad); }
   </style>
 </head>
 <body>
@@ -285,8 +341,15 @@
 
     <div class="layout">
       <div class="canvas-col">
-        <div class="canvas-wrap">
-          <canvas id="c"></canvas>
+        <div id="canvases">
+          <div class="canvas-wrap" id="wrap-a" data-scenario="A">
+            <canvas id="c"></canvas>
+            <span class="scn-badge"><span class="swatch" style="background:#338ced"></span>A</span>
+          </div>
+          <div class="canvas-wrap" id="wrap-b" data-scenario="B" hidden>
+            <canvas id="c-b"></canvas>
+            <span class="scn-badge"><span class="swatch" style="background:#e76624"></span>B</span>
+          </div>
         </div>
         <div class="canvas-toolbar">
           <div class="toggle-row" title="Composite painterly sky, grass, trees from the art playground on top of physics overlays">
@@ -301,6 +364,66 @@
           Drag emitters to move; drag the ring or handle to aim.
           Load the <strong>100 ft tree shake</strong> preset and watch flow tracers ride the floor outflow.
         </div>
+
+        <section class="tool" id="tool" aria-label="Measure and compare">
+          <div class="tool-row">
+            <div class="tool-group" title="Run a second parameter set side by side on the same GPU. Both restart together, so their clocks match.">
+              <div class="label">Scenarios</div>
+              <label class="toggle-row"><input type="checkbox" id="ab-toggle"> Compare A / B</label>
+              <button id="edit-a" type="button" class="active" title="The panel edits scenario A">Edit A</button>
+              <button id="edit-b" type="button" disabled title="The panel edits scenario B (or click its canvas)">Edit B</button>
+              <button id="ab-copy" type="button" disabled title="Copy the edited scenario's settings into the other one, then restart both">Copy to other</button>
+            </div>
+            <div class="tool-group">
+              <div class="label">Probes</div>
+              <select id="probe-kind" aria-label="Probe kind">
+                <option value="anemometer">Anemometer</option>
+                <option value="thermometer">Thermometer</option>
+                <option value="hygrometer">Hygrometer</option>
+              </select>
+              <button id="probe-place" type="button" title="Then click the canvas where the probe goes">+ Place probe</button>
+              <button id="probe-clear" type="button">Clear</button>
+              <div id="probe-list"></div>
+            </div>
+            <div class="tool-group" title="The seed fixes every random number of a run: the same seed, settings and recorded changes reproduce it frame for frame on the same GPU.">
+              <div class="label">Run (deterministic replay)</div>
+              <label for="seed">Seed</label>
+              <input type="number" id="seed" min="0" max="4294967295" step="1">
+              <button id="seed-new" type="button" title="Random seed, then restart">New seed</button>
+              <button id="replay-link" type="button" title="Copy a link that replays this run: the settings at the last reset, the seed, and every change since">Copy replay link</button>
+              <span id="replay-status" class="hint" style="margin:0"></span>
+            </div>
+            <div class="tool-group">
+              <div class="label">Export</div>
+              <button id="export-csv" type="button" title="Probe series and diagnostics, one CSV per scenario">CSV</button>
+              <button id="export-png" type="button" title="Still of the canvas (both scenarios when comparing)">PNG</button>
+              <button id="export-webm" type="button" title="Record the canvas to WebM">● Record WebM</button>
+              <button id="export-vtk" type="button" title="Legacy VTK volume of the edited scenario's fields, for ParaView">VTK</button>
+              <span id="export-status" class="hint" style="margin:0"></span>
+            </div>
+          </div>
+          <details style="margin-top:8px">
+            <summary>Instrument settings</summary>
+            <div class="tool-row" style="margin-top:6px">
+              <label class="tool-group" title="Air whose virtual temperature is this far below ambient counts as cold pool">Cold-pool ΔT<sub>v</sub> &gt; <input type="number" id="inst-dtv" class="num-sm" min="0.05" max="5" step="0.05"> K</label>
+              <label class="tool-group" title="Height of the ground layer whose strongest wind is the max outflow">Outflow layer <input type="number" id="inst-layer" class="num-sm" min="0.05" max="3" step="0.05"> m</label>
+              <label class="tool-group" title="Outward ground wind that marks the gust front">Gust front &gt; <input type="number" id="inst-gust" class="num-sm" min="0.01" max="5" step="0.01"> m/s</label>
+              <label class="tool-group" title="Froude number k in the theory line U = k √(g′h)">Theory k <input type="number" id="inst-k" class="num-sm" min="0.1" max="2" step="0.05"></label>
+            </div>
+          </details>
+          <div class="tool-main">
+            <div>
+              <table id="diag-table"></table>
+              <div class="hint" id="inst-status"></div>
+            </div>
+            <div class="charts">
+              <div class="chart" id="chart-front"></div>
+              <div class="chart" id="chart-speed"></div>
+              <div class="chart"><select id="probe-quantity" aria-label="Probe quantity"></select><div id="chart-probes"></div></div>
+              <div class="chart" id="chart-budget"></div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <div class="panel">
@@ -577,6 +700,12 @@
             <div class="row"><span>Relative humidity</span><span id="rh-amb-val"></span></div>
             <input type="range" id="rh-amb" value="20">
           </div>
+          <div class="btn-row" title="Current conditions from Open-Meteo (no key). Only the place you type is sent, to open-meteo.com.">
+            <input type="text" id="weather-place" placeholder="Place or lat, lon" aria-label="Weather location"
+              style="flex:1;min-width:0;background:#17222f;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12px">
+            <button id="weather-import" type="button">Import weather</button>
+          </div>
+          <div id="weather-status" class="hint"></div>
         </div>
 
         <div class="section">

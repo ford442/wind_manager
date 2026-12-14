@@ -73,10 +73,13 @@ export function setupShare(
     onApply,
     loadedFromHash = false,
     hashError = null,
+    keepHash = false,
   }: {
     onApply: (result: ApplyStateResult) => void;
     loadedFromHash?: boolean;
     hashError?: string | null;
+    /** Leave the loaded hash in the address bar until the first edit (a replay link stays reloadable). */
+    keepHash?: boolean;
   },
 ): { notifyChange: () => void } {
   const textarea = document.getElementById('share-json') as HTMLTextAreaElement;
@@ -169,7 +172,7 @@ export function setupShare(
   panel.addEventListener('input', notifyChange);
   panel.addEventListener('change', notifyChange);
 
-  pushStateToUrl(params);
+  if (!keepHash) pushStateToUrl(params);
   if (hashError) showStatus(hashError, true);
   else if (loadedFromHash) showStatus('Loaded experiment from URL hash.');
 

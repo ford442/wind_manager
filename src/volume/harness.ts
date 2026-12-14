@@ -7,6 +7,7 @@ import type { VolumeGpu } from './main';
 import type { YardCamera } from './camera';
 import { spacing } from './grid';
 import { voxelizeCpu } from './voxelize';
+import type { VolumeToolHarness } from './tool';
 
 /**
  * `?harness` API of the yard volume (`window.__wmVolume`): the page renders
@@ -45,6 +46,8 @@ export interface VolumeHarnessApi {
   loseDevice: () => Promise<void>;
   /** GpuApp state and device generation (1 after start, +1 per recovery). */
   status: () => { state: string; generation: number };
+  /** Probes and diagnostics (src/volume/tool.ts). */
+  tool: VolumeToolHarness;
 }
 
 export type CameraPose =
@@ -63,6 +66,7 @@ interface VolumeHooks {
   solidsPending: () => Promise<void> | null;
   /** While on, a paused frame still steps the scene (not the solver). */
   animateScene: (on: boolean) => void;
+  tool: VolumeToolHarness;
 }
 
 export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParams, camera: YardCamera, hooks: VolumeHooks): void {
@@ -160,6 +164,7 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       await app.loseDevice();
     },
     status: () => ({ state: app.state, generation: app.generation }),
+    tool: hooks.tool,
   };
 
   // Publish once the first device is ready; a failed start sets `__wmVolumeError`.

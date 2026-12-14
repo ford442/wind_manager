@@ -5,6 +5,7 @@ import {
 } from '../physics/params';
 import { LAYOUT } from '../render/sceneData';
 import type { Quality } from './yardUniform';
+import { DEFAULT_SEED } from '../sim/seed';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
 
 export { MAX_EMITTERS };
@@ -54,6 +55,8 @@ export interface VolumeParams extends PhysicsParams {
   maxDroplets: number;
   emitters: VolumeEmitter[];
   paused: boolean;
+  /** Run seed (src/sim/seed.ts); takes effect at the next reset. */
+  seed: number;
 
   viewMode: ViewMode;
   cameraMode: CameraMode;
@@ -148,6 +151,7 @@ export function defaultVolumeParams(): VolumeParams {
     maxDroplets: VOLUME_MAX_DROPLETS,
     emitters: [defaultHose()],
     paused: false,
+    seed: DEFAULT_SEED,
 
     viewMode: 'split',
     cameraMode: 'orbit',

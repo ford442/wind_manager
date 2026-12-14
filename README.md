@@ -64,7 +64,7 @@ The CPU numerical checks of the pressure solvers live in the Vitest suite: `test
 
 #### Shader validation (`npm run check:wgsl`)
 
-No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is twenty modules: the six solver stages (the five below plus `coalesce`) for **both** variants (slice and volume), the tracers, the environment, the slice renderer, and the yard's simulation, mist, scene, post and voxelization modules. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
+No `.wgsl` file is compiled on its own: every module is a list of parts joined with `\n`, e.g. a solver stage is `generated prelude + common + dim2|dim3 + grid + solver + <stage>.wgsl` (see [Solver architecture](#solver-architecture)). `src/shaders/modules.ts` is the one list of every module both apps compile; the apps compile `spec.parts`, and `scripts/validate-wgsl.mjs` loads that same TypeScript module through Vite's module runner and runs [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) on exactly that text, mapping errors back to `file:line`. That is twenty-two modules: the six solver stages (the five below plus `coalesce`) and the instruments for **both** variants (slice and volume), the tracers, the environment, the slice renderer, and the yard's simulation, mist, scene, post and voxelization modules. It also fails if a `.wgsl` file is in no module, if a module declares an entry point it does not list (or the reverse), or if TypeScript names an `entry`/`entryPoint` that no module declares.
 
 ```bash
 cargo install naga-cli --version 30.0.2 --locked   # once; or set NAGA=/path/to/naga
@@ -97,6 +97,14 @@ npm run parity -- compare .parity/new .parity/base
 
 Fields are compared relative to their own variation, with gates that tighten toward the first frames (float rounding grows chaotically with sim time); identical buffers are reported as bit-identical. Compare captures taken with the same `--quick` setting when the screenshots matter: a quick capture's last screenshot is at frame 60, a full one's at frame 240. On SwiftShader both apps are deterministic: two captures of one revision are bit-identical in every field.
 
+#### Tool acceptance (`npm run check:tool`)
+
+`scripts/tool-acceptance.mjs` drives the [measure-and-compare tool](#measure-compare-export) headlessly (SwiftShader without a GPU, a few minutes): it records a run with a seed, probes, an ambient change and a burst, then checks that two pages opened on its replay link render the identical frame and that it is the original run's frame (byte-for-byte PNG), that another seed renders a different one, that each probe's CSV series equals what its chart draws (scenario A alone, and B on the joined A/B time axis), that the GPU instruments agree with their CPU twin on the same fields (slice and yard volume), and that scenario B, a copy of A, renders A's frame.
+
+```bash
+npm run check:tool              # -- --frames 40 (frames per run)
+```
+
 **Lint policy:** `no-explicit-any` is an error. Prefer typed helpers in `src/ui/dom.ts` and `src/render/webgpu.ts`. If you must suppress a rule, use `// eslint-disable-next-line <rule> -- <reason>` on the next line only — not blanket file disables.
 
 ### First 60 seconds
@@ -106,7 +114,46 @@ Fields are compared relative to their own variation, with gates that tighten tow
 3. **Toggle latent heat OFF** — same spray geometry, but momentum-only updraft instead of downdraft (proof of mechanism).
 4. **Click the canvas** to place water emitters; **Shift+click** for pure air streams (momentum only).
 5. **Load *Spray into the left house*** — the wall gets wet and the gust sheds along it; toggle **Obstacles** OFF to see the old see-through houses.
-6. **Copy link** (Share panel) to bookmark or share an exact experiment.
+6. **Copy link** (Share panel) to bookmark or share an exact experiment; **Copy replay link** (under the canvas) to share the run itself, frame for frame.
+
+## Measure, compare, export
+
+The panel under the slice canvas (and under the yard view in `volume.html`) turns the sim into an instrument.
+
+**Probes.** *+ Place probe*, then click the canvas: an anemometer, thermometer or hygrometer at that point (in the yard, type x, y, z). Every probe reads u, v (w), |u|, T, q and RH every frame, interpolated as the solver interpolates (bilinear / trilinear), and flags a probe inside a solid. Up to 16 probes; they are shared by both scenarios.
+
+**Diagnostics against theory.** Each frame the GPU also reduces the fields to one record (`src/shaders/instruments.wgsl`): min/max T, max |u|, and per ground column the **cold pool**, the contiguous air above the ground whose virtual temperature is more than ΔT<sub>v</sub> (default 0.3 K) below ambient. The table beside the charts shows, next to the analytic estimate:
+
+| Measured | Estimate / reference |
+|---|---|
+| max cooling T<sub>amb</sub> − T<sub>min</sub> | the wet-bulb depression T − T<sub>w</sub> (the coldest evaporation can make; c<sub>p</sub>(T − T<sub>w</sub>) = L<sub>v</sub>(q<sub>sat</sub>(T<sub>w</sub>) − q)) |
+| cold-pool depth h (mean over its columns, and max), its length (slice) or area (yard) | |
+| g′ = g ΔT<sub>v</sub>/T<sub>v</sub>, depth-weighted over the pool | |
+| front speed U: least-squares slope of the cold-pool edge over the last second | the density current **U = k √(g′h)** (k = 0.7 by default) |
+| Froude number U/√(g′h) | 1/√2 (Benjamin 1968, half-depth current) to √2 (deep limit) |
+| cold-pool edge and gust front (furthest ground column with outward wind above 0.15 m/s), per direction from the first hose | |
+| max outflow: strongest horizontal wind in the ground layer (0.5 m) | |
+| water evaporated (exact: every substep sums the solver's fixed-point evaporation, as a 64-bit integer) and the latent heat L<sub>v</sub>m it took | |
+| sensible heat deficit ρc<sub>p</sub>Σ(T<sub>amb</sub> − T)V, vapour excess ρΣ(q − q<sub>amb</sub>)V | the latent heat and the water evaporated: what a closed domain would hold (relaxation and the boundaries take some back) |
+
+The slice's budgets are per metre of depth. Thresholds and k are under *Instrument settings*. The record is 640 bytes, copied into a ring of 16 mapped buffers and read with `mapAsync` a frame or two later: the frame never waits for it, and a frame that finds every slot in flight is counted and skipped, not stalled.
+
+**Charts and CSV.** Four live charts (uPlot): cold-pool edge and gust front, front speed against k√(g′h), the probes (one quantity at a time) and the evaporation budget. They draw the very arrays the CSV export writes (`src/analysis/series.ts`; numbers in shortest round-trip form), so a probe's CSV column is what its chart shows. One row per sampled frame: `time_s, frame`, the diagnostics, then `p1_speed_m_s, p1_T_C, …` per probe.
+
+**Scenario A/B.** *Compare A / B* runs a second parameter set beside the first on the same GPU: its own fields, drops, solver and instruments (the pass graph is simply built twice), drawn in a second canvas. B starts as a copy of A. The panel edits one scenario at a time (*Edit A / Edit B*, or click a canvas); both restart together so their clocks match, and the charts and table show both (A blue, B orange).
+
+**Export.** *CSV* (per scenario), *PNG* (the canvases with their labels and probe markers, composited right after the frame's submit, while the WebGPU canvas still holds it), *Record WebM* (`MediaRecorder` on that composite) and *VTK*: a legacy-VTK binary `STRUCTURED_POINTS` file of the edited scenario's fields (velocity vectors, speed, T, ΔT, q, RH, pressure, solid mask at cell centres; the slice is a one-cell slab) that ParaView, VisIt and pyvista open directly.
+
+**Deterministic replay.** A run is a function of its **seed**, its settings and the frames at which they changed:
+
+- Every random number the GPU draws hashes a per-dispatch seed that the CPU counts up from the run's seed (`src/sim/seed.ts`; seed 1 is the counter the solver always used, so default runs are unchanged).
+- Where a new drop or tracer lands in its pool is assigned on the CPU (`Emitter.slot`), not by an atomic counter racing between threads; the two-way coupling already sums in fixed-point integers, which do not depend on order.
+- The sim steps a fixed `dt × substeps` per frame and the visual clock (grass and tree sway, sparkle) a fixed 1/60 s per frame, never the wall clock; bursts count down in sim time.
+- The recorder logs every parameter change as a patch keyed by the sim frame it first applies to (`src/sim/replay.ts`); *Copy replay link* puts the state at the last reset, the seed and that log in the URL (share codec **v2**; v1 links still load, with seed 1). Opening it replays the changes at the same frames. A replay link loads its parameters exactly as recorded: the stability nudge a plain link gets on load (more substeps for a coarse grid) is skipped.
+
+Two pages on one replay link therefore render identical frames on the same GPU (`npm run check:tool` checks it, and that the frame is the original run's). One exception: with **coalescence** on, which drops pair up in a cell depends on which thread reaches the cell's slot first, so on a GPU that schedules threads nondeterministically such runs are reproducible statistically, not bit for bit (SwiftShader's are bit for bit).
+
+**Weather.** *Import weather* (Ambient section) takes a place name or "lat, lon", asks [Open-Meteo](https://open-meteo.com/) (no key; only that text is sent) for the current temperature, humidity and wind, and sets ambient T and RH, clamped to the solver's ranges. The wind is shown but not applied: the solver has no ambient-wind boundary.
 
 ---
 
@@ -414,7 +461,7 @@ solver.wgsl         the Params uniform and grid helpers every stage shares
 
 A policy is a `const bool` in the prelude, so `if (BUOYANCY_Y_SPREAD) { … }` costs nothing at run time; where the two apps used different arithmetic (the slice's nested `mix` interpolation, the volume's trilinear weights), the generic code keeps each dimension's order, so the refactor left both apps bit-identical (`npm run parity`). `src/shaders/modules.ts` lists every module and is what `check:wgsl` validates.
 
-**Pass graph.** Each stage is a `ComputePass { module, entry, bindings, dispatch }` (`src/solver/graph.ts`). `bindings` reads a *view* (one half of the vel/T/q ping-pong, one multigrid level), and the scheduler keeps one bind group per (pass, view), built when the buffers change, so nothing is allocated per frame. `src/solver/solver.ts` defines the substep (emit → air_inject → update → [coalescence] → apply → wetness → [canopy] → [surface energy] → [eddy viscosity] → advect → buoyancy → boundaries → divergence → V-cycles → project; a bracketed pass is recorded only while its extended-physics term is on) and the per-frame upload ring; `src/sim/step.ts` and `src/volume/step.ts` keep only their emitter planning (and the slice's tracers).
+**Pass graph.** Each stage is a `ComputePass { module, entry, bindings, dispatch }` (`src/solver/graph.ts`). `bindings` reads a *view* (one half of the vel/T/q ping-pong, one multigrid level), and the scheduler keeps one bind group per (pass, view), built when the buffers change, so nothing is allocated per frame. `src/solver/solver.ts` defines the substep (emit → air_inject → update → [coalescence] → [evaporation budget] → apply → wetness → [canopy] → [surface energy] → [eddy viscosity] → advect → buoyancy → boundaries → divergence → V-cycles → project; a bracketed pass is recorded only while its extended-physics term is on, the budget while the [instruments](#measure-compare-export) are attached) and the per-frame upload ring; `src/sim/step.ts` and `src/volume/step.ts` keep only their emitter planning (and the slice's tracers).
 
 **Shared parameters.** `src/physics/params.ts` is one schema (label, unit, range, step, default, format) for the parameters both apps share: ambient T and RH, latent heat, obstacles, dt, substeps, pressure cycles, relaxation and damping, and the extended-physics toggles and coefficients (both apps build their **Extended physics** panel from it, `src/ui/physicsExtras.ts`). It provides both apps' defaults (the volume's day is hotter and drier), the sliders' ranges and labels, the decode and clamping of saved states and share links, the shared part of both `Params` uniforms, and the C++ reference's scenario (`check:ref`).
 
@@ -479,17 +526,22 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 - Presets, advanced solver controls, JSON export/import, URL hash sharing
 - Stable-fluids pressure projection (collocated grid + multigrid)
 - Solid houses and tree trunks: the gust goes over and around them, spray wets their walls (**Obstacles** toggle)
+- **Measure & compare**: probes, cold-pool / front / budget diagnostics against density-current theory, live charts, scenario A/B on one GPU, CSV / PNG / WebM / VTK export, seeded deterministic replay links, Open-Meteo weather import
 
 ### Module layout (`src/`)
 
 ```
 src/
-  main.ts       slice app on GpuApp (thin: resources, frame recording, UI wiring); sliceHarness.ts
+  main.ts       slice app on GpuApp (scenarios A/B, frame recording, replay, UI wiring); sliceHarness.ts
+  instruments/  GPU probes + diagnostics (layout, ring readback), CPU twin, derived diagnostics, series log
+  analysis/     density-current and wet-bulb theory, series store + CSV, legacy VTK writer, Open-Meteo client
+  tool/         uPlot charts, capture (PNG / WebM), diagnostics table, probe UI, weather form
   gpu/          GpuApp (device, canvas, device-loss recovery, errors, profiling, frame loop),
                 shader compilation, readback, status panel
   solver/       the shared solver: variant (dimension + policies + prelude), pass graph, substep
   physics/      PhysicsParams schema shared by both apps
-  sim/          slice: params, fields, solids, droplets, tracers, step (emitter planning), uniforms, presets, state
+  sim/          slice: params, fields, solids, droplets, tracers, step (emitter planning), uniforms, presets,
+                state (share codec v2), seed, replay (recorder / player)
   render/       overlays, webgpu, fieldDiagnostics, grass, trees, sceneData
   ui/           controls, dom, emitters, presets, share, help
   shaders/      WGSL (?raw imports); modules.ts lists every module; one source per solver stage,
@@ -499,12 +551,15 @@ src/
   gltf/         minimal GLB/glTF 2.0 reader and writer (no scene graph, no dependencies)
   volume/       yard volume (volume.html): grid + buffer table, params/presets, yardScene (glTF
                 asset → meshes + colliders), voxelize (GPU + CPU reference), pressure hierarchy,
-                fields, step, scene (renderer), yardUniform, blueNoise, camera, probe, harness, main
+                fields, step, scene (renderer), yardUniform, blueNoise, camera, probe, tool (measure panel),
+                harness, main
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid,
-               camera + input, glTF, voxelizer, yard uniform layout, blue noise)
+               camera + input, glTF, voxelizer, yard uniform layout, blue noise, instruments layout + CPU twin,
+               theory, series/CSV, VTK, weather, seeds and replay)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
-               volume-acceptance.mjs, parity.mjs (headless WebGPU runs), build-yard-asset.mjs; type-checked via // @ts-check
+               volume-acceptance.mjs, tool-acceptance.mjs, parity.mjs (headless WebGPU runs), build-yard-asset.mjs;
+               type-checked via // @ts-check
 ref/           C++ scalar reference + golden-value test (CMake)
 index.html      app shell (slice); volume.html = yard volume
 eslint.config.js  ESLint flat config (TypeScript + browser/Node globals)
