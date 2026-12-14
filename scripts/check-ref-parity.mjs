@@ -7,18 +7,24 @@
 // while the shader (and the README) moved. This script closes that loop:
 //
 //   1. Every `constexpr double NAME = value;` in ref/wind_ref.hpp must exist in
-//      src/shaders/common.wgsl as `const NAME : f32 = value;` with the same value.
+//      src/shaders/common.wgsl as `const NAME : f32 = value;` with the same value,
+//      and so must every entry of `PHYS` in src/physics/constants.ts (the CPU
+//      twins' constants).
 //   2. The formulas ref/ re-implements must still appear verbatim (whitespace
-//      collapsed) in common.wgsl, droplets.wgsl, solver.wgsl and
-//      src/physics/params.ts.
+//      collapsed) in the shaders, the TypeScript twins and README.md; and the
+//      coefficients of Giles' erf^-1 polynomial must be the same list in
+//      droplets.wgsl, src/physics/dropsize.ts, ref/wind_ref.cpp and
+//      ref/derive_goldens.py.
 //   3. The test scenario (`SCENARIO_*` in ref/wind_ref_test.cpp) must be the
 //      slice's defaults, read from src/physics/params.ts (the shared physics
 //      schema) and src/sim/params.ts through Vite's module runner.
 //
 // Step 2 is a tripwire, not a proof: it fails when a pinned expression changes
-// *or is merely reformatted*. When it fires, update ref/wind_ref.cpp and the
-// golden values in ref/wind_ref_test.cpp (re-derive them; see that file), then
-// update the pin here.
+// *or is merely reformatted*. When it fires, update ref/wind_ref.cpp, change the
+// formula in ref/derive_goldens.py and re-run it (it rewrites ref/goldens.inc),
+// then update the pin here. The goldens themselves run in ctest (C++) and in
+// Vitest (test/ref/goldens.test.ts: the TypeScript twins and, when built, the
+// WebAssembly build of ref/).
 //
 // Run: npm run check:ref  (also part of the CI `ref` job)
 
@@ -58,6 +64,16 @@ for (const [name, value] of cpp) {
   else console.log(`ok   const ${name.padEnd(8)} = ${value}`);
 }
 
+const load = async (/** @type {string} */ rel) =>
+  (await runnerImport(join(ROOT, rel), { configFile: false, logLevel: 'silent' })).module;
+
+const physConsts = /** @type {{ PHYS: Record<string, number> }} */ (await load('src/physics/constants.ts')).PHYS;
+for (const [name, value] of Object.entries(physConsts)) {
+  if (!wgsl.has(name)) problems.push(`src/physics/constants.ts PHYS.${name} has no \`const ${name} : f32\` in src/shaders/common.wgsl`);
+  else if (wgsl.get(name) !== value) problems.push(`PHYS.${name}: src/physics/constants.ts has ${value}, common.wgsl has ${wgsl.get(name)}`);
+  else console.log(`ok   PHYS.${name.padEnd(18)} = ${value} (src/physics/constants.ts)`);
+}
+
 // --- 2. pinned formulas --------------------------------------------------------
 
 /** [file, expression that must appear (whitespace-insensitive), what ref/ function mirrors it] */
@@ -91,6 +107,96 @@ const PINS = [
   ['README.md', 'L_v ≈ 2.45 MJ/kg', 'L_VAP'],
   ['README.md', 'ΔT = −L_v · dm / (m_cell · c_p)', 'latent_dT'],
   ['README.md', 'T_v = (T + 273.15) · (1 + 0.61 · q)', 'virt_temp'],
+
+  // --- Extended physics (README "Extended physics") ---
+  // Smagorinsky LES
+  ['src/shaders/advect.wgsl', 'return pow(cell_volume(), 1.0 / f32(DIM));', 'filter_width'],
+  ['src/shaders/advect.wgsl', 'let s = 0.5 * (g[a][b] + g[b][a]); s2 += s * s;', 'strain_rate_magnitude'],
+  ['src/shaders/advect.wgsl', 'return sqrt(2.0 * s2);', 'strain_rate_magnitude'],
+  ['src/shaders/advect.wgsl', 'return (cs * delta) * (cs * delta) * s_mag;', 'smagorinsky_nu'],
+  ['src/shaders/advect.wgsl', 'return NU_T_CFL / (P.dt * s);', 'eddy_viscosity_limit'],
+  [
+    'src/shaders/advect.wgsl',
+    'nu = min(smagorinsky_nu(P.les_cs, filter_width(), strain_rate_magnitude(g)), eddy_viscosity_limit());',
+    'smagorinsky_nu, eddy_viscosity_limit',
+  ],
+  ['src/shaders/advect.wgsl', 't_new += P.dt * dtt / PR_T; q_new += P.dt * dqq / PR_T;', 'PR_T'],
+  ['src/physics/turbulence.ts', 'return (cs * delta) * (cs * delta) * sMag;', 'smagorinsky_nu (TS twin)'],
+  ['README.md', 'ν_t = (C_s Δ)² |S|, |S| = √(2 S_ij S_ij), S_ij = ½ (∂u_i/∂x_j + ∂u_j/∂x_i), Δ = (Π h_a)^(1/DIM)', 'smagorinsky_nu'],
+  ['README.md', 'Pr_t = 0.7', 'PR_T'],
+  ['README.md', '(NU_T_CFL = 0.3;', 'NU_T_CFL'],
+  // Vorticity confinement (non-physical)
+  ['src/shaders/advect.wgsl', 'if (len > 1.0e-6) {', 'confinement_force'],
+  ['src/shaders/advect.wgsl', 'let f = P.vort_eps * filter_width() * cross(gw / len, w);', 'confinement_force'],
+  ['src/physics/turbulence.ts', 'if (len <= 1e-6) return [0, 0, 0];', 'confinement_force'],
+  ['src/physics/turbulence.ts', 'const s = eps * delta;', 'confinement_force'],
+  ['README.md', 'f = ε Δ (N × ω),   N = ∇|ω| / |∇|ω||,   ω = ∇ × u', 'confinement_force'],
+  // Terrain profiles (slice)
+  ['src/sim/terrain.ts', 'return rise * Math.max(0, Math.min(1, (t - 0.1) / 0.8));', 'terrain_height'],
+  ['src/sim/terrain.ts', 'const d = Math.abs(t - 0.5) / 0.35;', 'terrain_height'],
+  ['src/sim/terrain.ts', 'return rise * (1 - smooth(d));', 'terrain_height'],
+  ['src/sim/terrain.ts', 'return rise * smooth(d);', 'terrain_height'],
+  ['src/sim/terrain.ts', 'return u * u * (3 - 2 * u);', 'terrain_height'],
+  ['README.md', 'slope:   z(x) = H · clamp((x/W − 0.1) / 0.8, 0, 1)', 'terrain_height'],
+  ['README.md', 'hill:    z(x) = H · (1 − smoothstep(|x/W − 0.5| / 0.35))', 'terrain_height'],
+  ['README.md', 'valley:  z(x) = H · smoothstep(|x/W − 0.5| / 0.35)', 'terrain_height'],
+  // Canopy
+  ['src/shaders/buoyancy.wgsl', 'v = v / (1.0 + P.dt * P.canopy_cd * lad * length(v));', 'canopy_drag_factor'],
+  ['src/shaders/droplets.wgsl', 'return 1.0 - exp(-LEAF_G * lad * dist);', 'interception_probability'],
+  ['src/shaders/droplets.wgsl', 'if (rand01(&iseed) < interception_probability(lad, length(vel_new) * P.dt)) {', 'interception_probability'],
+  ['src/shaders/apply_scatter.wgsl', 'return LEAF_GV * sqrt(max(speed, LEAF_U_MIN) / LEAF_SIZE);', 'leaf_conductance'],
+  ['src/shaders/apply_scatter.wgsl', 'let cap = LEAF_WATER_CAP * lad;', 'canopy_evaporation'],
+  ['src/shaders/apply_scatter.wgsl', 'let f_wet = pow(w / cap, 2.0 / 3.0);', 'canopy_evaporation'],
+  ['src/shaders/apply_scatter.wgsl', 'let dq = deficit * (1.0 - exp(-lad * leaf_conductance(speed) * f_wet * dt));', 'canopy_evaporation'],
+  ['src/shaders/apply_scatter.wgsl', 'return min(dq, w / RHO_AIR);', 'canopy_evaporation'],
+  ['README.md', 'F = −C_d · LAD · |u| u porous drag, applied as u ← u / (1 + dt · C_d · LAD · |u|)', 'canopy_drag_force, canopy_drag_factor'],
+  ['README.md', 'P = 1 − exp(−G · LAD · |v| dt) chance that leaves catch a drop in dt (G = 0.5)', 'interception_probability'],
+  ['README.md', 'W ≤ W_max = 0.2 kg/m² · LAD', 'LEAF_WATER_CAP'],
+  ['README.md', 'g_v = 0.0071 · √(max(|u|, 0.1 m/s) / 0.05 m)', 'leaf_conductance'],
+  ['README.md', 'Δq = (q_sat(T) − q) · (1 − exp(−LAD · g_v · f_wet · dt)), f_wet = (W / W_max)^(2/3)', 'canopy_evaporation'],
+  // Drop-size distributions (the erf^-1 coefficients are compared below)
+  ['src/shaders/droplets.wgsl', 'return 1.41421356 * erfinv_approx(2.0 * u - 1.0);', 'probit'],
+  ['src/shaders/droplets.wgsl', 'return r_med * exp(log(sigma_g) * probit(u));', 'lognormal_quantile'],
+  ['src/shaders/droplets.wgsl', 'return x * pow(-log(1.0 - u), 1.0 / n);', 'rosin_rammler_quantile'],
+  ['src/shaders/droplets.wgsl', 'return em.r_min * pow(em.r_max / em.r_min, u);', 'log-uniform sampler (unchanged)'],
+  ['README.md', 'r = r_med · σ_g^Φ⁻¹(U′)', 'lognormal_quantile'],
+  ['README.md', 'r = X · (−ln(1 − U′))^(1/n), F(r) = 1 − exp(−(r/X)^n)', 'rosin_rammler_quantile'],
+  ['README.md', 'E[r^k] = r_med^k · exp(k² ln²σ_g / 2)', 'lognormal_moment'],
+  ['README.md', 'E[r^k] = X^k · Γ(1 + k/n)', 'rosin_rammler_moment'],
+  // Collision-coalescence
+  ['src/shaders/coalesce.wgsl', 'let rs = r1 + r2; return eff * PI * rs * rs * dv;', 'collision_kernel'],
+  ['src/shaders/coalesce.wgsl', 'let pairs = max(floor(0.5 * n), 1.0);', 'coalescence_probability'],
+  ['src/shaders/coalesce.wgsl', 'return xi_max * kern * dt / dv * (0.5 * n * (n - 1.0)) / pairs;', 'coalescence_probability'],
+  ['src/shaders/coalesce.wgsl', 'return pow(g * r_a * r_a * r_a + r_b * r_b * r_b, 1.0 / 3.0);', 'coalesced_radius'],
+  ['README.md', 'K = E · π (r₁ + r₂)² · |v₁ − v₂|', 'collision_kernel'],
+  ['README.md', 'p = ξ_j K dt / ΔV · [n (n − 1) / 2] / ⌊n/2⌋', 'coalescence_probability'],
+  ['README.md', 'r′ = (γ r_j³ + r_k³)^(1/3)', 'coalesced_radius'],
+  // Surface energy balance
+  ['src/shaders/apply_scatter.wgsl', 'const K0 : f32 = 273.15;', 'longwave_net, skin_step'],
+  ['src/shaders/apply_scatter.wgsl', 'let sky = t_amb - SEB_SKY_DEPRESSION + K0;', 'longwave_net'],
+  ['src/shaders/apply_scatter.wgsl', 'return SEB_EMISSIVITY * SIGMA_SB * (tk * tk * tk * tk - sky * sky * sky * sky);', 'longwave_net'],
+  ['src/shaders/apply_scatter.wgsl', 'return SEB_H_FREE + SEB_H_FORCED * speed;', 'heat_transfer_coeff'],
+  ['src/shaders/apply_scatter.wgsl', 'let a = 4.0 * SEB_EMISSIVITY * SIGMA_SB * tk * tk * tk;', 'skin_step'],
+  ['src/shaders/apply_scatter.wgsl', 'let e = RHO_AIR * WET_EVAP_VEL * wet_frac * max(0.0, q_sat(ts) - qa);', 'skin_step'],
+  ['src/shaders/apply_scatter.wgsl', 'let cdt = SEB_SKIN_C / dt;', 'skin_step'],
+  [
+    'src/shaders/apply_scatter.wgsl',
+    'let next = (cdt * ts + sw - lw + a * ts + hc * ta + SEB_SOIL_G * t_amb - L_VAP * e) / (cdt + a + hc + SEB_SOIL_G);',
+    'skin_step',
+  ],
+  ['src/shaders/apply_scatter.wgsl', 'return vec3f(next, hc * (next - ta), e);', 'skin_step'],
+  ['src/physics/surface.ts', '* (flux * Math.max(0, cosIncidence) * transmittance + PHYS.SEB_DIFFUSE * flux * Math.max(0, sinElevation));', 'absorbed_shortwave (CPU only)'],
+  ['README.md', 'C dT_s/dt = SW − LW − H − G − L_v E', 'skin_step'],
+  ['README.md', 'SW = (1 − α) (S cos i · τ + f_dif · S · sin e)', 'absorbed_shortwave'],
+  ['README.md', 'LW = ε σ (T_s⁴ − (T_amb − ΔT_sky)⁴)', 'longwave_net'],
+  ['README.md', 'H = (h_free + h_forced |u|) (T_s − T_air)', 'heat_transfer_coeff'],
+  ['README.md', 'G = λ (T_s − T_amb)', 'skin_step'],
+  ['README.md', 'E = ρ v_e w (q_sat(T_s) − q_air)⁺', 'skin_step'],
+  [
+    'README.md',
+    'α = 0.23, f_dif = 0.15, ε = 0.95, ΔT_sky = 18 K, h_free = 5.7 W/(m²·K), h_forced = 3.8 W/(m²·K) per m/s, λ = 10 W/(m²·K), C = 4000 J/(m²·K) and v_e = 5 mm/s',
+    'SEB_* constants',
+  ],
 ];
 
 /** @type {Map<string, string>} */
@@ -100,6 +206,30 @@ for (const [file, expr, owner] of PINS) {
   cache.set(file, text);
   if (text.includes(collapse(expr))) console.log(`ok   ${file}: ${owner}`);
   else problems.push(`${file} no longer contains\n      ${expr}\n    (mirrored by ref/ ${owner}). Update ref/, re-derive the goldens, then update PINS.`);
+}
+
+// Giles' erf^-1 polynomial: one list of 18 coefficients (two branches of 9), in
+// the same order in every file that evaluates it.
+const POLY_LINE = /^\s*p = ([-\d.e]+)(?: \+ p \* w)?;/gm;
+/** @param {string} rel */
+const polyCoeffs = (rel) => [...read(rel).matchAll(POLY_LINE)].map((m) => Number(m[1]));
+const derive = read('ref/derive_goldens.py');
+/** @param {string} name */
+const pyList = (name) =>
+  [...(derive.match(new RegExp(`${name} = \\[([^\\]]*)\\]`))?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => Number(m[1]));
+/** @type {[file: string, coefficients: number[]][]} */
+const ERFINV = [
+  ['src/shaders/droplets.wgsl', polyCoeffs('src/shaders/droplets.wgsl')],
+  ['src/physics/dropsize.ts', polyCoeffs('src/physics/dropsize.ts')],
+  ['ref/wind_ref.cpp', polyCoeffs('ref/wind_ref.cpp')],
+  ['ref/derive_goldens.py', [...pyList('ERFINV_A'), ...pyList('ERFINV_B')]],
+];
+const [erfRef, erfWant] = /** @type {[string, number[]]} */ (ERFINV[0]);
+if (erfWant.length !== 18) problems.push(`${erfRef}: expected 18 erf^-1 coefficients, found ${erfWant.length}`);
+for (const [file, list] of ERFINV.slice(1)) {
+  if (list.length !== erfWant.length || list.some((v, i) => v !== erfWant[i])) {
+    problems.push(`${file}: the erf^-1 coefficients [${list.join(', ')}] differ from ${erfRef} [${erfWant.join(', ')}]`);
+  } else console.log(`ok   ${file}: erf^-1 polynomial (${list.length} coefficients)`);
 }
 
 // --- 3. scenario ---------------------------------------------------------------
@@ -115,8 +245,6 @@ const scenario = new Map(
   [...read('ref/wind_ref_test.cpp').matchAll(/^constexpr\s+double\s+(SCENARIO_\w+)\s*=\s*([^;]+);/gm)]
     .map((m) => [m[1] ?? '', evalLiteral(m[2] ?? '')]),
 );
-const load = async (/** @type {string} */ rel) =>
-  (await runnerImport(join(ROOT, rel), { configFile: false, logLevel: 'silent' })).module;
 const physics = /** @type {{ physicsDefaults: (app: string) => Record<string, number> }} */ (await load('src/physics/params.ts'));
 const slice = /** @type {{ defaultParams: () => Record<string, number> }} */ (await load('src/sim/params.ts'));
 const defs = physics.physicsDefaults('slice');
@@ -141,4 +269,4 @@ if (problems.length) {
   for (const p of problems) console.error(`- ${p}\n`);
   process.exit(1);
 }
-console.log(`\nref/ agrees with the shaders, src/physics/params.ts and README.md (${cpp.length} constants, ${PINS.length} pinned expressions, ${SCENARIO.length} scenario values).`);
+console.log(`\nref/ agrees with the shaders, the TypeScript twins and README.md (${cpp.length} constants, ${Object.keys(physConsts).length} PHYS constants, ${PINS.length} pinned expressions, erf^-1 coefficients, ${SCENARIO.length} scenario values).`);
