@@ -293,7 +293,7 @@ hill:    z(x) = H · (1 − smoothstep(|x/W − 0.5| / 0.35))
 valley:  z(x) = H · smoothstep(|x/W − 0.5| / 0.35)
 ```
 
-The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (mask value `TERRAIN_ID + 1`). The pressure solve, the walls, advection, tracers and spray therefore treat it like any solid; houses and trunks stand on it, emitters are kept above it, drops that hit it splash on the column's own ground row, and the scene draws it as earth. The four edge columns stay level, so the open side boundaries never copy from a terrain cell. There is no katabatic force: cold air on a slope is denser than the air beside it at the same height, so buoyancy and the pressure solve drain it downhill on their own. Limits: the ground is a staircase of 6 cm steps, which adds some form drag to the drainage flow; the yard volume stays flat (its glTF lawn is flat).
+The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (mask value `TERRAIN_ID + 1`). The pressure solve, the walls, advection, tracers and spray therefore treat it like any solid; houses and trunks stand on it, emitters are kept above it, drops that hit it splash on the column's own ground row, and the scene draws it as earth. The four edge columns stay level, so the open side boundaries never copy from a terrain cell. There is no katabatic force: cold air on a slope is denser than the air beside it at the same height, so buoyancy and the pressure solve drain it downhill on their own. The along-slope push is about g (ΔT / T) sin θ, 0.015 m/s² for a 4 K pool on the 3 m slope's 6.7°, so the drain builds over seconds. Measured on *Katabatic drain*, with a fountain at mid-slope spraying for 4 s and then stopping: over the next 8 s the cold pool's downhill edge advances from 3.1 m to 5.5 m below the source, its uphill edge stays 0.8 m above it, and the air in the lowest 40 cm moves downhill (0.17 to 0.09 m/s). In the slice a house or a trunk is a solid box down to the ground, a dam across the drainage path, so the preset turns obstacles off. Limits: the ground is a staircase of 6 cm steps. On the 6.7° slope a step comes every 8 cells and the drain gets over them. On the steepest flanks of *hill* and *valley* (up to 22°) a step comes every 2–3 cells and traps a thin cold layer: in the same test on a valley flank the pool stayed within 1 m of its source for 12 s. Cut cells would fix that. The yard volume stays flat (its glTF lawn is flat).
 
 #### Surface energy balance (sun-heated ground)
 
@@ -439,7 +439,7 @@ Schematic previews below — load the matching preset in-app for the full intera
 | **Vorticity confinement** | Non-physical: livelier small eddies; compare with the LES preset | — |
 | **Drop-size sorting** | Rosin–Rammler spray: big drops fly farthest and highest, small ones stop near the nozzle and evaporate | — |
 | **Spray into the canopy** | Foliage catches the spray and slows the jet; wet leaves keep cooling the crown | — |
-| **Katabatic drain** | Spray at the top of a 2 m slope: the cold pool drains downhill | — |
+| **Katabatic drain** | Fountain halfway up a 3 m slope: its cold pool drains downhill | — |
 | **Sunny afternoon** | Sun-heated lawn, cool shadows under trees and houses; the outflow pushes through thermals | — |
 
 **Reproducibility:** use **Share → Copy link** to encode the full state in the URL hash (`#s=…`), or **Export JSON** for offline archives.

@@ -36,10 +36,12 @@ export interface SliceHarnessApi {
   /**
    * The canopy: fluid cells with leaves, their leaf area (m² per metre of
    * depth), the water the leaves hold (kg per metre; the `wet` buffer's canopy
-   * slots) in how many cells, and the mean wind speed and air temperature in them.
+   * slots) in how many cells, the mean wind speed and air temperature in the leafy
+   * cells, and the mean air temperature in the cells whose leaves are wet.
    */
   canopy: () => Promise<{
     ladCells: number; leafArea: number; water: number; wetCells: number; meanSpeed: number; meanT: number;
+    wetT: number;
   }>;
   diagnostics: () => Promise<{
     minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean;
@@ -148,7 +150,7 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       const water = (await read(f.wet, (f.surfaceSlots + n) * 4)).slice(f.surfaceSlots);
       const vel = await read(f.vel0, n * 8);
       const T = await read(f.T0, n * 4);
-      let ladCells = 0, leafArea = 0, w = 0, wetCells = 0, speed = 0, tSum = 0;
+      let ladCells = 0, leafArea = 0, w = 0, wetCells = 0, speed = 0, tSum = 0, wetTSum = 0;
       f.cellData.lad.forEach((lad, k) => {
         if (lad > 0) {
           ladCells++;
@@ -156,11 +158,12 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
           speed += Math.hypot(vel[2 * k]!, vel[2 * k + 1]!);
           tSum += T[k]!;
         }
-        if (water[k]! > 0) { wetCells++; w += water[k]! * cellArea; }
+        if (water[k]! > 0) { wetCells++; w += water[k]! * cellArea; wetTSum += T[k]!; }
       });
       return {
         ladCells, leafArea, water: w, wetCells,
         meanSpeed: ladCells ? speed / ladCells : 0, meanT: ladCells ? tSum / ladCells : Number.NaN,
+        wetT: wetCells ? wetTSum / wetCells : Number.NaN,
       };
     },
     async diagnostics() {

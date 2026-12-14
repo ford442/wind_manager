@@ -352,7 +352,7 @@ export const SIM_PRESETS: SimPreset[] = [
   {
     id: 'canopy-spray',
     label: 'Spray into the canopy — wet leaves cool the crown',
-    hint: 'Canopy drag on: a hose aimed into the hero tree — the foliage catches the spray, slows the jet, and the wet leaves keep evaporating after the drops are gone.',
+    hint: 'Canopy drag on: a hose aimed up into the low crown of the second tree from the left — the foliage catches the spray and slows the air through it, and the wet leaves keep evaporating after the drops are gone.',
     patch: {
       latentOn: true,
       canopyDrag: true,
@@ -365,17 +365,20 @@ export const SIM_PRESETS: SimPreset[] = [
       showTracers: true,
     },
     emitters: [
-      em('water', 0.8, 0.4, { useFrac: true, angleDeg: 38, spreadDeg: 8, speed: 13, rate: 12000, rMinUm: 30, rMaxUm: 400 }),
+      // Slice drops lose their launch speed within about a metre, so the hose
+      // stands just short of a low crown (0.9–2.5 m up) rather than the hero's.
+      em('water', 4.6, 0.4, { angleDeg: 40, spreadDeg: 10, speed: 12, rate: 12000, rMinUm: 30, rMaxUm: 800 }),
     ],
   },
   {
     id: 'katabatic',
-    label: 'Katabatic drain — cold pool on a slope',
-    hint: 'Terrain on: the spray at the top of a 2 m slope cools the air, and the cold pool drains downhill (to the left) under its own weight.',
+    label: 'Katabatic drain — cold air sliding down a slope',
+    hint: 'Terrain on: a fountain halfway up a 3 m slope. Its cold air pools on the ground and drains downhill (to the left) under its own weight while the pool’s uphill edge stays put. Obstacles are off: in the slice a house or trunk is a dam across the drain.',
     patch: {
       latentOn: true,
       terrain: 'slope',
-      terrainRise: 2,
+      terrainRise: 3,
+      solidObstacles: false,
       overlay: 2,
       tAmb: 33,
       rhAmb: 15,
@@ -384,7 +387,7 @@ export const SIM_PRESETS: SimPreset[] = [
       showArrows: false,
     },
     emitters: [
-      em('water', 0.86, 0.3, { useFrac: true, angleDeg: 0, spreadDeg: 10, speed: 12, rate: 14000, rMinUm: 30, rMaxUm: 500 }),
+      em('water', 0.5, 0.3, { useFrac: true, angleDeg: 0, spreadDeg: 10, speed: 12, rate: 14000, rMinUm: 30, rMaxUm: 500 }),
     ],
   },
   {
