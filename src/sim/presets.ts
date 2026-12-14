@@ -167,7 +167,7 @@ export const SIM_PRESETS: SimPreset[] = [
   {
     id: 'tree-shake',
     label: '100 ft tree shake — hero demo',
-    hint: 'Hose at the left fence; the outflow rides over and around the three houses and travels ~90+ ft to the tall canopy on the right, and through it (canopy drag on).',
+    hint: 'Hose at the left fence; the outflow rides over and around the three houses and travels ~90+ ft to the tall canopy on the right, and through it (canopy drag on; the crown above the hose catches part of the spray).',
     patch: {
       latentOn: true,
       // The crowns are porous: the gust pushes through the foliage, not past a ghost.

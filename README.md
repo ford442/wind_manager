@@ -288,7 +288,7 @@ The semi-implicit drag slows the air through a crown however dense it is, but ca
 Measured, drag on vs off:
 
 - *Spray into the canopy* (slice, 4 s): the leaves hold 3.4 g of water per metre of depth over 418 cells, and the air through the crowns is 41 % slower (0.25 vs 0.42 m/s). Four seconds after the hose stops they still hold all of it: a film that thin covers little of the leaf area (f_wet ≈ 0.03), so it takes about a minute to dry, and the air in the wet cells is only ~0.1 K below ambient.
-- *100 ft tree shake* (slice, 15 s): the outflow reaches the crowns, and the air through them is 12 % slower (0.28 vs 0.32 m/s).
+- *100 ft tree shake* (slice, 15 s): the fence hose sprays up through the leftmost crown, whose leaves catch part of the spray, so the coldest air is 31.2 °C instead of 28.6 °C (34 °C ambient). The air through the crowns is 12 % slower (0.28 vs 0.32 m/s). In neither run does the outflow reach the hero tree within those 15 s (0.01 m/s at its foot).
 - *Hose through the hero crown* (volume, 4 s): the leaves catch 18 g. The air in the crowns still moves at centimetres per second, so the drag, which goes as |u|², slows it by only 6 %.
 
 A slice drop loses its launch speed within about a metre, so the slice preset sprays a low crown (0.9–2.5 m up) from 1.5 m away. Aimed at the hero crown, 1.9 m up, its drops never got there. Not modelled: the drag on the trunks' upwind wake (trunks are solid), leaf flutter feeding back on the flow, and the water that drips off (it is not tracked).
