@@ -80,10 +80,13 @@ export function renderDiagnosticTable(table: HTMLTableElement, dim: 2 | 3, scena
     .join('')}<th title="Analytic estimate or reference">Theory</th></tr></thead>`;
   const body = rows.map((r) => {
     const cells = scenarios.map((s) => `<td>${f(r.value(s), r.unit)}</td>`).join('');
-    const theories = r.theory ? scenarios.map((s) => r.theory!(s)) : [];
-    const th = theories.length === 0
-      ? ''
-      : theories.map((t) => (typeof t === 'string' ? t : f(t, r.unit))).filter((t, i, a) => a.indexOf(t) === i).join(' / ');
+    const theories = r.theory
+      ? scenarios.map((s) => { const t = r.theory!(s); return typeof t === 'string' ? t : f(t, r.unit); })
+      : [];
+    // A shared estimate once; otherwise one line per scenario, named.
+    const th = theories.every((t) => t === theories[0])
+      ? theories[0] ?? ''
+      : theories.map((t, i) => `${scenarios[i]!.name} ${t}`).join('<br>');
     return `<tr${r.tip ? ` title="${r.tip.replace(/"/g, '&quot;')}"` : ''}><th>${r.label}</th>${cells}<td class="theory">${th}</td></tr>`;
   }).join('');
   table.innerHTML = `${head}<tbody>${body}</tbody>`;

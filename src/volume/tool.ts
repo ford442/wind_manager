@@ -8,7 +8,7 @@ import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
 import { ambientHumidity } from '../physics/params';
 import { randomSeed, sanitizeSeed } from '../sim/seed';
 import { VOLUME_VARIANT } from '../solver/variant';
-import { LiveChart, SCENARIO_COLORS, SERIES_COLORS, type ChartData, type LineSpec } from '../tool/charts';
+import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, type ChartData, type LineSpec } from '../tool/charts';
 import { CanvasRecorder, composite, downloadBlob, downloadText, exportName } from '../tool/capture';
 import { renderDiagnosticTable } from '../tool/diagTable';
 import { ProbeSet, renderProbeChips } from '../tool/probesUi';
@@ -105,9 +105,9 @@ export function setupVolumeTool(
     pair(charts.speed, 'front_speed_m_s', 'theory_speed_m_s', 'measured', 'k√(g′h)');
     pair(charts.budget, 'evaporated_g', 'vapor_excess_g', 'evaporated', 'vapour excess');
     const q = quantity.value as ProbeQuantity;
-    const shown = probes.list.slice(0, SERIES_COLORS.length);
+    const shown = probes.list.slice(0, PROBE_COLORS.length);
     const data: ChartData = [st.time, ...shown.map((p) => st.data(probeKey(p, q)) ?? [])];
-    charts.probes.update(shown.map((p, i) => ({ label: p.id.toUpperCase(), color: SERIES_COLORS[i]! })), data, PROBE_QUANTITIES[q].unit);
+    charts.probes.update(shown.map((p, i) => ({ label: p.id.toUpperCase(), color: PROBE_COLORS[i]! })), data, PROBE_QUANTITIES[q].unit);
     renderDiagnosticTable($<HTMLTableElement>('diag-table'), 3, [{ name: 'Run', color, log, froudeK: settings.froudeK }]);
     const dropped = app.resources?.instruments.dropped ?? 0;
     $('inst-status').textContent = `${st.length.toLocaleString()} samples` +

@@ -6,10 +6,15 @@ import type { Cell } from '../analysis/series';
  * Live line charts (uPlot). Series colors are the validated categorical
  * order on the app's dark surface (#0d1520): scenario A is slot 1, B slot 2;
  * within a chart a second measure of the same scenario (theory, gust front)
- * is dashed, never a new hue. One y-axis per chart: two units → two charts.
+ * is dashed, never a new hue. Probes take the slots after the scenarios
+ * (validated as their own run of six), so blue and orange always mean A and
+ * B; in a comparison B's probe lines are dashed. One y-axis per chart: two
+ * units → two charts.
  */
 export const SERIES_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'] as const;
 export const SCENARIO_COLORS = { A: SERIES_COLORS[0], B: SERIES_COLORS[1] } as const;
+/** One hue per probe, in placement order; probes past the sixth are not charted (they stay in the CSV). */
+export const PROBE_COLORS = SERIES_COLORS.slice(2);
 
 const AXIS = '#7c8ea3';
 const GRID = '#1b2635';
@@ -71,7 +76,8 @@ export class LiveChart {
       width: this.width(),
       height: this.height,
       scales: { x: { time: false } },
-      legend: { live: true },
+      // A dashed line's legend marker is dashed too: identity is not hue alone.
+      legend: { live: true, markers: { dash: (u, i) => (u.series[i]?.dash ? 'dashed' : 'solid') } },
       cursor: { drag: { x: true, y: false } },
       axes: [
         { stroke: AXIS, grid: { stroke: GRID, width: 1 }, ticks: { stroke: GRID }, label: 'sim time (s)', labelSize: 18, font: '11px ui-sans-serif, system-ui', labelFont: '11px ui-sans-serif, system-ui' },

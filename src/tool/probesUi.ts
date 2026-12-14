@@ -1,5 +1,6 @@
 import type { ProbeDef, ProbeKind } from '../instruments/layout';
 import { MAX_PROBES } from '../instruments/layout';
+import { PROBE_COLORS } from './charts';
 
 const KIND_LABEL: Record<ProbeKind, string> = {
   anemometer: 'anemometer',
@@ -48,10 +49,18 @@ export class ProbeSet {
 
 /** The removable chips of the probe list. */
 export function renderProbeChips(el: HTMLElement, probes: ProbeSet, dim: 2 | 3): void {
-  el.replaceChildren(...probes.list.map((p) => {
+  el.replaceChildren(...probes.list.map((p, i) => {
     const chip = document.createElement('span');
     chip.className = 'probe-chip';
-    chip.textContent = probes.describe(p, dim);
+    // The probe's chart hue (none past the charted few: CSV only).
+    const color = PROBE_COLORS[i];
+    if (color) {
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      swatch.style.background = color;
+      chip.append(swatch);
+    }
+    chip.append(probes.describe(p, dim));
     const del = document.createElement('button');
     del.type = 'button';
     del.textContent = '×';

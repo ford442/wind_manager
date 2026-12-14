@@ -47,7 +47,7 @@ import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuanti
 import { instrumentsCpu } from './instruments/cpu';
 import { fieldsToVtk, type FieldDump } from './analysis/vtk';
 import { ambientHumidity } from './physics/params';
-import { LiveChart, SCENARIO_COLORS, SERIES_COLORS, alignTables, type ChartData, type LineSpec } from './tool/charts';
+import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, alignTables, type ChartData, type LineSpec } from './tool/charts';
 import { CanvasRecorder, composite, downloadBlob, downloadText, exportName, type CompositePanel } from './tool/capture';
 import { renderDiagnosticTable } from './tool/diagTable';
 import { ProbeSet, renderProbeChips, renderSliceMarkers } from './tool/probesUi';
@@ -621,7 +621,7 @@ function main(): void {
   function refreshProbeChart(): void {
     const q = probeQuantity.value as ProbeQuantity;
     const ids = active();
-    const shown = probes.list.slice(0, SERIES_COLORS.length);
+    const shown = probes.list.slice(0, PROBE_COLORS.length);
     const lines: LineSpec[] = [];
     const tables: ChartData[] = [];
     for (const id of ids) {
@@ -629,7 +629,7 @@ function main(): void {
       const cols = shown.map((p) => st.data(probeKey(p, q)) ?? []);
       shown.forEach((p, i) => lines.push({
         label: `${p.id.toUpperCase()}${ids.length > 1 ? ` ${id}` : ''}`,
-        color: SERIES_COLORS[i]!,
+        color: PROBE_COLORS[i]!,
         dash: id === 'B',
       }));
       tables.push([st.time, ...cols]);

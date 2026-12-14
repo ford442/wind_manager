@@ -84,7 +84,8 @@
       border: 1px solid var(--border); background: #0d1520; font-size: 11px;
     }
     .probe-chip button { padding: 0 6px; font-size: 12px; line-height: 18px; }
-    .tool-main { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 12px; margin-top: 12px; }
+    .tool-main { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+    .tool-main > div:first-child { min-width: 0; overflow-x: auto; }
     @media (max-width: 1100px) { .tool-main { grid-template-columns: 1fr; } }
     #diag-table th, #diag-table td { padding: 3px 6px; border-bottom: 1px solid #172231; text-align: right; }
     #diag-table thead th { color: var(--muted); font: 600 11px ui-sans-serif, system-ui, sans-serif; }
