@@ -1,5 +1,8 @@
 import { MAX_EMITTERS } from '../sim/emitters';
-import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
+import { DROP_SIZE_DEFAULTS, clampDropSize, meanDropMassKg, type DropSizeDist } from '../physics/dropsize';
+import {
+  EXTENDED_PHYSICS_KEYS, ambientHumidity, physicsDefaults, type ExtendedPhysicsKey, type PhysicsParams,
+} from '../physics/params';
 import { LAYOUT } from '../render/sceneData';
 import type { Quality } from './yardUniform';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
@@ -33,6 +36,10 @@ export interface VolumeEmitter {
   dropsPerParcel: number;
   rMinUm: number;
   rMaxUm: number;
+  /** Drop-size distribution over [rMinUm, rMaxUm] (src/physics/dropsize.ts). */
+  dist: DropSizeDist;
+  dScaleUm: number;
+  dShape: number;
 }
 
 export type ViewMode = 'yard' | 'side' | 'split';
@@ -98,6 +105,7 @@ export function waterEmitter(x: number, z: number, partial: Partial<VolumeEmitte
     dropsPerParcel: 40,
     rMinUm: 40,
     rMaxUm: 650,
+    ...DROP_SIZE_DEFAULTS,
     ...partial,
   };
 }
@@ -115,6 +123,7 @@ export function airEmitter(x: number, z: number, partial: Partial<VolumeEmitter>
     dropsPerParcel: 1,
     rMinUm: 50,
     rMaxUm: 800,
+    ...DROP_SIZE_DEFAULTS,
     ...partial,
   };
 }
@@ -190,6 +199,7 @@ export function clampVolumeEmitter(em: VolumeEmitter): void {
   em.rate = Math.max(0, Math.min(150000, em.rate));
   em.rMinUm = Math.max(5, Math.min(2000, em.rMinUm));
   em.rMaxUm = Math.max(em.rMinUm, Math.min(2000, em.rMaxUm));
+  clampDropSize(em);
 }
 
 export interface VolumePreset {
@@ -198,14 +208,22 @@ export interface VolumePreset {
   apply: (p: VolumeParams) => void;
 }
 
-/** Hot, dry afternoon (the slice's "strong vertical hose" air). */
-const base = (p: VolumeParams, emitters: VolumeEmitter[], latentOn = true): void => {
+/**
+ * Hot, dry afternoon (the slice's "strong vertical hose" air). Every
+ * extended-physics term is reset to its default (off) unless `extended` sets it.
+ */
+const base = (
+  p: VolumeParams, emitters: VolumeEmitter[], latentOn = true,
+  extended: Partial<Pick<PhysicsParams, ExtendedPhysicsKey>> = {},
+): void => {
   p.emitters = emitters;
   p.latentOn = latentOn;
   p.tAmb = 32;
   p.rhAmb = 18;
   p.solidObstacles = true;
   p.sideZ = emitters[0]?.z ?? VOLUME_DOMAIN.d * 0.5;
+  const d = physicsDefaults('volume');
+  for (const k of EXTENDED_PHYSICS_KEYS) (p as Record<ExtendedPhysicsKey, number | boolean>)[k] = extended[k] ?? d[k];
 };
 
 export const VOLUME_PRESETS: readonly VolumePreset[] = [
@@ -242,12 +260,41 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
       base(p, [hose, airEmitter(hose.x - 1.5, hose.z, { y: 0.35, angleDeg: 88, azimuthDeg: 0 })]);
     },
   },
+  // --- Extended physics (README "Extended physics"): one preset per term. ---
+  {
+    id: 'les-hose',
+    label: 'Hose with Smagorinsky LES (eddy mixing)',
+    apply: (p) => base(p, [defaultHose()], true, { turbulence: true }),
+  },
+  {
+    id: 'canopy-hose',
+    label: 'Hose through the hero crown (canopy drag + wet leaves)',
+    apply: (p) => {
+      const t = heroTree();
+      base(p, [waterEmitter(t.x - 3, t.z, { angleDeg: 30, azimuthDeg: 0, speed: 13 })], true, { canopyDrag: true, canopyLad: 1.5 });
+    },
+  },
+  {
+    id: 'sunny-hose',
+    label: 'Sunny afternoon: sun-heated lawn vs the hose',
+    // The sun is the Light panel's (no preset sets it); raise it for a midday sun.
+    apply: (p) => base(p, [defaultHose()], true, { surfaceEnergy: true, sunFlux: 850 }),
+  },
+  {
+    id: 'mist-coalescence',
+    label: 'Fine Rosin–Rammler mist with coalescence',
+    apply: (p) => base(p, [waterEmitter(defaultHose().x, VOLUME_DOMAIN.d * 0.5, {
+      rMinUm: 10, rMaxUm: 900, dist: 'rosin-rammler', dScaleUm: 120, dShape: 1.8, spreadDeg: 15,
+    })], true, { coalescence: true, coalescenceEff: 1 }),
+  },
 ];
 
 export const VOLUME_EMITTER_LIMIT = MAX_EMITTERS;
 
-/** Mean drop mass (kg) for radii log-uniform in [rMin, rMax] (how `emit` in droplets.wgsl samples them). */
+/** Mean drop mass (kg) of the radii `emit` (droplets.wgsl `sample_radius`) draws. */
 export function meanDropMass(em: VolumeEmitter): number {
+  // Log-uniform in [rMin, rMax] has a closed form; the others integrate the sampler.
+  if (em.dist !== 'loguniform') return meanDropMassKg(em);
   const a = em.rMinUm * 1e-6;
   const b = em.rMaxUm * 1e-6;
   const meanR3 = Math.abs(b - a) < 1e-12 ? a ** 3 : (b ** 3 - a ** 3) / (3 * Math.log(b / a));

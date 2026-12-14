@@ -45,6 +45,10 @@ export const VOL_BYTES = {
   droplet: 32,
   /** `VPressureNode` (src/volume/pressure.ts). */
   pressureNode: 32,
+  /** `(ν_t, |ω|)` per cell (advect.wgsl `turb`). */
+  turb: 8,
+  /** `[parked drop, count]` per cell (coalesce.wgsl). */
+  coalCell: 8,
 } as const;
 
 export function gridById(id: string): VolumeGrid {
@@ -96,9 +100,14 @@ export function volumeBufferTable(g: VolumeGrid, maxDroplets = VOLUME_MAX_DROPLE
     row('T0, T1, q0, q1 (each)', n, VOL_BYTES.scalar),
     row('accQT', n, VOL_BYTES.accQT),
     row('accM', n, VOL_BYTES.accM),
-    row('solid mask', n, VOL_BYTES.scalar),
-    row('wet, accWet (each)', floor, VOL_BYTES.scalar),
+    // Mask, then leaf area density per cell, sunlight and ground row per floor cell.
+    row('solid mask + cell data', 2 * n + 2 * floor, VOL_BYTES.scalar),
+    // Wetness per floor cell, then canopy water per cell and skin temperature per floor cell.
+    row('wet, accWet (each)', 2 * floor + n, VOL_BYTES.scalar),
+    row('turb (eddy viscosity)', n, VOL_BYTES.turb),
+    row('coalescence cells', n, VOL_BYTES.coalCell),
     row('droplets', maxDroplets, VOL_BYTES.droplet),
+    row('coalescence partners', maxDroplets, VOL_BYTES.scalar),
   ];
   levelDims(g).forEach(([x, y, z], i) => {
     const c = x * y * z;

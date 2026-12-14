@@ -4,6 +4,7 @@ import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
 import { LAYOUT } from './sceneData';
 import { N_SOLIDS, SOLID_DEF_FLOATS, packSolidDefs, type SolidLayout } from '../sim/solids';
+import { terrainProfile } from '../sim/terrain';
 import { blendedColorTarget, workgroups1d } from './webgpu';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
 
@@ -92,9 +93,12 @@ export const ENV_PARAMS_LAYOUT = {
   BYTE_LENGTH: 64 + MAX_EMITTERS * 16,
 } as const;
 
-/** `SceneLayout.solids` starts after trees, houses and clouds. */
+/** `SceneLayout.solids` starts after trees, houses and clouds; `ground` follows it. */
 const SCENE_SOLIDS_OFFSET = N_TREES * 32 + N_HOUSES * 16 + N_CLOUDS * 16;
-const SCENE_BYTES = SCENE_SOLIDS_OFFSET + N_SOLIDS * SOLID_DEF_FLOATS * 4;
+const SCENE_GROUND_OFFSET = SCENE_SOLIDS_OFFSET + N_SOLIDS * SOLID_DEF_FLOATS * 4;
+/** `GROUND_SAMPLES` in environment.wgsl. */
+const GROUND_SAMPLES = 128;
+const SCENE_BYTES = SCENE_GROUND_OFFSET + GROUND_SAMPLES * 4;
 
 export function envOverlayActive(p: Params): boolean {
   if (!p.stylizedView) return false;
@@ -168,7 +172,7 @@ export async function createEnvironmentRenderer(
       { binding: 0, visibility: V | F, buffer: { type: 'uniform' } },
       { binding: 1, visibility: V, buffer: ro },
       { binding: 2, visibility: V, buffer: ro },
-      { binding: 3, visibility: V, buffer: ro },
+      { binding: 3, visibility: V | F, buffer: ro }, // scene: layout (V) + ground profile (F)
       { binding: 4, visibility: F, buffer: ro },
       { binding: 5, visibility: F, buffer: ro },
       { binding: 6, visibility: V | F, buffer: ro }, // wet: ground (F) + wall faces (V)
@@ -291,6 +295,7 @@ export async function createEnvironmentRenderer(
     if (uploadedSolids === f.solids) return;
     uploadedSolids = f.solids;
     device.queue.writeBuffer(scene, SCENE_SOLIDS_OFFSET, packSolidDefs(f.solids.boxes));
+    device.queue.writeBuffer(scene, SCENE_GROUND_OFFSET, terrainProfile(f.solids, GROUND_SAMPLES));
   }
 
   const writer = new UniformWriter(ENV_PARAMS_LAYOUT.BYTE_LENGTH);

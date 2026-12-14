@@ -1,10 +1,12 @@
 import type { UniformWriter } from '../sim/uniformWriter';
+import { DIST_CODE, truncationBounds } from '../physics/dropsize';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { volumeGrid, volumeSpacing, type VolumeEmitter, type VolumeParams } from './params';
-import { writePhysicsUniform } from '../physics/params';
+import { PHYSICS_EXT_LAYOUT, writePhysicsUniform } from '../physics/params';
 
 /**
- * `Params` in dim3.wgsl — 64 bytes.
+ * `Params` in dim3.wgsl — 96 bytes: the volume's 64-byte core, then the
+ * extended-physics block both apps share (`PHYSICS_EXT_LAYOUT`).
  *
  * | Offset | Field         | Type  |
  * |-------:|---------------|-------|
@@ -15,13 +17,15 @@ import { writePhysicsUniform } from '../physics/params';
  * |     32 | t_amb, q_amb, latent_on, time | f32×4 |
  * |     48 | seed, emitter_count | u32×2 |
  * |     56 | relax, damp   | f32×2 |
+ * |     64 | les_cs …      | `PHYSICS_EXT_LAYOUT` |
  */
 export const VOL_PARAMS_LAYOUT = {
   nx: 0, ny: 4, nz: 8, maxDroplets: 12,
   h: 16, dt: 28,
   tAmb: 32, qAmb: 36, latentOn: 40, time: 44,
   seed: 48, emitterCount: 52, relax: 56, damp: 60,
-  BYTE_LENGTH: 64,
+  ...PHYSICS_EXT_LAYOUT,
+  BYTE_LENGTH: PHYSICS_EXT_LAYOUT.END,
 } as const;
 
 /**
@@ -35,12 +39,17 @@ export const VOL_PARAMS_LAYOUT = {
  * | 20 | azimuth (rad) | | 44 | r_max (m) |
  * | 24 | spread (rad) | | 48 | seed (u32) |
  * | 28 | speed | | 52 | mult (drops per parcel) |
- * | | | | 56–63 | pad |
+ * | | | | 56 | dist (`DIST_CODE`) |
+ * | | | | 60 | d_scale (m) |
+ * | | | | 64 | d_shape |
+ * | | | | 68, 72 | u_lo, u_hi (`truncationBounds`) |
+ * | | | | 76–79 | pad |
  */
 export const VOL_EMITTER_LAYOUT = {
   pos: 0, size: 12, angle: 16, azimuth: 20, spread: 24, speed: 28,
   count: 32, kind: 36, rMin: 40, rMax: 44, seed: 48, mult: 52,
-  STRIDE: 64,
+  dist: 56, dScale: 60, dShape: 64, uLo: 68, uHi: 72,
+  STRIDE: 80,
 } as const;
 
 export const VOL_EMITTER_ARRAY_BYTES = MAX_EMITTERS * VOL_EMITTER_LAYOUT.STRIDE;
@@ -96,6 +105,12 @@ export function packVolEmitter(w: UniformWriter, base: number, d: VolEmitterDisp
   w.f32(base + L.rMax, e.rMaxUm * 1e-6);
   w.u32(base + L.seed, d.seed);
   w.f32(base + L.mult, e.type === 'water' ? e.dropsPerParcel : 1);
+  const b = truncationBounds(e);
+  w.u32(base + L.dist, DIST_CODE[e.dist]);
+  w.f32(base + L.dScale, e.dScaleUm * 1e-6);
+  w.f32(base + L.dShape, e.dShape);
+  w.f32(base + L.uLo, b.uLo);
+  w.f32(base + L.uHi, b.uHi);
 }
 
 export function packVolSubstep(

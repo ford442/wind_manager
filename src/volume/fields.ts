@@ -2,6 +2,8 @@ import { volumeGrid, volumeQAmb, volumeSpacing, type VolumeParams } from './para
 import { cellCount, type VolumeGrid, VOL_BYTES } from './grid';
 import { volPressureHierarchy } from './pressure';
 import { countSolid } from './voxelize';
+import { packCellData, solidBufferWords, wetBufferSlots, type CellData } from '../physics/cellData';
+import { volumeCellData, volumeCellDataKey, volumeCellGrid, volumeSkinInit, type VolCrown } from './cellData';
 
 export interface VolPressureLevel {
   nx: number;
@@ -30,11 +32,27 @@ export interface VolumeFields {
   q1: GPUBuffer;
   accQT: GPUBuffer;
   accM: GPUBuffer;
-  /** Ground wetness per floor cell (`k * nx + i`) and its accumulator. */
+  /**
+   * Ground wetness per floor cell (`k * nx + i`) and its accumulator; then
+   * canopy water per cell and the skin temperature per floor cell
+   * (src/physics/cellData.ts).
+   */
   wet: GPUBuffer;
   accWet: GPUBuffer;
-  /** Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside collider `id` (src/volume/voxelize.ts). */
+  /** Wetness slots at the start of `wet` (one per floor cell). */
+  surfaceSlots: number;
+  floorSlots: number;
+  /** Per cell (ν_t, |ω|) and coalescence pairing; per drop, its partner. */
+  turb: GPUBuffer;
+  coalCells: GPUBuffer;
+  partner: GPUBuffer;
+  /**
+   * Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside collider `id`
+   * (src/volume/voxelize.ts), then the static cell data (src/physics/cellData.ts).
+   */
   solid: GPUBuffer;
+  /** CPU copy of the cell data after the mask. */
+  cellData: CellData;
   /** CPU copy of `solid` (the pressure graphs, the probe and walk collision read it). */
   mask: Uint32Array<ArrayBuffer>;
   solidCells: number;
@@ -48,13 +66,21 @@ export interface VolumeFields {
    * pass `upload`) and rebuild the pressure graphs around it.
    */
   setMask: (queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload?: boolean) => void;
+  /**
+   * Rewrite the cell data when the canopy or sun settings changed, and start
+   * the ground skin in equilibrium with the sun when it changed or the surface
+   * energy balance was turned on.
+   */
+  sync: (queue: GPUQueue, p: VolumeParams) => void;
   destroy: () => void;
 }
 
-export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFields {
+export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: readonly VolCrown[] = []): VolumeFields {
   const grid = volumeGrid(p);
   const n = cellCount(grid);
   const floor = grid.nx * grid.nz;
+  const cellGrid = volumeCellGrid(grid);
+  const wetSlots = wetBufferSlots(cellGrid, floor);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
   const all: GPUBuffer[] = [];
   const mk = (label: string, size: number) => {
@@ -92,9 +118,15 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     q1: mk('vol q1', n * 4),
     accQT: mk('vol accQT', n * VOL_BYTES.accQT),
     accM: mk('vol accM', n * VOL_BYTES.accM),
-    wet: mk('vol wet', floor * 4),
-    accWet: mk('vol accWet', floor * 4),
-    solid: mk('vol solid', n * 4),
+    wet: mk('vol wet', wetSlots * 4),
+    accWet: mk('vol accWet', wetSlots * 4),
+    surfaceSlots: floor,
+    floorSlots: floor,
+    turb: mk('vol turb', n * VOL_BYTES.turb),
+    coalCells: mk('vol coal cells', n * VOL_BYTES.coalCell),
+    partner: mk('vol coal partner', p.maxDroplets * 4),
+    solid: mk('vol solid', solidBufferWords(cellGrid) * 4),
+    cellData: volumeCellData(p, grid, empty, crowns),
     mask: empty,
     solidCells: 0,
     pressure,
@@ -102,8 +134,25 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     dropCounter: mk('vol drop counter', 4),
     reset,
     setMask,
+    sync,
     destroy: () => { for (const b of all) b.destroy(); },
   };
+
+  // The last params the cell data was written for (a mask change rewrites it too).
+  let cellParams: VolumeParams = p;
+  let writtenCells = '';
+  let skinOn = false;
+
+  function writeCellData(queue: GPUQueue, params: VolumeParams): void {
+    f.cellData = volumeCellData(params, grid, f.mask, crowns);
+    queue.writeBuffer(f.solid, n * 4, packCellData(cellGrid, f.cellData));
+    cellParams = params;
+    writtenCells = volumeCellDataKey(params);
+  }
+
+  function writeSkin(queue: GPUQueue, params: VolumeParams): void {
+    queue.writeBuffer(f.wet, (floor + n) * 4, volumeSkinInit(params, f.cellData));
+  }
 
   function setMask(queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload = false): void {
     if (mask.length !== n) throw new Error(`setMask: ${mask.length} cells, grid has ${n}`);
@@ -113,6 +162,19 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, mask).forEach((lv, i) => {
       queue.writeBuffer(pressure[i]!.graph, 0, lv.nodes);
     });
+    // Crowns and shade follow the new mask.
+    writeCellData(queue, cellParams);
+    if (skinOn) writeSkin(queue, cellParams);
+  }
+
+  function sync(queue: GPUQueue, params: VolumeParams): void {
+    let sunChanged = false;
+    if (volumeCellDataKey(params) !== writtenCells) {
+      writeCellData(queue, params);
+      sunChanged = true;
+    }
+    if (params.surfaceEnergy && (!skinOn || sunChanged)) writeSkin(queue, params);
+    skinOn = params.surfaceEnergy;
   }
 
   function reset(queue: GPUQueue, params: VolumeParams): void {
@@ -123,8 +185,12 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams): VolumeFi
     for (const b of [f.q0, f.q1]) queue.writeBuffer(b, 0, q);
     queue.writeBuffer(f.accQT, 0, new Int32Array(n * 2));
     queue.writeBuffer(f.accM, 0, new Int32Array(n * 3));
-    queue.writeBuffer(f.wet, 0, new Float32Array(floor));
-    queue.writeBuffer(f.accWet, 0, new Int32Array(floor));
+    queue.writeBuffer(f.wet, 0, new Float32Array(wetSlots));
+    queue.writeBuffer(f.accWet, 0, new Int32Array(wetSlots));
+    queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
+    writeCellData(queue, params);
+    writeSkin(queue, params);
+    skinOn = params.surfaceEnergy;
     for (const lv of pressure) {
       const z = new Float32Array(lv.nx * lv.ny * lv.nz);
       queue.writeBuffer(lv.p0, 0, z);

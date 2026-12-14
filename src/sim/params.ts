@@ -1,4 +1,5 @@
 import type { Emitter } from './emitters';
+import type { TerrainKind } from './terrain';
 import { defaultEmitters } from './emitters';
 import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
 
@@ -17,6 +18,12 @@ export interface Params extends PhysicsParams {
 
   emitters: Emitter[];
   selectedEmitterId: string | null;
+
+  /** Ground profile (src/sim/terrain.ts) and its total rise (m). */
+  terrain: TerrainKind;
+  terrainRise: number;
+  /** Sun direction from the zenith (degrees; negative: sun on the left). */
+  sunAngleDeg: number;
 
   /** Wall-clock burst length when triggered (space / button). */
   burstDuration: number;
@@ -65,6 +72,10 @@ export function defaultParams(): Params {
 
     emitters,
     selectedEmitterId: emitters[0]?.id ?? null,
+
+    terrain: 'flat',
+    terrainRise: 1.5,
+    sunAngleDeg: 35,
 
     burstDuration: 0.5,
     burstMultiplier: 8,

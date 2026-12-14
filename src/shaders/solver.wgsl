@@ -64,3 +64,59 @@ fn fluid(c: VecNi) -> bool {
 fn solid_at(pos: VecN) -> i32 {
   return solid_id(VecNi(floor(pos / cell_h())));
 }
+
+// Volume of one cell (m³; per metre of depth in the slice).
+fn cell_volume() -> f32 {
+  let h = cell_h();
+  var v = 1.0;
+  for (var a = 0u; a < DIM; a++) {
+    v *= h[a];
+  }
+  return v;
+}
+
+// --- Static cell data after the mask (src/physics/cellData.ts) ---------------
+// The `solid` buffer holds [mask n | LAD n | absorbed sunlight F | ground row F]
+// (n cells, F floor slots). Readers of the mask alone see only [0, n).
+
+fn floor_slot_count() -> u32 {
+  return cell_count() / u32(grid_n().y);
+}
+
+// Leaf area density (m²/m³) of cell k.
+fn cell_lad(k: i32) -> f32 {
+  return bitcast<f32>(solid[i32(cell_count()) + k]);
+}
+
+// Sunlight absorbed by the ground skin of floor slot f (W/m²; < 0: no skin).
+fn ground_sw(f: i32) -> f32 {
+  return bitcast<f32>(solid[2 * i32(cell_count()) + f]);
+}
+
+// First row above terrain in the column of floor slot f.
+fn ground_row(f: i32) -> i32 {
+  return i32(solid[2 * i32(cell_count()) + i32(floor_slot_count()) + f]);
+}
+
+// Cell at row j of floor slot f's column.
+fn floor_cell(f: i32, j: i32) -> VecNi {
+  let n = grid_n();
+  var c = VecNi(0);
+  c.x = f % n.x;
+  c.y = j;
+  for (var a = 2u; a < DIM; a++) {
+    c[a] = f / n.x;
+  }
+  return c;
+}
+
+// --- Surface state after the wetness slots (wet / acc_wet) -------------------
+// [wetness S (surface_slots) | canopy water n (kg/m³) | skin temperature F (°C)].
+
+fn canopy_slot(k: i32) -> i32 {
+  return i32(surface_slots(P)) + k;
+}
+
+fn skin_slot(f: i32) -> i32 {
+  return i32(surface_slots(P) + cell_count()) + f;
+}

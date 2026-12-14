@@ -8,6 +8,7 @@ import {
   clampPhysics,
   decodePhysics,
   physicsDefaults,
+  physicsPasses,
   qSat,
   writePhysicsUniform,
 } from '../../src/physics/params';
@@ -86,7 +87,7 @@ describe('clampPhysics', () => {
 describe('writePhysicsUniform', () => {
   it('writes the same fields into both apps’ Params layouts', () => {
     for (const [layout, p] of [[SIM_PARAMS_LAYOUT, defaultParams()], [VOL_PARAMS_LAYOUT, defaultVolumeParams()]] as const) {
-      const w = new UniformWriter(64);
+      const w = new UniformWriter(layout.BYTE_LENGTH);
       writePhysicsUniform(w, 0, layout, p);
       const f = new DataView(w.buffer);
       const at = (o: number) => f.getFloat32(o, true);
@@ -96,7 +97,25 @@ describe('writePhysicsUniform', () => {
       expect(at(layout.latentOn)).toBe(1);
       expect(at(layout.relax)).toBe(Math.fround(p.relax));
       expect(at(layout.damp)).toBe(Math.fround(p.damp));
+      // Extended physics: off by default, so every coefficient is 0.
+      for (const o of [layout.lesCs, layout.vortEps, layout.canopyCd, layout.coalEff, layout.sebOn]) expect(at(o)).toBe(0);
     }
+  });
+  it('writes each extended term’s coefficient only when its toggle is on', () => {
+    const p = {
+      ...defaultParams(), turbulence: true, vortConfinement: true, canopyDrag: true, coalescence: true, surfaceEnergy: true,
+    };
+    const w = new UniformWriter(SIM_PARAMS_LAYOUT.BYTE_LENGTH);
+    writePhysicsUniform(w, 0, SIM_PARAMS_LAYOUT, p);
+    const f = new DataView(w.buffer);
+    const at = (o: number) => f.getFloat32(o, true);
+    expect(at(SIM_PARAMS_LAYOUT.lesCs)).toBe(Math.fround(p.smagorinskyCs));
+    expect(at(SIM_PARAMS_LAYOUT.vortEps)).toBe(Math.fround(p.vortEps));
+    expect(at(SIM_PARAMS_LAYOUT.canopyCd)).toBe(Math.fround(p.canopyCd));
+    expect(at(SIM_PARAMS_LAYOUT.coalEff)).toBe(Math.fround(p.coalescenceEff));
+    expect(at(SIM_PARAMS_LAYOUT.sebOn)).toBe(1);
+    expect(physicsPasses(p)).toEqual({ eddy: true, coalescence: true, canopy: true, surfaceEnergy: true });
+    expect(physicsPasses(defaultParams())).toEqual({ eddy: false, coalescence: false, canopy: false, surfaceEnergy: false });
   });
   it('q_amb is RH times q_sat(T_amb)', () => {
     expect(ambientHumidity({ tAmb: 30, rhAmb: 20 })).toBeCloseTo(0.2 * qSat(30), 15);

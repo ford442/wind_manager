@@ -1,6 +1,8 @@
 import { cellSize, qAmb, type Params } from './params';
 import { N_SOLIDS, N_SOLID_FACES, rasterizeSolids, type SolidLayout } from './solids';
 import { pressureHierarchy } from './pressure';
+import { packCellData, solidBufferWords, wetBufferSlots, type CellData } from '../physics/cellData';
+import { cellDataKey, sliceCellData, sliceGrid, sliceSkinInit } from './cellData';
 
 export interface PressureLevel {
   nx: number;
@@ -32,26 +34,51 @@ export interface Fields {
   accM: GPUBuffer;
   /**
    * Surface wetness: `nx` ground columns, then {@link SOLID_WET_SLOTS} solid
-   * faces (`nx + id * 2 + face`, face 0 = left wall, 1 = right wall).
+   * faces (`nx + id * 2 + face`, face 0 = left wall, 1 = right wall); then
+   * canopy water per cell (kg/m³) and the ground skin temperature per column
+   * (°C) — src/physics/cellData.ts.
    */
   wet: GPUBuffer;
   /** Fixed-point accumulator with the same layout as {@link Fields.wet}. */
   accWet: GPUBuffer;
+  /** Wetness slots at the start of `wet`: `nx + SOLID_WET_SLOTS`. */
+  surfaceSlots: number;
+  /** Ground columns (`nx`). */
+  floorSlots: number;
+  /** Per cell (ν_t, |ω|), written by the eddy-viscosity pass. */
+  turb: GPUBuffer;
+  /** Per cell [parked drop, count]: coalescence pairing. */
+  coalCells: GPUBuffer;
   /** Slow-decay integral of surface humidity + splash deposition per ground column. */
   qDep: GPUBuffer;
-  /** Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside solid `id` (see `sim/solids.ts`). */
+  /**
+   * Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside solid `id` (see
+   * `sim/solids.ts`), then the static cell data (src/physics/cellData.ts).
+   */
   solid: GPUBuffer;
   /**
    * CPU copy of what `solid` holds. Every {@link Fields.writeSolids} replaces
    * the object, so the scene can compare identity to re-upload the boxes it draws.
    */
   solids: SolidLayout;
+  /** CPU copy of the cell data after the mask. */
+  cellData: CellData;
   h: number;
   reset: (queue: GPUQueue, params: Params) => void;
-  /** Re-rasterize the mask from the layout and `params` (domain, grid, toggle). */
+  /** Re-rasterize the mask and cell data from the layout and `params` (domain, grid, toggle, terrain, sun). */
   writeSolids: (queue: GPUQueue, params: Params) => void;
+  /**
+   * Rewrite whatever of the mask / cell data `params` changed since the last
+   * write (cheap when nothing did), and start the ground skin in equilibrium
+   * with the sun when it changed or the surface energy balance was turned on.
+   */
+  sync: (queue: GPUQueue, params: Params) => void;
   destroy: () => void;
 }
+
+/** What the mask depends on besides the grid size. */
+const maskKey = (p: Params): string =>
+  [p.domainW, p.domainH, p.solidObstacles, p.terrain, p.terrainRise].join('|');
 
 export function createFields(device: GPUDevice, p: Params): Fields {
   const n = p.nx * p.ny;
@@ -59,6 +86,8 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
   const mk = (size: number) => device.createBuffer({ size, usage });
   const wetLen = p.nx + SOLID_WET_SLOTS;
+  const grid = sliceGrid(p);
+  const wetSlots = wetBufferSlots(grid, wetLen);
   const solids = rasterizeSolids(p);
   const pressure = pressureHierarchy(p.nx, p.ny, solids.mask).map((level): PressureLevel => {
     const count = level.nx * level.ny;
@@ -89,16 +118,32 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     pressure,
     accQT: mk(n * 8),
     accM: mk(n * 8),
-    wet: mk(wetLen * 4),
-    accWet: mk(wetLen * 4),
+    wet: mk(wetSlots * 4),
+    accWet: mk(wetSlots * 4),
+    surfaceSlots: wetLen,
+    floorSlots: p.nx,
+    turb: mk(n * 8),
+    coalCells: mk(n * 8),
     qDep: mk(p.nx * 4),
-    solid: mk(n * 4),
+    solid: mk(solidBufferWords(grid) * 4),
     solids,
+    cellData: sliceCellData(p, solids),
     h: cellSize(p),
     reset,
     writeSolids,
+    sync,
     destroy,
   };
+
+  let writtenMask = '';
+  let writtenCells = '';
+  let skinOn = false;
+
+  function writeCellData(queue: GPUQueue, params: Params): void {
+    fields.cellData = sliceCellData(params, fields.solids);
+    queue.writeBuffer(fields.solid, n * 4, packCellData(grid, fields.cellData));
+    writtenCells = cellDataKey(params);
+  }
 
   function writeSolids(queue: GPUQueue, params: Params): void {
     if (params.nx !== finest.nx || params.ny !== finest.ny) {
@@ -109,6 +154,26 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     pressureHierarchy(params.nx, params.ny, fields.solids.mask).forEach((level, i) => {
       queue.writeBuffer(fields.pressure[i]!.graph, 0, level.nodes);
     });
+    writtenMask = maskKey(params);
+    writeCellData(queue, params);
+  }
+
+  /** Ground skin at equilibrium with the current sunlight (`wet` skin slots). */
+  function writeSkin(queue: GPUQueue, params: Params): void {
+    queue.writeBuffer(fields.wet, (wetLen + n) * 4, sliceSkinInit(params, fields.cellData));
+  }
+
+  function sync(queue: GPUQueue, params: Params): void {
+    let sunChanged = false;
+    if (maskKey(params) !== writtenMask) {
+      writeSolids(queue, params);
+      sunChanged = true;
+    } else if (cellDataKey(params) !== writtenCells) {
+      writeCellData(queue, params);
+      sunChanged = true;
+    }
+    if (params.surfaceEnergy && (!skinOn || sunChanged)) writeSkin(queue, params);
+    skinOn = params.surfaceEnergy;
   }
 
   function reset(queue: GPUQueue, params: Params): void {
@@ -128,18 +193,22 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     queue.writeBuffer(f.div, 0, zeros);
     queue.writeBuffer(f.accQT, 0, new Int32Array(n * 2));
     queue.writeBuffer(f.accM, 0, new Int32Array(n * 2));
-    queue.writeBuffer(f.wet, 0, new Float32Array(wetLen));
-    queue.writeBuffer(f.accWet, 0, new Int32Array(wetLen));
+    queue.writeBuffer(f.wet, 0, new Float32Array(wetSlots));
+    queue.writeBuffer(f.accWet, 0, new Int32Array(wetSlots));
     queue.writeBuffer(f.qDep, 0, new Float32Array(params.nx));
-    // Domain size and the obstacle toggle can change without a grid rebuild.
+    queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
+    // Domain size, the obstacle toggle, terrain and sun can change without a
+    // grid rebuild.
     writeSolids(queue, params);
+    writeSkin(queue, params);
+    skinOn = params.surfaceEnergy;
   }
 
   function destroy(): void {
     const f = fields;
     for (const b of [
       f.vel0, f.vel1, f.T0, f.T1, f.q0, f.q1,
-      f.accQT, f.accM, f.wet, f.accWet, f.qDep, f.solid,
+      f.accQT, f.accM, f.wet, f.accWet, f.qDep, f.solid, f.turb, f.coalCells,
     ]) {
       b.destroy();
     }

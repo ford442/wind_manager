@@ -11,6 +11,7 @@ import dropletsSrc from './droplets.wgsl?raw';
 import applyScatterSrc from './apply_scatter.wgsl?raw';
 import advectSrc from './advect.wgsl?raw';
 import buoyancySrc from './buoyancy.wgsl?raw';
+import coalesceSrc from './coalesce.wgsl?raw';
 import pressureSrc from './pressure.wgsl?raw';
 import tracersSrc from './tracers.wgsl?raw';
 import environmentSrc from './environment.wgsl?raw';
@@ -49,8 +50,12 @@ const maxEmittersPrelude = (): WgslPart =>
 /** The solver stages: one WGSL source each, compiled once per variant. */
 export const SOLVER_STAGES = {
   droplets: { src: dropletsSrc, entryPoints: ['emit', 'update', 'air_inject'] },
-  apply_scatter: { src: applyScatterSrc, entryPoints: ['apply', 'apply_wet', 'apply_wet_evaporate'] },
-  advect: { src: advectSrc, entryPoints: ['advect'] },
+  apply_scatter: {
+    src: applyScatterSrc,
+    entryPoints: ['apply', 'apply_wet', 'apply_wet_evaporate', 'canopy_evaporate', 'surface_energy'],
+  },
+  coalesce: { src: coalesceSrc, entryPoints: ['coal_clear', 'coal_pair', 'coal_collide'] },
+  advect: { src: advectSrc, entryPoints: ['advect', 'eddy_viscosity'] },
   buoyancy: { src: buoyancySrc, entryPoints: ['buoyancy', 'boundaries'] },
   pressure: {
     src: pressureSrc,

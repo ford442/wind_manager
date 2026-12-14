@@ -2,6 +2,14 @@ import type { Params } from '../sim/params';
 import { syncBurstUI } from './burst';
 import type { Emitter } from '../sim/emitters';
 import {
+  DIST_LABEL,
+  DROP_SIZE_DISTS,
+  DROP_SIZE_RANGES,
+  clampDropSize,
+  isDropSizeDist,
+  sauterRadius,
+} from '../physics/dropsize';
+import {
   MAX_EMITTERS,
   addEmitter,
   clampEmitterPosition,
@@ -146,6 +154,33 @@ function nudgeAxis(
   sync();
 }
 
+/** The distribution controls: select, scale and shape (hidden for log-uniform). */
+function syncDropSizeControls(em: Emitter | null): void {
+  const sel = document.getElementById('emit-dist') as HTMLSelectElement;
+  const scale = document.getElementById('emit-dscale') as HTMLInputElement;
+  const shape = document.getElementById('emit-dshape') as HTMLInputElement;
+  const water = !!em && em.type === 'water';
+  sel.disabled = !water;
+  const parametric = water && em.dist !== 'loguniform';
+  scale.disabled = !parametric;
+  shape.disabled = !parametric;
+  if (!em) return;
+  sel.value = em.dist;
+  const rr = em.dist === 'rosin-rammler';
+  document.getElementById('emit-dscale-label')!.textContent = rr ? 'Characteristic radius X' : 'Median radius';
+  document.getElementById('emit-dshape-label')!.textContent = rr ? 'Spread n' : 'Spread σ_g';
+  const range = rr ? DROP_SIZE_RANGES.dShape['rosin-rammler'] : DROP_SIZE_RANGES.dShape.lognormal;
+  shape.min = String(range.min);
+  shape.max = String(range.max);
+  scale.value = String(em.dScaleUm);
+  shape.value = String(em.dShape);
+  document.getElementById('emit-dscale-val')!.textContent = `${em.dScaleUm.toFixed(0)} µm`;
+  document.getElementById('emit-dshape-val')!.textContent = em.dShape.toFixed(2);
+  // Sauter mean radius of what the emitter actually sprays (truncated).
+  document.getElementById('emit-dist-val')!.textContent =
+    water ? `r₃₂ ${(sauterRadius(em) * 1e6).toFixed(0)} µm` : '';
+}
+
 export function syncEmitterPanelUI(params: Params): void {
   const list = document.getElementById('emitter-list')!;
   const info = document.getElementById('emitter-selected-info')!;
@@ -174,6 +209,7 @@ export function syncEmitterPanelUI(params: Params): void {
   removeBtn.disabled = !em;
 
   syncPositionControls(params, em);
+  syncDropSizeControls(em);
 
   syncBurstUI(params);
 
@@ -300,6 +336,31 @@ export function setupEmitterPanel(params: Params): void {
       nudgeAxis(params, axis, delta, sync);
     });
   };
+
+  const distSel = document.getElementById('emit-dist') as HTMLSelectElement;
+  for (const d of DROP_SIZE_DISTS) {
+    const opt = document.createElement('option');
+    opt.value = d;
+    opt.textContent = DIST_LABEL[d];
+    distSel.appendChild(opt);
+  }
+  distSel.addEventListener('change', () => {
+    const em = getSelectedEmitter(params);
+    if (!em || !isDropSizeDist(distSel.value)) return;
+    em.dist = distSel.value;
+    clampDropSize(em);
+    sync();
+  });
+  for (const [id, key] of [['emit-dscale', 'dScaleUm'], ['emit-dshape', 'dShape']] as const) {
+    const el = document.getElementById(id) as HTMLInputElement;
+    el.addEventListener('input', () => {
+      const em = getSelectedEmitter(params);
+      if (!em) return;
+      em[key] = parseFloat(el.value);
+      clampDropSize(em);
+      sync();
+    });
+  }
 
   bindAxis('x', xNum, xSlider);
   bindAxis('y', yNum, ySlider);

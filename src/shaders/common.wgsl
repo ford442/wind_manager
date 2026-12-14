@@ -40,6 +40,44 @@ const N_SOLID_FACES : u32 = 2u;
 // the ground column at the foot of the wall.
 const WALL_SPLASH : f32 = 0.3;
 const WALL_DRAIN  : f32 = 0.35;
+// Slice terrain (src/sim/terrain.ts): ground cells carry the mask value
+// TERRAIN_ID + 1. A drop that strikes terrain lands on the ground.
+const TERRAIN_ID : u32 = 8u;
+
+// --- Extended physics (README "Extended physics"; CPU twins in src/physics/,
+// mirrored by src/physics/constants.ts and ref/wind_ref.hpp) ------------------
+// Smagorinsky LES: turbulent Prandtl / Schmidt number of T and q, and the
+// share of the explicit diffusion stability limit ν_t may reach.
+const PR_T     : f32 = 0.7;
+const NU_T_CFL : f32 = 0.3;
+// Canopy: leaf projection G, water held per m² of leaf (kg), leaf width (m),
+// two-sided leaf vapour conductance coefficient (m/s), wind floor for it (m/s).
+const LEAF_G         : f32 = 0.5;
+const LEAF_WATER_CAP : f32 = 0.2;
+const LEAF_SIZE      : f32 = 0.05;
+const LEAF_GV        : f32 = 0.0071;
+const LEAF_U_MIN     : f32 = 0.1;
+// Surface energy balance of the ground skin: Stefan–Boltzmann, emissivity,
+// sky temperature below ambient (K), free / forced convection coefficients
+// (W/m²/K, W/m²/K per m/s), soil conductance (W/m²/K), skin heat capacity
+// (J/m²/K), lawn albedo and diffuse share of the sun (CPU: absorbed sunlight).
+const SIGMA_SB           : f32 = 5.670374e-8;
+const SEB_EMISSIVITY     : f32 = 0.95;
+const SEB_SKY_DEPRESSION : f32 = 18.0;
+const SEB_H_FREE         : f32 = 5.7;
+const SEB_H_FORCED       : f32 = 3.8;
+const SEB_SOIL_G         : f32 = 10.0;
+const SEB_SKIN_C         : f32 = 4000.0;
+const SEB_ALBEDO         : f32 = 0.23;
+const SEB_DIFFUSE        : f32 = 0.15;
+// Wet ground evaporates at this surface transfer velocity (m/s) times the
+// saturation deficit: the floor can cool the air to its wet-bulb temperature
+// and no further.
+const WET_EVAP_VEL : f32 = 0.005;
+// Drop-size distributions (`Emitter.dist`, src/physics/dropsize.ts).
+const DIST_LOGUNIFORM    : u32 = 0u;
+const DIST_LOGNORMAL     : u32 = 1u;
+const DIST_ROSIN_RAMMLER : u32 = 2u;
 
 struct Tracer {
   pos       : vec2f,

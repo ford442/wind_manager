@@ -1,5 +1,6 @@
 import type { Params } from './sim/params';
 import { SOLID_WET_SLOTS } from './sim/fields';
+import { DROPLET_STRIDE } from './sim/droplets';
 import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import type { ApplyStateResult } from './sim/state';
 import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
@@ -23,6 +24,15 @@ export interface SliceHarnessApi {
   run: (frames: number) => Promise<void>;
   /** Raw readback of the current fields. */
   dump: () => Promise<Record<string, number[]>>;
+  /**
+   * Live drops and their sizes: count, mean radius, Sauter radius r32 =
+   * Σr³/Σr² (m), and per radius bin (edges in µm) the count and mean
+   * position (m). For checking the drop-size distributions, size sorting and
+   * coalescence; not part of `dump`, so parity captures are unchanged.
+   */
+  dropStats: (edgesUm?: number[]) => Promise<{
+    live: number; meanR: number; r32: number; edgesUm: number[]; counts: number[]; meanX: number[]; meanY: number[];
+  }>;
   diagnostics: () => Promise<{
     minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean;
   }>;
@@ -93,6 +103,35 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
         qDep: await read(f.qDep, params.nx * 4),
         emitted: await read(r.drops.counter, 4, 'u32'),
       };
+    },
+    async dropStats(edgesUm = [50, 100, 200, 400, 800]) {
+      const r = res();
+      const words = DROPLET_STRIDE / 4;
+      const raw = await read(r.drops.pool, r.drops.max * DROPLET_STRIDE);
+      const alive = new Uint32Array(new Float32Array(raw).buffer);
+      let live = 0;
+      let s1 = 0;
+      let s2 = 0;
+      let s3 = 0;
+      const counts = new Array<number>(edgesUm.length + 1).fill(0);
+      const sx = new Array<number>(edgesUm.length + 1).fill(0);
+      const sy = new Array<number>(edgesUm.length + 1).fill(0);
+      for (let i = 0; i < r.drops.max; i++) {
+        if (alive[i * words + 5] === 0) continue;
+        const rad = raw[i * words + 4] ?? 0;
+        live++;
+        s1 += rad;
+        s2 += rad * rad;
+        s3 += rad * rad * rad;
+        const um = rad * 1e6;
+        let b = 0;
+        while (b < edgesUm.length && um >= (edgesUm[b] ?? Infinity)) b++;
+        counts[b] = (counts[b] ?? 0) + 1;
+        sx[b] = (sx[b] ?? 0) + (raw[i * words] ?? 0);
+        sy[b] = (sy[b] ?? 0) + (raw[i * words + 1] ?? 0);
+      }
+      const mean = (v: number[]) => v.map((x, b) => ((counts[b] ?? 0) > 0 ? x / (counts[b] ?? 1) : 0));
+      return { live, meanR: live ? s1 / live : 0, r32: s2 > 0 ? s3 / s2 : 0, edgesUm, counts, meanX: mean(sx), meanY: mean(sy) };
     },
     async diagnostics() {
       const r = res();

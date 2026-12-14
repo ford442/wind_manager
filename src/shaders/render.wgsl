@@ -217,7 +217,14 @@ fn fs_overlay(in: FSOut) -> @location(0) vec4f {
   // "no data" rather than a field value.
   let ci = clamp(i32(floor(world.x / R.h)), 0, nx - 1);
   let cj = clamp(i32(floor(world.y / R.h)), 0, ny - 1);
-  if (solid[cell_index(ci, cj, nx)] != 0u) {
+  let sv = solid[cell_index(ci, cj, nx)];
+  if (sv == TERRAIN_ID + 1u) {
+    // Terrain: earth, darker with depth below the surface.
+    var depth = 0;
+    for (var j = cj + 1; j < ny && solid[cell_index(ci, j, nx)] == sv; j++) { depth++; if (depth > 8) { break; } }
+    return vec4f(mix(vec3f(0.24, 0.30, 0.14), vec3f(0.17, 0.13, 0.09), f32(min(depth, 8)) / 8.0), 1.0);
+  }
+  if (sv != 0u) {
     let hatch = step(0.5, fract((world.x + world.y) / (R.h * 3.0)));
     return vec4f(mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch), 1.0);
   }

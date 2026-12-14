@@ -12,6 +12,7 @@ import {
   type EmitterDispatch,
 } from './simParamsUniform';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
+import { physicsPasses } from '../physics/params';
 import { createSolver, type SubstepDispatch } from '../solver/solver';
 import { SLICE_VARIANT } from '../solver/variant';
 
@@ -96,6 +97,7 @@ export async function createSim(
       dispatch: {
         entries: list.length, maxWater, maxAir,
         maxDroplets: p.maxDroplets, pressureCycles: p.pressureCycles,
+        physics: physicsPasses(p),
       },
     };
   }
@@ -125,6 +127,8 @@ export async function createSim(
     },
 
     step(p: Params, enc: GPUCommandEncoder, timing?: PassTiming): void {
+      // Terrain, sun or canopy changes land before this frame's substeps.
+      fields.sync(device.queue, p);
       const substeps = p.substeps;
       const writer = solver.staging(substeps);
       const plans: SubstepDispatch[] = [];

@@ -1,5 +1,6 @@
 import type { Params } from '../sim/params';
 import { syncAdvancedUI } from './advanced';
+import { syncSliceExtrasUI } from './sliceExtras';
 import { $, $button, $input } from './dom';
 import { formatPhysics, physicsRange } from './physicsRange';
 
@@ -183,4 +184,5 @@ export function syncControlsUI(params: Params): void {
   $button('pause').textContent = params.paused ? 'Resume' : 'Pause';
 
   syncAdvancedUI(params);
+  syncSliceExtrasUI();
 }
