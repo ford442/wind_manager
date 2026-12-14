@@ -352,7 +352,7 @@ export const SIM_PRESETS: SimPreset[] = [
   {
     id: 'canopy-spray',
     label: 'Spray into the canopy — wet leaves cool the crown',
-    hint: 'Canopy drag on: a hose aimed up into the low crown of the second tree from the left — the foliage catches the spray and slows the air through it, and the wet leaves keep evaporating after the drops are gone.',
+    hint: 'Canopy drag on: a hose aimed up into the low crown of the second tree from the left — the foliage catches the spray and slows the air through it; once the hose stops, the wet leaves hold their water and go on evaporating slowly.',
     patch: {
       latentOn: true,
       canopyDrag: true,
@@ -393,7 +393,7 @@ export const SIM_PRESETS: SimPreset[] = [
   {
     id: 'sunny-afternoon',
     label: 'Sunny afternoon — sun-heated ground vs the downdraft',
-    hint: 'Surface energy balance on: the sun heats the lawn (not the shaded patches under trees and beside houses), thermals rise, and the spray’s cold outflow has to push through them.',
+    hint: 'Surface energy balance on: the sun-baked lawn warms the air above it at once (the shaded patches under trees and beside houses stay cooler than the air); after 10–20 s thermals break away and rise, reaching ~1 m/s by 30 s.',
     patch: {
       latentOn: true,
       surfaceEnergy: true,

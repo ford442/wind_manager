@@ -283,7 +283,15 @@ g_v = 0.0071 · √(max(|u|, 0.1 m/s) / 0.05 m)       leaf boundary-layer conduc
 Δq = (q_sat(T) − q) · (1 − exp(−LAD · g_v · f_wet · dt)),   f_wet = (W / W_max)^(2/3),   ΔT = −L_v Δq / c_p
 ```
 
-The semi-implicit drag slows the air through a crown however dense it is, but cannot reverse it. A caught drop's water joins the leaf film (one value per cell, kg/m³; at most what that cell's leaves hold) and the drop dies; `canopy_evaporate` dries the film into its cell with latent cooling, so a wetted crown keeps cooling the air after the spray stops. **100 ft tree shake** now runs with canopy drag on, so the outflow has to move air through the foliage rather than past a picture of it. Not modelled: the drag on the trunks' upwind wake (trunks are solid), leaf flutter feeding back on the flow, and the water that drips off (it is not tracked).
+The semi-implicit drag slows the air through a crown however dense it is, but cannot reverse it. A caught drop's water joins the leaf film (one value per cell, kg/m³; at most what that cell's leaves hold) and the drop dies; `canopy_evaporate` dries the film into its cell with latent cooling, so a wetted crown keeps cooling the air after the spray stops. **100 ft tree shake** now runs with canopy drag on, so the outflow has to move air through the foliage rather than past a picture of it.
+
+Measured, drag on vs off:
+
+- *Spray into the canopy* (slice, 4 s): the leaves hold 3.4 g of water per metre of depth over 418 cells, and the air through the crowns is 41 % slower (0.25 vs 0.42 m/s). Four seconds after the hose stops they still hold all of it: a film that thin covers little of the leaf area (f_wet ≈ 0.03), so it takes about a minute to dry, and the air in the wet cells is only ~0.1 K below ambient.
+- *100 ft tree shake* (slice, 15 s): the outflow reaches the crowns, and the air through them is 12 % slower (0.28 vs 0.32 m/s).
+- *Hose through the hero crown* (volume, 4 s): the leaves catch 18 g. The air in the crowns still moves at centimetres per second, so the drag, which goes as |u|², slows it by only 6 %.
+
+A slice drop loses its launch speed within about a metre, so the slice preset sprays a low crown (0.9–2.5 m up) from 1.5 m away. Aimed at the hero crown, 1.9 m up, its drops never got there. Not modelled: the drag on the trunks' upwind wake (trunks are solid), leaf flutter feeding back on the flow, and the water that drips off (it is not tracked).
 
 #### Terrain (slice)
 
@@ -310,7 +318,7 @@ E  = ρ v_e w (q_sat(T_s) − q_air)⁺
 
 with α = 0.23, f_dif = 0.15, ε = 0.95, ΔT_sky = 18 K, h_free = 5.7 W/(m²·K), h_forced = 3.8 W/(m²·K) per m/s, λ = 10 W/(m²·K), C = 4000 J/(m²·K) and v_e = 5 mm/s (`SEB_*` in `common.wgsl`). S is the **Direct sun** slider (850 W/m²), i the angle between the sun and the ground's normal (terrain tilts it), e the sun's elevation, w the ground's wetness. The beam's transmittance τ is computed on the CPU while the term is on, whenever the sun, the canopy or the mask changes, by marching from each ground cell toward the sun: 0 behind a house or trunk, `exp(−G ∫ LAD ds)` through foliage. Houses and crowns therefore cast real cold shadows. Terrain shades and tilts the ground by the smooth profile its cells approximate, not by the staircase, so a uniform slope is lit uniformly.
 
-`surface_energy` steps T_s semi-implicitly (LW linearized about T_s; H and G implicit), so it is stable at any dt, and heats the air cell above by `H · dt / (ρ c_p Δy)`. In the volume, the wet ground's evaporation E also moistens that cell, in place of the wet-ground rule (which takes the same 5 mm/s transfer at the air's temperature and cools the air instead of the skin); in the slice, drops already vaporize on impact, so wet ground only cools the skin. The skin starts in equilibrium with its sunlight (the afternoon has been going for hours): with the sun 35° from the zenith, an open dry lawn on a 30 °C day sits near 53 °C while full shade sits just below the air (29 °C), so the sunlit lawn drives thermals the cold outflow has to push through. Not modelled: transpiration (the lawn is dry; a watered lawn would stay much cooler), heat conduction below one skin layer, clouds.
+`surface_energy` steps T_s semi-implicitly (LW linearized about T_s; H and G implicit), so it is stable at any dt, and heats the air cell above by `H · dt / (ρ c_p Δy)`. In the volume, the wet ground's evaporation E also moistens that cell, in place of the wet-ground rule (which takes the same 5 mm/s transfer at the air's temperature and cools the air instead of the skin); in the slice, drops already vaporize on impact, so wet ground only cools the skin. The skin starts in equilibrium with its sunlight (the afternoon has been going for hours): with the sun 35° from the zenith, an open dry lawn on a 30 °C day sits near 53 °C while full shade sits just below the air (29 °C), so the sunlit lawn heats the air the cold outflow runs into. The air takes a while to answer. Measured on *Sunny afternoon* (32 °C air, x = 8–30 m, away from the hose): after 10 s the lowest 25 cm of air is 1.5 K above ambient, but nothing rises yet (updrafts under 0.07 m/s). By 20 s plumes break away (up to 0.7 m/s). By 40 s updrafts reach 1.2 m/s, a fifth of the air in the lowest 2.5 m is more than 0.5 K above ambient, and the lowest 25 cm is 3 K warmer. Shaded ground stays below the air. Not modelled: transpiration (the lawn is dry; a watered lawn would stay much cooler), heat conduction below one skin layer, clouds.
 
 ### What is *not* modeled
 
@@ -438,9 +446,9 @@ Schematic previews below — load the matching preset in-app for the full intera
 | **LES outflow front** | Smagorinsky eddy viscosity: warm air mixed into the cold core, less eddy energy (toggle it to compare) | — |
 | **Vorticity confinement** | Non-physical: livelier small eddies; compare with the LES preset | — |
 | **Drop-size sorting** | Rosin–Rammler spray: big drops fly farthest and highest, small ones stop near the nozzle and evaporate | — |
-| **Spray into the canopy** | Foliage catches the spray and slows the jet; wet leaves keep cooling the crown | — |
+| **Spray into the canopy** | Foliage catches the spray and slows the air through the crown; the wet leaves dry slowly | — |
 | **Katabatic drain** | Fountain halfway up a 3 m slope: its cold pool drains downhill | — |
-| **Sunny afternoon** | Sun-heated lawn, cool shadows under trees and houses; the outflow pushes through thermals | — |
+| **Sunny afternoon** | Sun-heated lawn, cool shade under trees and houses; thermals break away after 10–20 s | — |
 
 **Reproducibility:** use **Share → Copy link** to encode the full state in the URL hash (`#s=…`), or **Export JSON** for offline archives.
 
