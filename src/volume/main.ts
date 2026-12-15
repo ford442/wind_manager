@@ -1,15 +1,18 @@
-import { GpuLimitError, requestGpuDeviceWithLimits, type GpuContext, type NumericLimit } from '../gpu/device';
 import { GpuApp, type FrameContext, type GpuAppState } from '../gpu/app';
 import { formatSpanTimes, type GpuProfiler } from '../gpu/profiler';
 import { bindGpuStatusPanel } from '../gpu/statusPanel';
 import { compileShaderModule } from '../gpu/shader';
 import { voxelizeModule } from '../shaders/modules';
 import { YardCamera, combineInputs, gamepadInput, keyboardInput, type CameraInput } from './camera';
+import { PointerGestures } from './gestures';
+import { registerOffline } from '../pwa';
+import { bindViewPrefControls, initViewPrefs, labelSliders, viewPrefs } from '../ui/viewPrefs';
 import { createVolumeFields, type VolumeFields } from './fields';
 import type { VolCrown } from './cellData';
-import {
-  VOLUME_GRIDS, checkVolumeBuffers, formatBytes, gridById, largestVolumeBuffer, spacing, volumeBufferTable,
-} from './grid';
+import { checkVolumeBuffers, formatBytes, gridById, spacing, volumeBufferTable } from './grid';
+import { applyVolumeTier, tierGrids, volumeNeeds } from './tiers';
+import { bindTierMenu } from '../gpu/tierMenu';
+import type { Tier } from '../gpu/tiers';
 import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, defaultVolumeParams, waterEmitter, waterFlowGs,
   type VolumeEmitter, type VolumeParams,
@@ -70,43 +73,6 @@ function yardOnce(): Promise<YardScene> {
   return yardScene;
 }
 
-/** Limits the volume's shaders and buffers depend on (same policy as the slice). */
-function volumeLimits(largest: number, maxDroplets: number): Record<NumericLimit, number> {
-  return {
-    // `update` (droplets.wgsl) binds 8 storage buffers; scene vertex/fragment stages bind 7.
-    maxStorageBuffersPerShaderStage: 8,
-    maxStorageBufferBindingSize: largest,
-    maxBufferSize: largest,
-    maxUniformBuffersPerShaderStage: 2,
-    // The yard renderer's single group numbers its bindings up to 36 (yard_bind.wgsl).
-    maxBindingsPerBindGroup: 40,
-    maxComputeWorkgroupsPerDimension: Math.ceil(maxDroplets / 128),
-    maxComputeInvocationsPerWorkgroup: 128,
-    maxComputeWorkgroupSizeX: 128,
-  };
-}
-
-/**
- * Ask for buffer limits that fit the largest offered grid, so the grid select
- * can switch without a new device; if the adapter cannot, settle for the
- * selected grid. Every buffer of the selected grid is checked before anything
- * is allocated.
- */
-async function requestVolumeDevice(params: VolumeParams): Promise<GpuContext> {
-  const largest = largestVolumeBuffer(params.maxDroplets);
-  try {
-    return await requestGpuDeviceWithLimits(volumeLimits(largest, params.maxDroplets), (limits) => {
-      const problem = checkVolumeBuffers(volumeBufferTable(gridById(params.gridId), params.maxDroplets), limits);
-      if (problem) throw new GpuLimitError(problem.limit, problem.row.bytes, problem.available);
-    });
-  } catch (e) {
-    if (!(e instanceof GpuLimitError) || e.limit !== 'maxStorageBufferBindingSize' && e.limit !== 'maxBufferSize') throw e;
-    const own = Math.max(...volumeBufferTable(gridById(params.gridId), params.maxDroplets).map((r) => r.bytes));
-    if (own >= largest) throw e;
-    return requestGpuDeviceWithLimits(volumeLimits(own, params.maxDroplets));
-  }
-}
-
 async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, params: VolumeParams): Promise<VolumeGpu> {
   const yard = await yardOnce();
   for (const w of yard.warnings) console.warn(`[yard asset] ${w}`);
@@ -137,6 +103,8 @@ function destroyVolumeGpu(r: VolumeGpu): void {
 
 function main(): void {
   const harness = new URLSearchParams(location.search).has('harness');
+  initViewPrefs(harness);
+  registerOffline(harness);
   const params = defaultVolumeParams();
   const camera = new YardCamera();
   const canvas = $<HTMLCanvasElement>('c');
@@ -147,8 +115,9 @@ function main(): void {
     container: canvas.parentElement as HTMLElement,
     offscreen: harness ? { width: 960, height: 600 } : null,
     hdr: true,
-    limits: () => volumeLimits(largestVolumeBuffer(params.maxDroplets), params.maxDroplets),
-    requestDevice: () => requestVolumeDevice(params),
+    // Grids, droplet pool and render quality per GPU (src/volume/tiers.ts).
+    // Core devices only: the yard renderer reads depth textures in compute.
+    tiers: { page: 'volume', needs: volumeNeeds, apply: applyTier },
     // GPU time of the solver substeps and of each renderer stage: the numbers
     // to read for "60 fps at the budget" on real hardware (frame ms alone
     // includes vsync waits). The panel draws them against 16.7 ms.
@@ -161,6 +130,8 @@ function main(): void {
       tool.bind(r);
       reset();
       renderBufferTable();
+      syncUi();
+      syncTierMenu();
     },
     frame: recordFrame,
     afterSubmit: (r) => tool.afterSubmit(r),
@@ -172,6 +143,14 @@ function main(): void {
     },
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
+  const syncTierMenu = bindTierMenu($<HTMLSelectElement>('tier-select'), $('tier-status'), app, 'volume');
+
+  /** The device's tier: pool, parcel scale, grid and the grids the menu offers. */
+  function applyTier(tier: Tier): void {
+    applyVolumeTier(params, tier);
+    gridSel.innerHTML = '';
+    for (const g of tierGrids(tier)) gridSel.add(new Option(g.label, g.id));
+  }
 
   function onAppState(state: GpuAppState, message: string): void {
     showPanel(state, message);
@@ -266,7 +245,8 @@ function main(): void {
     const stepping = !params.paused && !solidsJob;
     if (stepping) {
       r.sim.step(params, f.enc, f.timing('solver'));
-      tool.record(r, f.enc);
+      // Startup benchmark frames (GpuApp) do not measure; the run resets after them.
+      if (!f.benchmark) tool.record(r, f.enc);
     }
     const animate = stepping || (animateScene && !solidsJob);
     r.renderer.draw({
@@ -378,34 +358,51 @@ function main(): void {
     if (locked()) camera.look(e.movementX, e.movementY);
   });
 
-  let drag: { x: number; y: number; pan: boolean } | null = null;
+  // Touch: one finger orbits (first person: looks), two fingers pinch to
+  // zoom (walk forward / back) and drag together to pan, a double tap moves
+  // the selected source like a double-click.
+  const gestures = new PointerGestures();
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
     if (locked()) return;
-    canvas.setPointerCapture(e.pointerId);
-    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch { /* the pointer is already gone (or synthetic): track it without capture */ }
+    gestures.down(e.pointerId, e.clientX, e.clientY, e.timeStamp, e.button === 2 || e.shiftKey);
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (!drag || locked()) return;
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    if (drag.pan) camera.pan(dx, dy);
-    else camera.rotate(dx, dy);
+    if (locked()) return;
+    const step = gestures.move(e.pointerId, e.clientX, e.clientY);
+    if (!step) return;
+    if (step.kind === 'rotate') camera.rotate(step.dx, step.dy);
+    else if (step.kind === 'pan') camera.pan(step.dx, step.dy);
+    else {
+      if (camera.mode === 'walk') camera.move(step.dy * 0.02, -step.dx * 0.02);
+      else camera.pan(step.dx, step.dy);
+      if (step.zoom) camera.zoom(step.zoom);
+    }
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
+  const lift = (e: PointerEvent) => {
+    const tap = gestures.up(e.pointerId, e.timeStamp, e.type === 'pointercancel');
+    if (tap === 'double-tap' && e.pointerType !== 'mouse') moveSourceTo(e.clientX, e.clientY);
+  };
+  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointercancel', lift);
+  window.addEventListener('blur', () => gestures.reset());
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     camera.zoom(e.deltaY);
   }, { passive: false });
-  canvas.addEventListener('dblclick', (e) => {
+  canvas.addEventListener('dblclick', (e) => moveSourceTo(e.clientX, e.clientY));
+
+  /** Put the selected source where the ray through (clientX, clientY) meets the ground. */
+  function moveSourceTo(clientX: number, clientY: number): void {
     const vp = viewports(params, canvas.width, canvas.height).yard;
     const em = params.emitters[selected];
     if (!vp || !em) return;
     const rect = canvas.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    const py = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    const px = ((clientX - rect.left) / rect.width) * canvas.width;
+    const py = ((clientY - rect.top) / rect.height) * canvas.height;
     if (px < vp[0] || py < vp[1] || px > vp[0] + vp[2] || py > vp[1] + vp[3]) return;
     const ndcX = ((px - vp[0]) / vp[2]) * 2 - 1;
     const ndcY = 1 - ((py - vp[1]) / vp[3]) * 2;
@@ -417,7 +414,7 @@ function main(): void {
     clampVolumeEmitter(em);
     params.sideZ = em.z;
     syncUi();
-  });
+  }
 
   // --- Panel ------------------------------------------------------------------
 
@@ -425,7 +422,7 @@ function main(): void {
   const presetSel = $<HTMLSelectElement>('preset');
   for (const pr of VOLUME_PRESETS) presetSel.add(new Option(pr.label, pr.id));
   const gridSel = $<HTMLSelectElement>('grid');
-  for (const g of VOLUME_GRIDS) gridSel.add(new Option(g.label, g.id));
+  for (const g of tierGrids(params.tier)) gridSel.add(new Option(g.label, g.id));
 
   function applyPreset(id: string): void {
     VOLUME_PRESETS.find((p) => p.id === id)?.apply(params);
@@ -500,6 +497,17 @@ function main(): void {
     params.paused = !params.paused;
     $('pause').textContent = params.paused ? 'Resume' : 'Pause';
   });
+  const pause = () => {
+    params.paused = true;
+    $('pause').textContent = 'Resume';
+  };
+  labelSliders();
+  bindViewPrefControls(
+    document.querySelector<HTMLSelectElement>('#palette-select'),
+    document.querySelector<HTMLInputElement>('#reduce-motion'),
+    (reduce) => { if (reduce) pause(); },
+  );
+  if (viewPrefs.reduceMotion && !harness) pause();
   $('add-water').addEventListener('click', () => addEmitter(waterEmitter(camera.target[0], camera.target[2])));
   $('add-air').addEventListener('click', () => addEmitter(airEmitter(camera.target[0], camera.target[2])));
   $('remove-emitter').addEventListener('click', () => {

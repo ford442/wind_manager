@@ -61,12 +61,18 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields, b
     let maxAir = 0;
     for (const em of p.emitters) {
       if (list.length >= MAX_EMITTERS) break;
-      const exact = em.rate * p.dt + (carry.get(em) ?? 0);
+      const water = em.type === 'water';
+      // A smaller droplet pool (lower tier) emits fewer parcels of more drops
+      // each: the same water flow (src/volume/tiers.ts).
+      const scale = water ? p.parcelScale : 1;
+      const exact = em.rate * scale * p.dt + (carry.get(em) ?? 0);
       const count = Math.max(0, Math.floor(exact));
       carry.set(em, exact - count);
       if (count <= 0) continue;
-      const water = em.type === 'water';
-      list.push({ emitter: em, count, seed: seed++, slot: water ? emitted % p.maxDroplets : 0 });
+      list.push({
+        emitter: em, count, seed: seed++, slot: water ? emitted % p.maxDroplets : 0,
+        mult: water ? em.dropsPerParcel / scale : 1,
+      });
       if (water) {
         emitted += count;
         maxWater = Math.max(maxWater, count);

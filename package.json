@@ -15,6 +15,8 @@
     "check:wgsl": "node scripts/validate-wgsl.mjs",
     "check:volume": "node scripts/volume-acceptance.mjs",
     "check:tool": "node scripts/tool-acceptance.mjs",
+    "check:gpu": "node scripts/gpu-check.mjs",
+    "check:offline": "node scripts/offline-check.mjs",
     "check:ref": "node scripts/check-ref-parity.mjs && cmake -S ref -B build/ref && cmake --build build/ref && ctest --test-dir build/ref --output-on-failure",
     "build:ref-wasm": "emcmake cmake -S ref -B build/ref-wasm -DCMAKE_BUILD_TYPE=Release && cmake --build build/ref-wasm",
     "check:ref:wasm": "npm run build:ref-wasm && ctest --test-dir build/ref-wasm --output-on-failure && WIND_REF_WASM=require vitest run test/ref",
@@ -31,6 +33,7 @@
     "globals": "^15.15.0",
     "typescript": "^5.7.0",
     "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2"
   },
   "engines": {

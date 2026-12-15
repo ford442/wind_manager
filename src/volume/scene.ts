@@ -1,4 +1,5 @@
 import { MAX_EMITTERS } from '../sim/emitters';
+import { viewPrefs } from '../ui/viewPrefs';
 import { UniformWriter } from '../sim/uniformWriter';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
@@ -444,6 +445,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     if (tracers) flags |= YARD_FLAGS.tracers;
     if (dust) flags |= YARD_FLAGS.dust;
     if (historyValid) flags |= YARD_FLAGS.history;
+    if (viewPrefs.palette === 'cvd') flags |= YARD_FLAGS.cvd;
     writer.u32(L.flags, flags);
     device.queue.writeBuffer(uniform, 0, writer.buffer);
     return { flags, blades, tracers, dust, march };

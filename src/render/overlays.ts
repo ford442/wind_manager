@@ -8,6 +8,7 @@ import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import type { PassTiming } from '../gpu/profiler';
 
 import { sliceRenderModule } from '../shaders/modules';
+import { viewPrefs } from '../ui/viewPrefs';
 
 const RPARAM_BYTES = 64;
 const EMITTER_VIS_BYTES = 32;
@@ -218,13 +219,15 @@ export async function createRenderer(
       dv.setFloat32(o, canvasW, true); o += 4;
       dv.setFloat32(o, canvasH, true); o += 4;
       dv.setFloat32(o, p.showWetGround ? 1 : 0, true); o += 4;
-      dv.setFloat32(o, clock, true); o += 4;
+      // Reduced motion holds the wet-ground glints still.
+      dv.setFloat32(o, viewPrefs.reduceMotion ? 0 : clock, true); o += 4;
       const pool = tracerPoolSize(p);
       dv.setUint32(o, pool, true); o += 4;
       dv.setFloat32(o, p.tracerLifetime, true); o += 4;
       dv.setFloat32(o, p.showTracers ? 1 : 0, true); o += 4;
       dv.setFloat32(o, p.showTracerStreaks ? 1 : 0, true); o += 4;
-      dv.setFloat32(o, p.showGroundMoisture ? 1 : 0, true);
+      dv.setFloat32(o, p.showGroundMoisture ? 1 : 0, true); o += 4;
+      dv.setUint32(o, viewPrefs.palette === 'cvd' ? 1 : 0, true);
       device.queue.writeBuffer(uniform, 0, data);
 
       for (let i = 0; i < MAX_EMITTERS; i++) {

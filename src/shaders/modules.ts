@@ -1,6 +1,9 @@
 import type { WgslPart } from '../gpu/shader';
 import { MAX_EMITTERS } from '../sim/emitters';
-import { solverPrelude, SOLVER_VARIANTS, VOLUME_VARIANT, type SolverVariant } from '../solver/variant';
+import {
+  F16_COARSE_PRESSURE, F16_FINE_PRESSURE, F32_PRESSURE, solverPrelude, SOLVER_VARIANTS, VOLUME_VARIANT,
+  type PressurePrecision, type SolverVariant,
+} from '../solver/variant';
 
 import commonSrc from './common.wgsl?raw';
 import dim2Src from './dim2.wgsl?raw';
@@ -17,6 +20,7 @@ import instrumentsSrc from './instruments.wgsl?raw';
 import tracersSrc from './tracers.wgsl?raw';
 import environmentSrc from './environment.wgsl?raw';
 import renderSrc from './render.wgsl?raw';
+import paletteSrc from './palette.wgsl?raw';
 import volSceneSrc from './vol_scene.wgsl?raw';
 import yardCommonSrc from './yard_common.wgsl?raw';
 import yardBindSrc from './yard_bind.wgsl?raw';
@@ -44,6 +48,7 @@ const part = (name: string, code: string): WgslPart => ({ name, code });
 const COMMON = part('common.wgsl', commonSrc);
 const DIM_LAYER = { 2: part('dim2.wgsl', dim2Src), 3: part('dim3.wgsl', dim3Src) } as const;
 const GRID = part('grid.wgsl', gridSrc);
+const PALETTE = part('palette.wgsl', paletteSrc);
 const SOLVER = part('solver.wgsl', solverSrc);
 const maxEmittersPrelude = (): WgslPart =>
   part('generated', `const MAX_EMITTERS : u32 = ${MAX_EMITTERS}u;`);
@@ -84,12 +89,14 @@ export type SolverEntry<S extends SolverStage = SolverStage> =
 export function solverModule<S extends SolverStage>(
   v: SolverVariant,
   stage: S,
+  precision: PressurePrecision = F32_PRESSURE,
 ): ShaderModuleSpec<SolverEntry<S>> {
   const { src, entryPoints } = SOLVER_STAGES[stage];
+  const f16 = precision === F32_PRESSURE ? '' : `, f16 ${precision.level === 'f16' ? 'coarse levels' : 'below the fine level'}`;
   return {
-    name: `${stage} (${v.name})`,
+    name: `${stage} (${v.name}${f16})`,
     parts: [
-      part('generated', solverPrelude(v)),
+      part('generated', solverPrelude(v, precision)),
       COMMON,
       DIM_LAYER[v.dim],
       GRID,
@@ -111,7 +118,7 @@ function yardModule<E extends string>(name: string, src: string, entryPoints: re
     name,
     parts: [
       part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID,
-      part('yard_common.wgsl', yardCommonSrc), part('yard_bind.wgsl', yardBindSrc), part(`${name}.wgsl`, src),
+      part('yard_common.wgsl', yardCommonSrc), part('yard_bind.wgsl', yardBindSrc), PALETTE, part(`${name}.wgsl`, src),
     ],
     entryPoints,
   };
@@ -148,7 +155,7 @@ export function voxelizeModule(): ShaderModuleSpec {
 export function sliceRenderModule(): ShaderModuleSpec {
   return {
     name: 'render',
-    parts: [COMMON, DIM_LAYER[2], part('render.wgsl', renderSrc)],
+    parts: [COMMON, DIM_LAYER[2], PALETTE, part('render.wgsl', renderSrc)],
     entryPoints: [
       'vs_fullscreen', 'fs_overlay', 'vs_arrows', 'fs_arrows', 'vs_drops', 'fs_drops',
       'vs_emitter', 'fs_emitter', 'vs_tracer_streaks', 'vs_tracer_dots', 'fs_tracers',
@@ -180,6 +187,12 @@ export function allShaderModules(): ShaderModuleSpec[] {
   const stages = Object.keys(SOLVER_STAGES) as SolverStage[];
   return [
     ...SOLVER_VARIANTS.flatMap((v) => stages.map((s) => solverModule(v, s))),
+    // The shader-f16 pressure modules (mixed-precision multigrid), validated
+    // like the f32 ones although they only run on devices with shader-f16.
+    ...SOLVER_VARIANTS.flatMap((v) => [
+      solverModule(v, 'pressure', F16_FINE_PRESSURE),
+      solverModule(v, 'pressure', F16_COARSE_PRESSURE),
+    ]),
     tracersModule(),
     environmentModule(),
     sliceRenderModule(),

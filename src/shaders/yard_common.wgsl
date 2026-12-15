@@ -18,6 +18,7 @@ const F_TRACERS : u32 = 32u;
 const F_DUST    : u32 = 64u;
 const F_SHADOW  : u32 = 128u;  // sun_tex holds this frame's transmittance
 const F_HISTORY : u32 = 256u;  // the mist history is valid (else the march starts over)
+const F_CVD     : u32 = 512u;  // colour-vision-deficiency-safe palette (palette.wgsl)
 
 struct YardU {
   view_proj      : mat4x4f,

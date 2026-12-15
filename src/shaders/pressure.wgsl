@@ -15,15 +15,22 @@
 //   are in units of h.x, so a non-cubic cell only changes the weights.
 
 @group(0) @binding(1) var<storage, read_write> vel : array<VelCell>;
-@group(0) @binding(2) var<storage, read_write> rhs : array<f32>;
-@group(0) @binding(3) var<storage, read> p_in : array<f32>;
-@group(0) @binding(4) var<storage, read_write> p_out : array<f32>;
+// Pressure storage precision (src/solver/variant.ts `solverPrelude`): f32,
+// unless the device has shader-f16 and asks for it; then the coarse multigrid
+// levels store p and rhs as f16 (LevelScalar in their module, CoarseScalar
+// where a finer level writes or reads them). Arithmetic is always f32.
+@group(0) @binding(2) var<storage, read_write> rhs : array<LevelScalar>;
+@group(0) @binding(3) var<storage, read> p_in : array<LevelScalar>;
+@group(0) @binding(4) var<storage, read_write> p_out : array<LevelScalar>;
 @group(0) @binding(5) var<storage, read> solid : array<u32>;
 @group(0) @binding(6) var<uniform> L : Level;
 @group(0) @binding(7) var<storage, read> graph : array<PressureNode>;
-@group(0) @binding(8) var<storage, read> coarse_p : array<f32>;
-@group(0) @binding(9) var<storage, read_write> coarse_rhs : array<f32>;
-@group(0) @binding(10) var<storage, read_write> coarse_zero : array<f32>;
+@group(0) @binding(8) var<storage, read> coarse_p : array<CoarseScalar>;
+@group(0) @binding(9) var<storage, read_write> coarse_rhs : array<CoarseScalar>;
+@group(0) @binding(10) var<storage, read_write> coarse_zero : array<CoarseScalar>;
+
+fn p_at(k: u32) -> f32 { return f32(p_in[k]); }
+fn rhs_at(k: u32) -> f32 { return f32(rhs[k]); }
 
 // ---- centred (slice) ------------------------------------------------------
 
@@ -69,7 +76,7 @@ fn divergence_centred(@builtin(global_invocation_id) gid: vec3u) {
     if (c[a] == 0) { d -= u_axis(c, a); }
     if (c[a] == n[a] - 1) { d += u_axis(c, a); }
   }
-  rhs[k] = 0.5 * cell_h().x * d;
+  rhs[k] = LevelScalar(0.5 * cell_h().x * d);
 }
 
 @compute @workgroup_size(WG_X, WG_Y, WG_Z)
@@ -88,11 +95,11 @@ fn project_centred(@builtin(global_invocation_id) gid: vec3u) {
     var lo = 0.0;
     if (a == 1u) {
       // Zero ghost pressure above the open top.
-      if (c.y + 1 < n.y) { hi = p_in[cell_idx(c + e, n)]; }
-      lo = p_in[cell_idx(c - e, n)];
+      if (c.y + 1 < n.y) { hi = p_at(u32(cell_idx(c + e, n))); }
+      lo = p_at(u32(cell_idx(c - e, n)));
     } else {
-      hi = p_in[cell_idx(min(c + e, n - 1), n)];
-      lo = p_in[cell_idx(max(c - e, VecNi(0)), n)];
+      hi = p_at(u32(cell_idx(min(c + e, n - 1), n)));
+      lo = p_at(u32(cell_idx(max(c - e, VecNi(0)), n)));
     }
     v[a] = vel[k][a] - 0.5 * (hi - lo) / h[a];
   }
@@ -131,7 +138,7 @@ fn divergence_face(@builtin(global_invocation_id) gid: vec3u) {
     div += (face_u(c, a, 1) - face_u(c, a, -1)) / h[a];
   }
   // A p = -h.x² D_f u_f  (A is the positive form of -D_f G_f, in units of h.x).
-  rhs[k] = -h.x * h.x * div;
+  rhs[k] = LevelScalar(-h.x * h.x * div);
 }
 
 // Pressure gradient on the `dir` face of fluid cell c along axis a: zero on
@@ -142,11 +149,11 @@ fn face_grad(c: VecNi, k: i32, a: u32, dir: i32) -> f32 {
   let h = cell_h();
   let o = c + axis_unit(a) * dir;
   if (!inside(o, n)) {
-    if (a == 1u && dir > 0) { return (0.0 - p_in[k]) / h.y; }
+    if (a == 1u && dir > 0) { return (0.0 - p_at(u32(k))) / h.y; }
     return 0.0;
   }
   if (!fluid(o)) { return 0.0; }
-  return f32(dir) * (p_in[cell_idx(o, n)] - p_in[k]) / h[a];
+  return f32(dir) * (p_at(u32(cell_idx(o, n))) - p_at(u32(k))) / h[a];
 }
 
 @compute @workgroup_size(WG_X, WG_Y, WG_Z)
@@ -208,11 +215,11 @@ fn neighbour_sum(k: u32) -> f32 {
   for (var d = 0u; d < EDGES; d++) {
     let off = edge_offset(d);
     let w = graph[k].edges[d];
-    if (w > 0.0) { sum += w * p_in[k + off]; }
+    if (w > 0.0) { sum += w * p_at(k + off); }
     if (k >= off) {
       let nb = k - off;
       let back = graph[nb].edges[d];
-      if (back > 0.0) { sum += back * p_in[nb]; }
+      if (back > 0.0) { sum += back * p_at(nb); }
     }
   }
   return sum;
@@ -226,7 +233,7 @@ fn pressure_smooth(@builtin(global_invocation_id) gid: vec3u) {
   p_out[k] = 0.0;
   if (graph[k].fluid == 0u || diagonal <= 0.0) { return; }
   // Weighted Jacobi damps the high-frequency error before restriction.
-  p_out[k] = mix(p_in[k], (rhs[k] + neighbour_sum(k)) / diagonal, MG_OMEGA);
+  p_out[k] = LevelScalar(mix(p_at(k), (rhs_at(k) + neighbour_sum(k)) / diagonal, MG_OMEGA));
 }
 
 // Coarse node g aggregates 2^DIM fine nodes. With MG_STRIDE s, along each axis
@@ -247,10 +254,10 @@ fn restrict_residual(@builtin(global_invocation_id) gid: vec3u) {
     }
     let k = level_index(f);
     if (graph[k].fluid != 0u) {
-      residual += rhs[k] - graph[k].diagonal * p_in[k] + neighbour_sum(k);
+      residual += rhs_at(k) - graph[k].diagonal * p_at(k) + neighbour_sum(k);
     }
   }
-  coarse_rhs[ck] = residual;
+  coarse_rhs[ck] = CoarseScalar(residual);
   coarse_zero[ck] = 0.0;
 }
 
@@ -262,6 +269,6 @@ fn prolongate(@builtin(global_invocation_id) gid: vec3u) {
   if (graph[k].fluid != 0u) {
     let cn = to3u(L.n / 2u, 1u);
     let pc = MG_STRIDE * (gid / (2u * MG_STRIDE)) + gid % MG_STRIDE;
-    p_out[k] += MG_OVERCORRECT * coarse_p[(pc.z * cn.y + pc.y) * cn.x + pc.x];
+    p_out[k] = LevelScalar(f32(p_out[k]) + MG_OVERCORRECT * f32(coarse_p[(pc.z * cn.y + pc.y) * cn.x + pc.x]));
   }
 }

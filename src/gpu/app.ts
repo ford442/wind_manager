@@ -1,4 +1,12 @@
-import { requestGpuDeviceWithLimits, type GpuContext, type NumericLimit } from './device';
+import {
+  requestGpuDeviceWithLimits, requestTieredDevice,
+  type GpuContext, type NumericLimit, type TierRequest, type TieredGpuContext,
+} from './device';
+import {
+  benchmarkVerdict, median,
+  type AdapterCaps, type BenchmarkResult, type FeatureLevel, type Tier, type TierNeeds,
+} from './tiers';
+import { readTierSettings, recalledBenchmark, rememberBenchmark, saveTierChoice } from './tierSettings';
 import { canvasToneMapping, configureWebGPUCanvas, getWebGPUContext } from './canvas';
 import { setupCanvasResize } from './canvasSize';
 import { GpuProfiler, type PassTiming } from './profiler';
@@ -13,7 +21,12 @@ import { textureToPngDataUrl } from './readback';
  * `frame` that records one frame into the encoder it is given. Everything else
  * lives here:
  *
- * - **Device**: adapter + device with explicit limits (`requestGpuDeviceWithLimits`).
+ * - **Device**: adapter + device with explicit limits. With `tiers`, the best
+ *   quality tier the adapter allows (src/gpu/tiers.ts): the app's `apply`
+ *   configures its CPU-side state for that tier before `build`, and at first
+ *   start (canvas pages) a short benchmark times a few frames and steps down a
+ *   tier, rebuilding on the same device, while a frame is over budget. The
+ *   chosen tier is remembered per adapter; `setTier` switches on a new device.
  * - **Recovery**: when the device is lost (driver reset, GPU process crash, or
  *   `device.destroy()` by anything but `dispose`), the frame loop stops, the
  *   old resources are released, and a new device is requested (with backoff)
@@ -58,6 +71,41 @@ export interface FrameContext {
   dt: number;
   /** Timestamp slots for a profiler span in a sampled frame, else undefined. */
   timing: (span: string) => PassTiming | undefined;
+  /**
+   * A startup benchmark frame (before `onReady`): step and draw as usual, but
+   * skip what records the run (replay, instruments); the app resets after.
+   */
+  benchmark: boolean;
+}
+
+/** Quality tiers of a page (src/gpu/tiers.ts). */
+export interface TierOptions {
+  /** Page id for the stored tier choice and the remembered benchmark ('slice', 'volume'). */
+  page: string;
+  /** Limits a tier needs on this adapter (a lower tier never needs more). */
+  needs: (tier: Tier, caps: AdapterCaps) => TierNeeds;
+  /** Configure the app's CPU-side state for `tier`; runs before every `build`. */
+  apply: (tier: Tier) => void;
+  /** Fall back to a compatibility-mode adapter when there is no core one. */
+  compat?: boolean;
+  /** Ask for `shader-f16` when the adapter has it (default false; `?f16=1|0` overrides). */
+  f16?: boolean;
+}
+
+/** How the current tier was chosen. */
+export interface TierInfo {
+  tier: Tier;
+  /** auto: limits, adapter class and benchmark; chosen: `?tier` or the menu; remembered: an earlier benchmark on this adapter. */
+  source: 'auto' | 'chosen' | 'remembered' | 'recovered';
+  /** Why a better tier was not taken. */
+  notes: string[];
+  /** Each benchmark run at startup, best tier first. */
+  benchmarks: { tier: Tier; result: BenchmarkResult }[];
+  adapter: string;
+  featureLevel: FeatureLevel;
+  /** `?gpu` profile being emulated, or null. */
+  profile: string | null;
+  shaderF16: boolean;
 }
 
 export interface FrameStats {
@@ -79,12 +127,18 @@ export interface GpuAppOptions<R> {
    * offscreen harness target stays `rgba8unorm`.
    */
   hdr?: boolean;
-  /** Limits to request; called again on every recovery. */
-  limits: () => Partial<Record<NumericLimit, number>>;
-  /** Check the adapter (e.g. buffer sizes) before a device is created. */
+  /** Limits to request without `tiers`; called again on every recovery. */
+  limits?: () => Partial<Record<NumericLimit, number>>;
+  /** Check the adapter (e.g. buffer sizes) before a device is created (without `tiers`). */
   checkAdapter?: (limits: GPUSupportedLimits) => void;
-  /** Override the device request (default: `requestGpuDeviceWithLimits(limits(), checkAdapter)`). */
-  requestDevice?: () => Promise<GpuContext>;
+  /** Quality tiers: pick the best tier the adapter allows (see the class comment). */
+  tiers?: TierOptions;
+  /**
+   * Override the device request (default: `requestTieredDevice(req)` with
+   * `tiers`, else `requestGpuDeviceWithLimits(limits(), checkAdapter)`).
+   * `req` is null without `tiers`.
+   */
+  requestDevice?: (req: TierRequest | null) => Promise<GpuContext | TieredGpuContext>;
   /** Profiler span names (timestamp pairs). */
   spans?: readonly string[];
   /** Create every GPU resource on `gpu.device`. Called at start and after each recovery. */
@@ -122,6 +176,10 @@ const RECOVERY_DELAY_MS = 250;
 const MAX_LOSSES = 3;
 const LOSS_WINDOW_MS = 30_000;
 
+/** Startup benchmark: frames to warm up (pipelines, caches), then frames timed. */
+const BENCH_WARM = 3;
+const BENCH_FRAMES = 8;
+
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -139,6 +197,8 @@ export class GpuApp<R> {
   format: GPUTextureFormat = 'rgba8unorm';
   /** The canvas shows values above 1 (`hdr` asked for and the browser applied `extended` tone mapping). */
   extendedRange = false;
+  /** The current quality tier and how it was chosen (null without `tiers` or before the first device). */
+  tierInfo: TierInfo | null = null;
 
   private readonly opts: GpuAppOptions<R>;
   private context: GPUCanvasContext | null = null;
@@ -267,8 +327,7 @@ export class GpuApp<R> {
 
   private async acquire(recovered: boolean): Promise<void> {
     if (!recovered) this.setState('starting', 'Starting WebGPU…');
-    const gpu = await (this.opts.requestDevice?.() ??
-      requestGpuDeviceWithLimits(this.opts.limits(), this.opts.checkAdapter));
+    const { gpu, bench } = await this.requestDevice(recovered);
     const device = gpu.device;
     let lost = false;
     device.lost.then((info) => {
@@ -312,7 +371,9 @@ export class GpuApp<R> {
     }
     let resources: R;
     try {
+      if (this.tierInfo) this.opts.tiers?.apply(this.tierInfo.tier);
       resources = await this.opts.build(gpu, this.format);
+      if (bench) resources = await this.benchmarkTiers(gpu, resources);
     } catch (e) {
       // Lost mid-build with a recovery already under way: it owns the state.
       if (this.gpu !== gpu) return;
@@ -341,6 +402,139 @@ export class GpuApp<R> {
     for (const resolve of this.readyWaiters.splice(0)) resolve();
     this.setState('idle', '');
     this.startLoop();
+  }
+
+  /** The device for this start or recovery, and whether to benchmark its tier. */
+  private async requestDevice(recovered: boolean): Promise<{ gpu: GpuContext; bench: boolean }> {
+    const t = this.opts.tiers;
+    if (!t) {
+      const gpu = await (this.opts.requestDevice?.(null) ??
+        requestGpuDeviceWithLimits(this.opts.limits?.() ?? {}, this.opts.checkAdapter));
+      return { gpu, bench: false };
+    }
+    const settings = readTierSettings(t.page, location.search, !this.harness);
+    // A recovery keeps the tier it had; a harness stays deterministic (no
+    // adapter-class ceiling, no benchmark) unless `?gpu` / `?bench` ask for them.
+    const keep = recovered ? this.tierInfo?.tier ?? null : null;
+    const plan: { source: TierInfo['source']; bench: boolean } = { source: 'auto', bench: false };
+    const req: TierRequest = {
+      needs: t.needs,
+      compat: t.compat ?? false,
+      f16: settings.f16 ?? t.f16 ?? false,
+      profile: settings.profile,
+      start: (caps) => {
+        if (keep) {
+          plan.source = 'recovered';
+          return { tier: keep, heuristics: false };
+        }
+        if (settings.chosen) {
+          plan.source = 'chosen';
+          return { tier: settings.chosen, heuristics: false };
+        }
+        const recalled = this.harness || settings.bench === true ? null : recalledBenchmark(t.page, caps.label);
+        if (recalled) {
+          plan.source = 'remembered';
+          return { tier: recalled, heuristics: false };
+        }
+        plan.bench = settings.bench ?? !this.harness;
+        return { tier: 'high', heuristics: !this.harness || settings.profile !== null };
+      },
+    };
+    const gpu = await (this.opts.requestDevice?.(req) ?? requestTieredDevice(req));
+    const tiered = gpu as Partial<TieredGpuContext>;
+    this.tierInfo = {
+      tier: tiered.tier ?? 'high',
+      source: plan.source,
+      notes: tiered.tierNotes ?? [],
+      benchmarks: [],
+      adapter: tiered.caps?.label ?? '',
+      featureLevel: gpu.featureLevel ?? 'core',
+      profile: settings.profile ? settings.profileName : null,
+      shaderF16: Boolean(gpu.shaderF16),
+    };
+    if (this.tierInfo.notes.length) console.warn(`[${this.opts.label}] quality tier ${this.tierInfo.tier}: ${this.tierInfo.notes.join('; ')}`);
+    return { gpu, bench: plan.bench };
+  }
+
+  /**
+   * Time a few frames at the current tier; while over budget, rebuild one tier
+   * lower on the same device (its limits cover every lower tier). The tier it
+   * settles on is remembered for this adapter.
+   */
+  private async benchmarkTiers(gpu: GpuContext, resources: R): Promise<R> {
+    const info = this.tierInfo;
+    const t = this.opts.tiers;
+    if (!info || !t) return resources;
+    let r = resources;
+    for (;;) {
+      const result = await this.benchmark(gpu, r);
+      info.benchmarks.push({ tier: info.tier, result });
+      const next = benchmarkVerdict(info.tier, result);
+      if (!next || this.gpu !== gpu) break;
+      console.warn(`[${this.opts.label}] benchmark at ${info.tier}: ${result.msPerFrame.toFixed(1)} ms/frame (${result.source}), over budget; trying ${next}`);
+      info.notes.push(`not ${info.tier}: ${result.msPerFrame.toFixed(1)} ms per frame (${result.source}) at startup`);
+      this.opts.destroy?.(r);
+      info.tier = next;
+      t.apply(next);
+      r = await this.opts.build(gpu, this.format);
+    }
+    if (info.adapter && !this.harness) rememberBenchmark(t.page, info.adapter, info.tier);
+    return r;
+  }
+
+  /** GPU ms per frame (timestamp queries over the app's spans) or wall-clock ms per frame. */
+  private async benchmark(gpu: GpuContext, r: R): Promise<BenchmarkResult> {
+    const spans = this.opts.spans ?? [];
+    const profiler = gpu.timestampQuery && spans.length ? new GpuProfiler(gpu.device, spans, 1) : null;
+    const gpuMs: number[] = [];
+    const wallMs: number[] = [];
+    try {
+      for (let i = 0; i < BENCH_WARM + BENCH_FRAMES && this.gpu === gpu; i++) {
+        if (profiler) profiler.latest = null;
+        const t0 = performance.now();
+        this.encodeFrame(gpu, r, 1 / 60, profiler, true);
+        await gpu.device.queue.onSubmittedWorkDone();
+        const wall = performance.now() - t0;
+        await profiler?.settle();
+        if (i < BENCH_WARM) continue;
+        wallMs.push(wall);
+        const times = profiler?.latest;
+        if (times) gpuMs.push(Object.values(times).reduce((a, b) => a + b, 0));
+      }
+    } finally {
+      profiler?.destroy();
+    }
+    // Some drivers report zero (or coarsely quantized) timestamps: then the wall clock decides.
+    const ts = median(gpuMs);
+    if (gpuMs.length === wallMs.length && ts > 0) return { msPerFrame: ts, source: 'timestamp', frames: gpuMs.length };
+    return { msPerFrame: median(wallMs), source: 'wall', frames: wallMs.length };
+  }
+
+  /**
+   * Switch tier from the page's menu: 'auto' forgets the stored choice and the
+   * remembered benchmark and chooses again. Always on a new device (a better
+   * tier may need higher limits); the app restarts from t = 0.
+   */
+  async setTier(choice: Tier | 'auto'): Promise<void> {
+    const t = this.opts.tiers;
+    if (!t || this.disposed || this.busy) return;
+    saveTierChoice(t.page, choice);
+    this.busy = true;
+    this.stopLoop();
+    this.setState('starting', choice === 'auto' ? 'Choosing a quality tier…' : `Switching to the ${choice} tier…`);
+    this.releaseResources();
+    const old = this.gpu;
+    this.gpu = null;
+    this.tierInfo = null;
+    old?.device.destroy();
+    this.losses = [];
+    try {
+      await this.acquire(false);
+    } catch (e) {
+      this.busy = false;
+      console.error(`[${this.opts.label}]`, e);
+      this.setState('failed', errorText(e));
+    }
   }
 
   private async recover(reason: string): Promise<void> {
@@ -408,10 +602,14 @@ export class GpuApp<R> {
     const gpu = this.gpu;
     const r = this.resources;
     if (!gpu || !r) return;
+    if (this.encodeFrame(gpu, r, dt, this.profiler, false)) this.opts.afterSubmit?.(r);
+  }
+
+  /** Record and submit one frame; false when there is no target. */
+  private encodeFrame(gpu: GpuContext, r: R, dt: number, profiler: GpuProfiler | null, benchmark: boolean): boolean {
     const target = this.offscreen ?? this.context?.getCurrentTexture();
-    if (!target) return;
+    if (!target) return false;
     const enc = gpu.device.createCommandEncoder({ label: `${this.opts.label} frame` });
-    const profiler = this.profiler;
     profiler?.beginFrame();
     this.opts.frame(r, {
       enc,
@@ -420,11 +618,12 @@ export class GpuApp<R> {
       height: this.height,
       dt,
       timing: (span) => profiler?.span(span),
+      benchmark,
     });
     profiler?.endFrame(enc);
     gpu.device.queue.submit([enc.finish()]);
     profiler?.poll();
-    this.opts.afterSubmit?.(r);
+    return true;
   }
 
   private readonly tick = (): void => {

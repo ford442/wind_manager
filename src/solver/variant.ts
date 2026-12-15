@@ -108,6 +108,26 @@ export const VOLUME_VARIANT: SolverVariant = {
 
 export const SOLVER_VARIANTS: readonly SolverVariant[] = [SLICE_VARIANT, VOLUME_VARIANT];
 
+/**
+ * Storage precision of the multigrid pressure in one pressure module: `level`
+ * for the level it smooths, `coarse` for the next coarser level it restricts
+ * to and prolongates from. f32 throughout unless the device has `shader-f16`
+ * (and the page asked for it, `?f16=1`): then the finest level stays f32 (the
+ * divergence, the residual it restricts and the projection are unchanged) and
+ * every coarser level stores p and rhs as f16 — a mixed-precision multigrid:
+ * coarse levels only compute corrections, which the f32 fine level checks.
+ */
+export interface PressurePrecision {
+  readonly level: 'f32' | 'f16';
+  readonly coarse: 'f32' | 'f16';
+}
+
+export const F32_PRESSURE: PressurePrecision = { level: 'f32', coarse: 'f32' };
+/** The finest level's module with f16 coarse levels. */
+export const F16_FINE_PRESSURE: PressurePrecision = { level: 'f32', coarse: 'f16' };
+/** The coarse levels' module. */
+export const F16_COARSE_PRESSURE: PressurePrecision = { level: 'f16', coarse: 'f16' };
+
 /** A WGSL float literal for `x` (always with a decimal point). */
 export function wgslFloat(x: number): string {
   if (!Number.isFinite(x)) throw new Error(`wgslFloat: ${x} is not finite`);
@@ -121,11 +141,14 @@ export function wgslFloat(x: number): string {
  * workgroup size, and the policy constants. WGSL folds the dead branch of
  * each `if (POLICY)`, so a policy costs nothing at run time.
  */
-export function solverPrelude(v: SolverVariant): string {
+export function solverPrelude(v: SolverVariant, precision: PressurePrecision = F32_PRESSURE): string {
   const { policies: pol, multigrid: mg } = v;
   const [wx, wy, wz] = v.workgroup;
   const bool = (b: boolean) => (b ? 'true' : 'false');
+  const f16 = precision.level === 'f16' || precision.coarse === 'f16';
   return [
+    // `enable` must precede every declaration: this part is always first.
+    ...(f16 ? ['enable f16;'] : []),
     `// generated for the ${v.name} (src/solver/variant.ts)`,
     `const MAX_EMITTERS : u32 = ${MAX_EMITTERS}u;`,
     `const DIM : u32 = ${v.dim}u;`,
@@ -140,5 +163,8 @@ export function solverPrelude(v: SolverVariant): string {
     `const MG_OMEGA : f32 = ${wgslFloat(mg.omega)};`,
     `const MG_OVERCORRECT : f32 = ${wgslFloat(mg.overcorrect)};`,
     `const MG_STRIDE : u32 = ${mg.stride}u;`,
+    // Pressure storage (pressure.wgsl): this module's level, and the next coarser one.
+    `alias LevelScalar = ${precision.level};`,
+    `alias CoarseScalar = ${precision.coarse};`,
   ].join('\n');
 }

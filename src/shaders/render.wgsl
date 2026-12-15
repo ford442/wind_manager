@@ -14,6 +14,7 @@ struct RParams {
   show_tracers: f32,
   show_streaks: f32,
   show_ground_moisture : f32,
+  palette     : u32,        // 0 classic, 1 colour-vision-deficiency safe (palette.wgsl)
 };
 
 struct EmitterVis {
@@ -67,29 +68,11 @@ fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> FSOut {
   return o;
 }
 
-fn ramp_speed(t: f32) -> vec3f {
-  let c0 = vec3f(0.045, 0.06, 0.10);
-  let c1 = vec3f(0.05, 0.42, 0.52);
-  let c2 = vec3f(0.95, 0.92, 0.65);
-  if (t < 0.5) { return mix(c0, c1, t * 2.0); }
-  return mix(c1, c2, (t - 0.5) * 2.0);
-}
-
-fn ramp_temp(t: f32) -> vec3f {
-  let cold = vec3f(0.20, 0.50, 0.98);
-  let mid  = vec3f(0.055, 0.07, 0.11);
-  let warm = vec3f(0.95, 0.42, 0.13);
-  if (t < 0.0) { return mix(mid, cold, -t); }
-  return mix(mid, warm, t);
-}
-
-fn ramp_rh(t: f32) -> vec3f {
-  let c0 = vec3f(0.05, 0.06, 0.10);
-  let c1 = vec3f(0.10, 0.35, 0.45);
-  let c2 = vec3f(0.75, 0.95, 1.0);
-  if (t < 0.5) { return mix(c0, c1, t * 2.0); }
-  return mix(c1, c2, (t - 0.5) * 2.0);
-}
+// Overlay ramps in the page's palette (palette.wgsl).
+fn cb_palette() -> bool { return R.palette != 0u; }
+fn ramp_speed(t: f32) -> vec3f { return pal_speed(t, cb_palette()); }
+fn ramp_temp(t: f32) -> vec3f { return pal_temp(t, cb_palette()); }
+fn ramp_rh(t: f32) -> vec3f { return pal_rh(t, cb_palette()); }
 
 fn sample_wet(world_x: f32, nx: i32, h: f32) -> f32 {
   let gx = clamp(world_x / h - 0.5, 0.0, f32(nx - 1) - 1.0e-4);
@@ -353,9 +336,7 @@ fn vs_emitter(@builtin(vertex_index) vi: u32,
   let shaft_hw = 0.018;
   let line_hw = 0.008;
 
-  let water_glow = vec3f(0.22, 0.74, 0.97);
-  let air_glow   = vec3f(0.20, 0.82, 0.55);
-  let base_rgb = select(water_glow, air_glow, is_air);
+  let base_rgb = pal_emitter(is_air, cb_palette());
   let sel_boost = select(0.0, 0.18, sel);
 
   var p = center;

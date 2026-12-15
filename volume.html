@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0a0f14">
+  <meta name="description" content="Coupled air, droplet and heat simulation of a garden spray, on WebGPU.">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>wind_manager — yard volume (first 3D solver)</title>
   <style>
     :root {
@@ -31,6 +35,16 @@
     header p { margin: 4px 0 12px; color: var(--muted); font-size: 13px; max-width: 60em; line-height: 1.5; }
     .layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 14px; }
     @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 720px) {
+      body { padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+      header h1 { font-size: 18px; }
+      header p { font-size: 12px; }
+      .canvas-wrap { aspect-ratio: 4 / 3; }
+      .hud { font-size: 10px; max-width: calc(100% - 16px); }
+      label.row input[type=range] { width: auto; flex: 1 1 120px; min-width: 0; }
+      button, select { min-height: 36px; }
+      .budget-row { grid-template-columns: 56px 1fr 56px; }
+    }
     .canvas-wrap {
       position: relative; width: 100%; aspect-ratio: 16 / 9; background: #05080c;
       border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
@@ -101,6 +115,23 @@
     .uplot .u-legend { font-size: 11px; color: var(--muted); }
     .uplot .u-legend .u-value { color: var(--text); font-family: ui-monospace, monospace; }
     .bad { color: var(--bad); }
+    /* --- accessibility ------------------------------------------------------ */
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+      clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible,
+    summary:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .canvas-wrap:has(canvas:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    canvas:focus { outline: none; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -122,13 +153,16 @@
     <div class="layout">
       <div>
         <div class="canvas-wrap">
-          <canvas id="c"></canvas>
+          <canvas id="c" tabindex="0" aria-label="Yard view. Arrow keys or W A S D move the camera, Q and E turn, R and F tilt, plus and minus zoom."></canvas>
           <div class="hud" id="hud">starting…</div>
         </div>
         <div class="hint">Orbit: drag to orbit · right-drag or shift-drag to pan · wheel to zoom · double-click the
           ground to move the selected source there. First person: click the view to look with the mouse (Esc
           releases) · W A S D / arrows walk · Shift runs · Q E turn · R F look up / down. A gamepad works in
-          both (sticks move and look, triggers zoom).</div>
+          both (sticks move and look, triggers zoom). Touch: one finger orbits (first person: looks) · two
+          fingers pinch to zoom and drag to pan (first person: walk) · double-tap the ground to move the source.
+          Keyboard (outside the panel's fields): arrows / W A S D move the view in either mode, Q E turn, R F tilt,
+          + / − zoom; Tab reaches every panel control, and sliders take arrows, Page Up / Down, Home / End.</div>
 
         <section class="panel tool" id="tool" aria-label="Measure">
           <div class="tool-row">
@@ -203,6 +237,8 @@
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
           <label class="row">Ambient RH <input type="range" id="rh"><span class="val" id="rh-v"></span></label>
           <label class="row">Grid <select id="grid"></select></label>
+          <label class="row" title="Grids, droplet pool and render quality for this GPU. Auto picks from the GPU's limits and a short benchmark at start.">Quality tier <select id="tier-select"></select></label>
+          <div class="hint" id="tier-status">—</div>
         </div>
         <div class="panel">
           <h2>Extended physics</h2>
@@ -235,6 +271,11 @@
             <option value="temp">Temperature</option>
             <option value="speed">Speed</option>
           </select></label>
+          <label class="row" title="Colour-blind safe: viridis speed, blue ↔ yellow temperature with a brightness ramp">Palette <select id="palette-select">
+            <option value="classic">Classic</option>
+            <option value="cvd">Colour-blind safe</option>
+          </select></label>
+          <label class="row" title="Start paused. Follows the system's reduced-motion setting until changed here.">Reduce motion <input type="checkbox" id="reduce-motion"></label>
         </div>
         <div class="panel">
           <h2>Light</h2>

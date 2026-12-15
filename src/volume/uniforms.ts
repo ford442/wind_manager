@@ -67,6 +67,8 @@ export interface VolEmitterDispatch {
   seed: number;
   /** Water: pool slot of this row's first parcel (parcel i lands in `slot + i`). */
   slot: number;
+  /** Real drops per parcel (water: `dropsPerParcel / parcelScale`; air: 1). */
+  mult: number;
 }
 
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -106,7 +108,7 @@ export function packVolEmitter(w: UniformWriter, base: number, d: VolEmitterDisp
   w.f32(base + L.rMin, e.rMinUm * 1e-6);
   w.f32(base + L.rMax, e.rMaxUm * 1e-6);
   w.u32(base + L.seed, d.seed);
-  w.f32(base + L.mult, e.type === 'water' ? e.dropsPerParcel : 1);
+  w.f32(base + L.mult, d.mult);
   const b = truncationBounds(e);
   w.u32(base + L.dist, DIST_CODE[e.dist]);
   w.f32(base + L.dScale, e.dScaleUm * 1e-6);

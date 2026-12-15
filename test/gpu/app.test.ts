@@ -244,3 +244,84 @@ describe('GpuApp', () => {
     expect(t.app.resources?.device).toBe(t.devices[2]);
   });
 });
+
+describe('GpuApp quality tiers', () => {
+  const caps = {
+    featureLevel: 'core' as const, limits: {}, features: new Set<string>(), fallback: false, mobile: false, label: 'fake',
+  };
+
+  /** A tiered app on fake devices; each frame "takes" `frameMs` of wall clock. */
+  function tiered(search: string, frameMs: number) {
+    vi.stubGlobal('location', { search });
+    let now = 0;
+    // The benchmark reads the clock before and after each frame.
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += frameMs / 2));
+    const applied: string[] = [];
+    const devices: FakeDevice[] = [];
+    const t = setup({
+      tiers: { page: 'test', needs: () => ({}), apply: (tier) => { applied.push(tier); } },
+      requestDevice: async (req) => {
+        const start = req!.start(caps);
+        const device = new FakeDevice();
+        devices.push(device);
+        return {
+          adapter: {} as GPUAdapter, device: device as unknown as GPUDevice, timestampQuery: false,
+          tier: start.tier, tierNotes: [], caps,
+        };
+      },
+    });
+    return { ...t, applied, devices };
+  }
+
+  it('benchmarks at start and steps down while a frame is over budget, on the same device', async () => {
+    const t = tiered('?bench=1', 80);
+    await t.app.start();
+    expect(t.app.state).toBe('idle');
+    expect(t.devices).toHaveLength(1);
+    expect(t.applied).toEqual(['high', 'medium', 'low']);
+    expect(t.build).toHaveBeenCalledTimes(3);
+    expect(t.destroy).toHaveBeenCalledTimes(2);
+    expect(t.app.tierInfo?.tier).toBe('low');
+    expect(t.app.tierInfo?.benchmarks.map((b) => b.tier)).toEqual(['high', 'medium', 'low']);
+    expect(t.app.tierInfo?.benchmarks[0]?.result.source).toBe('wall');
+    // Benchmark frames are marked, so the app skips what records a run.
+    expect(t.frame.mock.calls.every(([, f]) => (f as { benchmark: boolean }).benchmark)).toBe(true);
+    expect(t.ready).toEqual([false]);
+  });
+
+  it('keeps the best tier when frames are within budget', async () => {
+    const t = tiered('?bench=1', 5);
+    await t.app.start();
+    expect(t.app.tierInfo?.tier).toBe('high');
+    expect(t.build).toHaveBeenCalledTimes(1);
+  });
+
+  it('a harness page skips the benchmark; ?tier picks the tier', async () => {
+    const t = tiered('?tier=medium', 80);
+    await t.app.start();
+    expect(t.app.tierInfo).toMatchObject({ tier: 'medium', source: 'chosen', benchmarks: [] });
+    expect(t.build).toHaveBeenCalledTimes(1);
+  });
+
+  it('a recovery keeps the tier without a new benchmark', async () => {
+    const t = tiered('?bench=1', 80);
+    await t.app.start();
+    t.devices[0]!.crash();
+    await until(() => t.app.generation === 2);
+    expect(t.app.tierInfo).toMatchObject({ tier: 'low', source: 'recovered', benchmarks: [] });
+    expect(t.build).toHaveBeenCalledTimes(4);
+    expect(t.ready).toEqual([false, true]);
+  });
+
+  it('setTier switches on a new device', async () => {
+    const t = tiered('', 80);
+    await t.app.start();
+    expect(t.app.tierInfo?.tier).toBe('high');
+    vi.stubGlobal('location', { search: '?tier=low' });
+    await t.app.setTier('low');
+    expect(t.devices).toHaveLength(2);
+    expect(t.devices[0]!.destroyed).toBe(true);
+    expect(t.app.tierInfo?.tier).toBe('low');
+    expect(t.app.state).toBe('idle');
+  });
+});

@@ -154,22 +154,6 @@ fn fs_output(in: FullOut) -> @location(0) vec4f {
 
 // --- Side view --------------------------------------------------------------------
 
-fn ramp_temp(t: f32) -> vec3f {
-  let cold = vec3f(0.20, 0.50, 0.98);
-  let mid  = vec3f(0.055, 0.07, 0.11);
-  let warm = vec3f(0.95, 0.42, 0.13);
-  if (t < 0.0) { return mix(mid, cold, -t); }
-  return mix(mid, warm, t);
-}
-
-fn ramp_speed(t: f32) -> vec3f {
-  let c0 = vec3f(0.045, 0.06, 0.10);
-  let c1 = vec3f(0.05, 0.42, 0.52);
-  let c2 = vec3f(0.95, 0.92, 0.65);
-  if (t < 0.5) { return mix(c0, c1, t * 2.0); }
-  return mix(c1, c2, (t - 0.5) * 2.0);
-}
-
 // Display-referred colours (already sRGB-encoded), as the slice app draws them.
 @fragment
 fn fs_side(in: FullOut) -> @location(0) vec4f {
@@ -190,9 +174,9 @@ fn fs_side(in: FullOut) -> @location(0) vec4f {
   let f = textureSampleLevel(vel_tex, samp, uvw(world), 0.0);
   var col : vec3f;
   if (U.side.y > 0.5) {
-    col = ramp_speed(clamp(length(f.xyz) / 3.0, 0.0, 1.0));
+    col = pal_speed(clamp(length(f.xyz) / 3.0, 0.0, 1.0), has(F_CVD));
   } else {
-    col = ramp_temp(clamp(f.w / 3.0, -1.0, 1.0));
+    col = pal_temp(clamp(f.w / 3.0, -1.0, 1.0), has(F_CVD));
   }
   // Solid cells, cell-exact and hatched, as in the slice app.
   let c = vec3i(floor(world / U.h));

@@ -1,6 +1,7 @@
 import { clampEmitterPosition } from './emitters';
 import { cellSize, type Params } from './params';
 import { clampPhysics, physicsDefaults } from '../physics/params';
+import { SLICE_TIERS } from './tiers';
 
 const PHYSICS = physicsDefaults('slice');
 
@@ -25,16 +26,19 @@ export interface AdvancedSanitizeResult {
   needsGridRebuild: boolean;
 }
 
-/** Largest grid `sanitizeAdvancedParams` allows; device limits are sized from this. */
-export const GRID_MAX_NX = 512;
-export const GRID_MAX_NY = 256;
+/** Largest grid `sanitizeAdvancedParams` allows on any tier (the high tier's; src/sim/tiers.ts). */
+export const GRID_MAX_NX = SLICE_TIERS.high.maxNx;
+export const GRID_MAX_NY = SLICE_TIERS.high.maxNy;
 
 function snapGrid(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(n / 8) * 8));
 }
 
+/** Restore the solver settings, the domain and the grid; the grid is the tier's default. */
 export function resetAdvancedToDefaults(p: Params): void {
   Object.assign(p, ADVANCED_DEFAULTS);
+  p.nx = SLICE_TIERS[p.tier].nx;
+  p.ny = SLICE_TIERS[p.tier].ny;
 }
 
 /**
@@ -55,10 +59,13 @@ export function sanitizeAdvancedParams(
 
   const nxIn = p.nx;
   const nyIn = p.ny;
-  p.nx = snapGrid(p.nx, 64, GRID_MAX_NX);
-  p.ny = snapGrid(p.ny, 64, GRID_MAX_NY);
-  if (p.nx !== nxIn) adjusted.push(`Grid width snapped to ${p.nx} (multiple of 8)`);
-  if (p.ny !== nyIn) adjusted.push(`Grid height snapped to ${p.ny} (multiple of 8)`);
+  // The device's tier caps the grid (src/sim/tiers.ts).
+  const cap = SLICE_TIERS[p.tier];
+  p.nx = snapGrid(p.nx, 64, cap.maxNx);
+  p.ny = snapGrid(p.ny, 64, cap.maxNy);
+  const why = (n: number, max: number) => (n === max ? `the ${p.tier} tier's largest` : 'multiple of 8');
+  if (p.nx !== nxIn) adjusted.push(`Grid width snapped to ${p.nx} (${why(p.nx, cap.maxNx)})`);
+  if (p.ny !== nyIn) adjusted.push(`Grid height snapped to ${p.ny} (${why(p.ny, cap.maxNy)})`);
 
   p.domainW = Math.max(8, Math.min(40, p.domainW));
   p.domainH = Math.max(4, Math.min(12, p.domainH));

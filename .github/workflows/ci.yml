@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Nightly: the long GPU acceptance run of the yard volume (job `volume`).
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
 
 env:
   # Naga is the WGSL validator (scripts/validate-wgsl.mjs). Bump deliberately:
@@ -14,9 +18,14 @@ env:
   EMSDK_VERSION: 7.0.5
   # mpmath re-derives the golden table (ref/derive_goldens.py).
   MPMATH_VERSION: 1.4.1
+  # Headless Chromium for the GPU jobs (SwiftShader WebGPU). The golden images
+  # in test/golden/ were rendered by this version's SwiftShader; bump together
+  # with `npm run check:gpu -- --update-goldens`.
+  PLAYWRIGHT_VERSION: 1.63.0
 
 jobs:
   verify:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +58,7 @@ jobs:
   # d^2 step, latent dT, and the closed forms of the extended physics). Golden
   # values + parity with the shaders, the TypeScript twins and the README.
   ref:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,3 +95,64 @@ jobs:
         run: |
           source ~/emsdk/emsdk_env.sh
           npm run check:ref:wasm
+
+  # GPU-executing checks on a real WebGPU device: SwiftShader (Vulkan on the
+  # CPU) in headless Chromium. Both apps start at the tier their adapter gets
+  # (an emulated phone starts reduced instead of failing, compatibility mode
+  # runs the slice), step and stay finite; slice presets match the golden
+  # images in test/golden/. Renders and diffs are uploaded either way.
+  gpu:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright + Chromium
+        run: |
+          npm install --no-save "playwright@$PLAYWRIGHT_VERSION"
+          npx playwright install --with-deps chromium
+      - run: npm run check:gpu -- --out gpu-check
+      # The built site, served and then taken offline, still opens both apps
+      # from the service worker's cache and runs them.
+      - name: Offline (PWA) check
+        if: always()
+        run: npm run build && npm run check:offline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpu-check
+          path: gpu-check/
+          if-no-files-found: warn
+
+  # The yard volume's physics acceptance run (scripts/volume-acceptance.mjs):
+  # 20 s per experiment on SwiftShader takes the better part of an hour, so it
+  # runs on main, nightly and on demand rather than on every pull request.
+  # The lit-yard shots of each experiment are uploaded.
+  volume:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright + Chromium
+        run: |
+          npm install --no-save "playwright@$PLAYWRIGHT_VERSION"
+          npx playwright install --with-deps chromium
+      # --dt 0.0167: twice the default substep, the documented software run.
+      - run: npm run check:volume -- --dt 0.0167 --shots volume-shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: volume-shots
+          path: volume-shots/
+          if-no-files-found: warn

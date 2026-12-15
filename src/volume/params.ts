@@ -6,6 +6,7 @@ import {
 import { LAYOUT } from '../render/sceneData';
 import type { Quality } from './yardUniform';
 import { DEFAULT_SEED } from '../sim/seed';
+import type { Tier } from '../gpu/tiers';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
 
 export { MAX_EMITTERS };
@@ -53,6 +54,13 @@ export type { Quality };
 export interface VolumeParams extends PhysicsParams {
   gridId: string;
   maxDroplets: number;
+  /**
+   * Device quality tier (src/volume/tiers.ts): sets `maxDroplets`,
+   * `parcelScale`, the grids offered and the starting render quality.
+   */
+  tier: Tier;
+  /** Water parcels emitted per `rate` (1 on the high tier); each carries `dropsPerParcel / parcelScale` drops. */
+  parcelScale: number;
   emitters: VolumeEmitter[];
   paused: boolean;
   /** Run seed (src/sim/seed.ts); takes effect at the next reset. */
@@ -149,6 +157,8 @@ export function defaultVolumeParams(): VolumeParams {
     ...physicsDefaults('volume'),
     gridId: DEFAULT_VOLUME_GRID,
     maxDroplets: VOLUME_MAX_DROPLETS,
+    tier: 'high',
+    parcelScale: 1,
     emitters: [defaultHose()],
     paused: false,
     seed: DEFAULT_SEED,

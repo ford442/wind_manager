@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0a0f14">
+  <meta name="description" content="Coupled air, droplet and heat simulation of a garden spray, on WebGPU.">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>wind_manager — evaporative downdraft (coupled air ⇄ droplet ⇄ thermal)</title>
   <style>
     :root {
@@ -246,6 +250,23 @@
     @media (max-width: 720px) {
       .hint .hint-touch { display: inline; }
     }
+    /* --- accessibility ------------------------------------------------------ */
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+      clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible,
+    summary:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .canvas-wrap:has(canvas:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    canvas:focus { outline: none; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+      }
+    }
     /* --- measure & compare tool ------------------------------------------ */
     .canvas-wrap + .canvas-wrap { margin-top: 6px; }
     .scn-badge {
@@ -344,11 +365,11 @@
       <div class="canvas-col">
         <div id="canvases">
           <div class="canvas-wrap" id="wrap-a" data-scenario="A">
-            <canvas id="c"></canvas>
+            <canvas id="c" tabindex="0" aria-label="Yard simulation, scenario A. Arrow keys move the selected emitter." aria-describedby="canvas-keys"></canvas>
             <span class="scn-badge"><span class="swatch" style="background:#338ced"></span>A</span>
           </div>
           <div class="canvas-wrap" id="wrap-b" data-scenario="B" hidden>
-            <canvas id="c-b"></canvas>
+            <canvas id="c-b" tabindex="0" aria-label="Yard simulation, scenario B. Arrow keys move the selected emitter." aria-describedby="canvas-keys"></canvas>
             <span class="scn-badge"><span class="swatch" style="background:#e76624"></span>B</span>
           </div>
         </div>
@@ -364,7 +385,11 @@
           <span class="hint-touch">On touch: <strong>double-tap</strong> empty canvas for air stream.</span>
           Drag emitters to move; drag the ring or handle to aim.
           Load the <strong>100 ft tree shake</strong> preset and watch flow tracers ride the floor outflow.
+          <span id="canvas-keys"><strong>Keyboard:</strong> Tab to the canvas, then arrows move the selected emitter
+          (Shift: faster), <kbd>[</kbd> <kbd>]</kbd> tilt it, <kbd>N</kbd> / <kbd>P</kbd> select the next / previous,
+          <kbd>W</kbd> / <kbd>A</kbd> add water / air, <kbd>Delete</kbd> removes, <kbd>Space</kbd> bursts.</span>
         </div>
+        <div id="a11y-status" class="sr-only" role="status" aria-live="polite"></div>
 
         <section class="tool" id="tool" aria-label="Measure and compare">
           <div class="tool-row">
@@ -556,7 +581,18 @@
           </div>
           <div class="toggle-row" style="margin-top:8px;margin-bottom:6px">
             <input type="checkbox" id="show-ground-moisture" checked>
-            <span title="Darken ground band by puddle + deposited humidity (humidity / moisture overlays)">Ground moisture layer</span>
+            <label for="show-ground-moisture" title="Darken ground band by puddle + deposited humidity (humidity / moisture overlays)">Ground moisture layer</label>
+          </div>
+          <label class="toggle-row" style="margin-bottom:6px" title="Colour-blind safe: viridis speed, cividis humidity, blue ↔ yellow temperature with a brightness ramp, Okabe–Ito emitter colours">
+            <span style="white-space:nowrap">Palette</span>
+            <select id="palette-select" style="margin:0">
+              <option value="classic">Classic</option>
+              <option value="cvd">Colour-blind safe</option>
+            </select>
+          </label>
+          <div class="toggle-row" style="margin-bottom:6px" title="Start paused and hold the wet-ground glints still. Follows the system's reduced-motion setting until changed here.">
+            <input type="checkbox" id="reduce-motion">
+            <label for="reduce-motion">Reduce motion</label>
           </div>
           <div class="checks">
             <label title="Small arrows showing local wind direction on the grid"><input type="checkbox" id="show-arrows" checked> arrows</label>
@@ -767,6 +803,7 @@
             <span class="k">Sim time</span><span class="v" id="sim-time">0.0 s</span>
             <span class="k">FPS</span><span class="v" id="fps">—</span>
             <span class="k">GPU time</span><span class="v" id="gpu-time">—</span>
+            <span class="k"><label for="tier-select">Quality tier</label></span><span class="v"><select id="tier-select" title="Grid size and droplet pool for this GPU. Auto picks from the GPU's limits and a short benchmark at start."></select> <span id="tier-status">—</span></span>
             <span class="k">T range</span><span class="v" id="t-range">—</span>
             <span class="k">Max speed</span><span class="v" id="max-speed">—</span>
             <span class="k">Max |div u|</span><span class="v" id="max-divergence">—</span>

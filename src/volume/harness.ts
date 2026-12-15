@@ -1,5 +1,5 @@
 import { readBufferOnce } from '../gpu/readback';
-import type { GpuApp } from '../gpu/app';
+import type { GpuApp, TierInfo } from '../gpu/app';
 import { volumeBufferTable, type BufferRow } from './grid';
 import type { VolumeParams } from './params';
 import { probeVolume, type VolumeProbe } from './probe';
@@ -46,6 +46,8 @@ export interface VolumeHarnessApi {
   loseDevice: () => Promise<void>;
   /** GpuApp state and device generation (1 after start, +1 per recovery). */
   status: () => { state: string; generation: number };
+  /** The quality tier and how it was chosen (src/gpu/tiers.ts). */
+  tier: () => TierInfo | null;
   /** Probes and diagnostics (src/volume/tool.ts). */
   tool: VolumeToolHarness;
 }
@@ -164,6 +166,7 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       await app.loseDevice();
     },
     status: () => ({ state: app.state, generation: app.generation }),
+    tier: () => app.tierInfo,
     tool: hooks.tool,
   };
 

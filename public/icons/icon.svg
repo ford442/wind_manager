@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0a0f14"/>
+  <rect x="24" y="24" width="464" height="464" rx="80" fill="#101823" stroke="#223042" stroke-width="8"/>
+  <!-- cold outflow along the ground -->
+  <path d="M96 392 C160 360 200 368 256 352 C312 368 352 360 416 392" fill="none" stroke="#38bdf8" stroke-width="22" stroke-linecap="round"/>
+  <path d="M128 432 C176 414 216 418 256 406 C296 418 336 414 384 432" fill="none" stroke="#1e6fa0" stroke-width="16" stroke-linecap="round"/>
+  <!-- spray column -->
+  <path d="M256 344 L256 196" stroke="#dbe4ee" stroke-width="14" stroke-linecap="round"/>
+  <g fill="#7dd3fc">
+    <circle cx="256" cy="150" r="18"/>
+    <circle cx="208" cy="176" r="14"/>
+    <circle cx="304" cy="176" r="14"/>
+    <circle cx="176" cy="226" r="11"/>
+    <circle cx="336" cy="226" r="11"/>
+    <circle cx="226" cy="118" r="10"/>
+    <circle cx="288" cy="112" r="10"/>
+  </g>
+  <!-- sinking cool air -->
+  <path d="M176 270 L176 318 M336 270 L336 318" stroke="#38bdf8" stroke-width="12" stroke-linecap="round"/>
+  <path d="M160 304 L176 324 L192 304 M320 304 L336 324 L352 304" fill="none" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
