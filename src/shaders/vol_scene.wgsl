@@ -150,7 +150,7 @@ struct MeshOut {
   @builtin(position) pos : vec4f,
   @location(0) world : vec3f,
   @location(1) nrm : vec3f,
-  @location(2) @interpolate(flat) row : u32,
+  @location(2) @interpolate(flat, either) row : u32,
 };
 
 @vertex
@@ -220,10 +220,10 @@ fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
 struct BlobOut {
   @builtin(position) pos : vec4f,
   @location(0) uv : vec2f,
-  @location(1) @interpolate(flat) center : vec3f,
-  @location(2) @interpolate(flat) radius : f32,
-  @location(3) @interpolate(flat) color : vec3f,
-  @location(4) @interpolate(flat) emissive : f32,
+  @location(1) @interpolate(flat, either) center : vec3f,
+  @location(2) @interpolate(flat, either) radius : f32,
+  @location(3) @interpolate(flat, either) color : vec3f,
+  @location(4) @interpolate(flat, either) emissive : f32,
 };
 
 struct Blob { center : vec3f, radius : f32, color : vec3f, emissive : f32 };
@@ -308,7 +308,7 @@ struct LeafOut {
   @location(0) uv : vec2f,
   @location(1) world : vec3f,
   @location(2) nrm : vec3f,
-  @location(3) @interpolate(flat) tint : vec3f,
+  @location(3) @interpolate(flat, either) tint : vec3f,
   @location(4) ts : vec2f,
 };
 
@@ -506,7 +506,7 @@ fn fs_composite(in: FullOut) -> @location(0) vec4f {
 struct DropOut {
   @builtin(position) pos : vec4f,
   @location(0) uv : vec2f,
-  @location(1) @interpolate(flat) light : vec3f,
+  @location(1) @interpolate(flat, either) light : vec3f,
 };
 
 @vertex
@@ -548,6 +548,8 @@ struct TracerOut {
 };
 
 fn speed_ramp(t: f32) -> vec3f {
+  // Lit streaks: viridis lifted off black in the colour-vision-safe palette.
+  if (has(F_CVD)) { return mix(vec3f(0.12), vec3f(1.0), pal_viridis(t)); }
   let c0 = vec3f(0.20, 0.45, 1.00);
   let c1 = vec3f(0.30, 0.95, 0.85);
   let c2 = vec3f(1.00, 0.80, 0.30);

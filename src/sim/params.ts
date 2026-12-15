@@ -3,6 +3,7 @@ import type { TerrainKind } from './terrain';
 import { defaultEmitters } from './emitters';
 import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
 import { DEFAULT_SEED } from './seed';
+import type { Tier } from '../gpu/tiers';
 
 export { qSat } from '../physics/params';
 
@@ -34,6 +35,13 @@ export interface Params extends PhysicsParams {
   burstRemaining: number;
 
   maxDroplets: number;
+
+  /**
+   * Device quality tier (src/sim/tiers.ts): sets `maxDroplets`, the starting
+   * grid and the largest grid allowed. Chosen per device at runtime, never
+   * saved in links.
+   */
+  tier: Tier;
 
   /**
    * Run seed (src/sim/seed.ts): every random number the GPU draws derives
@@ -90,6 +98,7 @@ export function defaultParams(): Params {
     burstRemaining: 0,
 
     maxDroplets: 200000,
+    tier: 'high',
 
     seed: DEFAULT_SEED,
 

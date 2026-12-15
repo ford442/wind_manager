@@ -44,6 +44,7 @@ export class GpuProfiler {
   private pending = false;
   private used = new Set<string>();
   private pendingSpans: string[] = [];
+  private mapping: Promise<void> | null = null;
 
   constructor(
     device: GPUDevice,
@@ -93,7 +94,7 @@ export class GpuProfiler {
   poll(): void {
     if (!this.pending || this.readBuf.mapState !== 'unmapped') return;
     const spans = this.pendingSpans;
-    this.readBuf.mapAsync(GPUMapMode.READ).then(() => {
+    this.mapping = this.readBuf.mapAsync(GPUMapMode.READ).then(() => {
       const t = new BigInt64Array(this.readBuf.getMappedRange().slice(0));
       this.readBuf.unmap();
       const out: Record<string, number> = {};
@@ -107,6 +108,11 @@ export class GpuProfiler {
       // Device lost or buffer destroyed mid-map: drop this sample.
       this.pending = false;
     });
+  }
+
+  /** Resolves once the sample in flight (if any) has updated `latest` or been dropped. */
+  async settle(): Promise<void> {
+    await this.mapping;
   }
 
   destroy(): void {

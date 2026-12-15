@@ -1,4 +1,5 @@
 import type { Params } from './params';
+import { applySliceTier } from './tiers';
 import { defaultParams } from './params';
 import { createEmitter, clampEmitterPosition, type Emitter } from './emitters';
 import { LAYOUT, heroTreeReachFt, sceneX } from '../render/sceneLayout';
@@ -442,10 +443,14 @@ function assignScalar<K extends ScalarParamKey>(
 }
 
 export function applyPreset(target: Params, preset: SimPreset): void {
+  // Presets describe the high tier's run; the device's tier stays, with its
+  // pool and its default grid (src/sim/tiers.ts).
+  const tier = target.tier;
   const defaults = defaultParams();
   for (const key of Object.keys(defaults) as ScalarParamKey[]) {
     assignScalar(target, key, preset.patch[key] ?? defaults[key]);
   }
+  applySliceTier(target, tier);
 
   target.emitters = preset.emitters.map((def) => {
     const x = def.x ?? sceneX(target, def.xFrac ?? LAYOUT.emitterCenter);

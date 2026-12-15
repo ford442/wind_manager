@@ -2,7 +2,7 @@ import type { PhysicsPasses } from '../physics/params';
 import { UniformWriter } from '../sim/uniformWriter';
 import { solverModule } from '../shaders/modules';
 import { compilePasses, PassScheduler, type ComputePass, type Workgroups } from './graph';
-import type { SolverVariant } from './variant';
+import { F16_COARSE_PRESSURE, F16_FINE_PRESSURE, F32_PRESSURE, type SolverVariant } from './variant';
 
 /** One multigrid level (the finest is the simulation grid). */
 export interface SolverPressureLevel {
@@ -198,7 +198,11 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
   const scatter = solverModule(v, 'apply_scatter');
   const advect = solverModule(v, 'advect');
   const buoyancy = solverModule(v, 'buoyancy');
-  const pressure = solverModule(v, 'pressure');
+  // shader-f16 on the device (requested only with ?f16=1): f16 coarse
+  // multigrid levels (src/solver/variant.ts PressurePrecision).
+  const f16 = device.features.has('shader-f16');
+  const pressure = solverModule(v, 'pressure', f16 ? F16_FINE_PRESSURE : F32_PRESSURE);
+  const pressureCoarse = solverModule(v, 'pressure', F16_COARSE_PRESSURE);
   const coalesce = solverModule(v, 'coalesce');
   const instruments = solverModule(v, 'instruments');
 
@@ -219,6 +223,30 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
         dispatch: (g) => [wg1(g.wetSlots, 64)],
       };
   const centred = v.projection === 'centred';
+
+  /** Smoother and transfers of one multigrid level, in `module`. */
+  const multigridPasses = (module: LP['module'], tag = '') => ({
+    smooth: {
+      name: `pressure_smooth${tag}`, module, entry: 'pressure_smooth',
+      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.pIn, 4: l.pOut }),
+      dispatch: (l) => grid(levelDims(l.level)),
+    } satisfies LP as LP,
+    restrict: {
+      name: `restrict_residual${tag}`, module, entry: 'restrict_residual',
+      bindings: (l) => ({
+        6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.level.p0,
+        9: need(l.coarse, 'a coarser level').rhs, 10: need(l.coarse, 'a coarser level').p0,
+      }),
+      dispatch: (l) => grid(levelDims(l.level).map((d) => d / 2) as unknown as Dims),
+    } satisfies LP as LP,
+    prolong: {
+      name: `prolongate${tag}`, module, entry: 'prolongate',
+      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 4: l.level.p0, 8: need(l.coarse, 'a coarser level').p0 }),
+      dispatch: (l) => grid(levelDims(l.level)),
+    } satisfies LP as LP,
+  });
+  const fineMg = multigridPasses(pressure);
+  const coarseMg = multigridPasses(pressureCoarse, ' (f16 coarse)');
 
   const passes = await compilePasses(device, `${opts.label} compute`, {
     emit: {
@@ -308,24 +336,11 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       centred ? 'project_centred' : 'project_face', (b) => ({
         0: b.params, 1: b.vel1, 3: b.p, 5: b.solid,
       })),
-    smooth: {
-      name: 'pressure_smooth', module: pressure, entry: 'pressure_smooth',
-      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.pIn, 4: l.pOut }),
-      dispatch: (l) => grid(levelDims(l.level)),
-    } satisfies LP,
-    restrict: {
-      name: 'restrict_residual', module: pressure, entry: 'restrict_residual',
-      bindings: (l) => ({
-        6: l.level.uniform, 7: l.level.graph, 2: l.level.rhs, 3: l.level.p0,
-        9: need(l.coarse, 'a coarser level').rhs, 10: need(l.coarse, 'a coarser level').p0,
-      }),
-      dispatch: (l) => grid(levelDims(l.level).map((d) => d / 2) as unknown as Dims),
-    } satisfies LP,
-    prolong: {
-      name: 'prolongate', module: pressure, entry: 'prolongate',
-      bindings: (l) => ({ 6: l.level.uniform, 7: l.level.graph, 4: l.level.p0, 8: need(l.coarse, 'a coarser level').p0 }),
-      dispatch: (l) => grid(levelDims(l.level)),
-    } satisfies LP,
+    smooth: fineMg.smooth,
+    restrict: fineMg.restrict,
+    prolong: fineMg.prolong,
+    // With shader-f16, the same passes on the coarser levels (their own module, f16 storage).
+    ...(f16 ? { smoothCoarse: coarseMg.smooth, restrictCoarse: coarseMg.restrict, prolongCoarse: coarseMg.prolong } : {}),
   });
 
   const paramsUniform = device.createBuffer({
@@ -399,10 +414,11 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       for (const p of substepPasses()) scheduler.bindGroup(p, b);
     }
     levels.forEach((l, i) => {
-      for (const s of l.smooth) scheduler.bindGroup(passes.smooth, s);
+      const mg = levelPasses(i);
+      for (const s of l.smooth) scheduler.bindGroup(mg.smooth, s);
       if (i + 1 < levels.length) {
-        scheduler.bindGroup(passes.restrict, l.transfer);
-        scheduler.bindGroup(passes.prolong, l.transfer);
+        scheduler.bindGroup(mg.restrict, l.transfer);
+        scheduler.bindGroup(mg.prolong, l.transfer);
       }
     });
   }
@@ -422,19 +438,27 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
     [f.q0, f.q1] = [f.q1, f.q0];
   }
 
+  /** The finest level runs the fine module's passes; every coarser level the coarse module's. */
+  function levelPasses(index: number) {
+    const fine = { smooth: passes.smooth, restrict: passes.restrict, prolong: passes.prolong };
+    if (index === 0 || !passes.smoothCoarse || !passes.restrictCoarse || !passes.prolongCoarse) return fine;
+    return { smooth: passes.smoothCoarse, restrict: passes.restrictCoarse, prolong: passes.prolongCoarse };
+  }
+
   function vCycle(pass: GPUComputePassEncoder, index: number): void {
     const l = levels[index]!;
+    const mg = levelPasses(index);
     const smooth = (count: number) => {
-      for (let i = 0; i < count; i++) scheduler.run(pass, passes.smooth, l.smooth[i % 2]!, l.smooth[i % 2]!);
+      for (let i = 0; i < count; i++) scheduler.run(pass, mg.smooth, l.smooth[i % 2]!, l.smooth[i % 2]!);
     };
     if (index + 1 >= levels.length) {
       smooth(v.multigrid.coarseSmooths);
       return;
     }
     smooth(v.multigrid.smooths);
-    scheduler.run(pass, passes.restrict, l.transfer, l.transfer);
+    scheduler.run(pass, mg.restrict, l.transfer, l.transfer);
     vCycle(pass, index + 1);
-    scheduler.run(pass, passes.prolong, l.transfer, l.transfer);
+    scheduler.run(pass, mg.prolong, l.transfer, l.transfer);
     smooth(v.multigrid.smooths);
   }
 

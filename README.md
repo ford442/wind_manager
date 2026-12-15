@@ -10,8 +10,8 @@ The main app is a **WebGPU** coupled air / droplet / temperature solver. Drag em
 
 | Requirement | Details |
 |---|---|
-| **Browser** | Chrome 113+, Edge 113+, or another Chromium browser with **WebGPU** enabled |
-| **GPU** | Any GPU with a working WebGPU adapter (most discrete and integrated GPUs from the last ~8 years) |
+| **Browser** | Chrome 113+, Edge 113+, or another Chromium browser with **WebGPU** enabled; Chrome 121+ on Android 12+ |
+| **GPU** | Any GPU with a working WebGPU adapter (most discrete and integrated GPUs from the last ~8 years). Smaller GPUs and phones get a smaller grid ([quality tiers](#devices-quality-tiers-and-access)); the slice also runs on compatibility-mode (OpenGL ES / D3D11 class) adapters |
 | **Node.js** | 22.12+ (for development only — the built app is static). `.nvmrc` pins 22; `engines` and `.npmrc` (`engine-strict`) enforce the floor that Vite 8 and Vitest 5 need |
 
 **WebGPU check:** open the app. If you see *"WebGPU unavailable"*, try:
@@ -44,6 +44,8 @@ npm run dev
 | `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` + a C++17 compiler) |
 | `npm run build:ref-wasm` | Build the C++ reference to WebAssembly (needs [Emscripten](https://emscripten.org/): `emcmake` on the `PATH`); `npm test` then also runs the goldens against it |
 | `npm run check:ref:wasm` | `build:ref-wasm`, the C++ test under Node, and the golden table in Vitest against the WASM build (fails if it is missing) |
+| `npm run check:gpu` | GPU-executing checks in headless Chromium + WebGPU (SwiftShader without a GPU): quality tiers on emulated adapters, both apps step, slice preset goldens (needs Playwright; see [GPU checks](#gpu-checks-npm-run-checkgpu)) |
+| `npm run check:offline` | After `npm run build`: serve `dist/`, install the service worker, go offline, and start both apps from the cache (needs Playwright) |
 | `npm run check:volume` | Headless acceptance run of the yard volume in Chromium + WebGPU (needs Playwright; see [Yard volume](#yard-volume-volumehtml)) |
 | `npm run build:yard` | Rebuild `public/models/yard.glb` (houses, fence, trees, colliders) from the shared layout |
 | `npm run parity` | Capture what both apps compute on a revision, and compare two captures (needs Playwright; see [Solver parity](#solver-parity-npm-run-parity)) |
@@ -61,6 +63,21 @@ This runs ESLint (`eslint.config.js`), TypeScript checking (`tsconfig.json`: `st
 The CPU numerical checks of the pressure solvers live in the Vitest suite: `test/sim/pressure.test.ts` (operator `A = GᵀG`, Galerkin levels, wall constraints, V-cycle vs. the old 30-iteration Jacobi solve) and `test/volume/pressure.test.ts` (the yard volume's operator, levels and V-cycle settings, including the constants its variant compiles into `pressure.wgsl`). Beside them are tests for the shared solver build (`test/solver/`: variant preludes, the shader module manifest, the pass scheduler), the physics schema and the CPU twins of the extended physics (`test/physics/`), the C++ golden table run against those twins and, when built, the WebAssembly reference (`test/ref/goldens.test.ts`), the GPU app lifecycle and device-loss recovery (`test/gpu/app.test.ts`, against a fake device), `sim/params`, `sim/state` (JSON and URL-hash round trips), `sim/advanced` and `sim/presets` clamping, `volume/grid` buffer tables and `volume/camera` matrices.
 
 `verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref` and `check:ref:wasm` in its `ref` job (which also re-derives the golden table and fails if it differs from the committed one), on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/solver/`, `src/physics/`, or `ref/`, and a parity capture (below) before one that changes what the solver records.
+
+Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader (Vulkan on the CPU) in headless Playwright:
+
+| Job | When | Runs | Artifact |
+|---|---|---|---|
+| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
+| `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance; about an hour on SwiftShader) | `volume-shots` (the lit-yard shots of each experiment) |
+
+#### GPU checks (`npm run check:gpu`)
+
+`scripts/gpu-check.mjs` starts the Vite dev server and drives both harness pages:
+
+1. **Tiers.** A core adapter starts at *high* (the app as it was). `?gpu=mobile&bench=1` emulates a phone (WebGPU's minimum core limits, no `timestamp-query`): the slice starts at a reduced tier, never a `GpuLimitError`, and the startup benchmark steps it down when it is slow. `?gpu=compat` runs the slice on a compatibility-mode device; `?gpu=compat-min` (compatibility mode at its default limits, no storage buffers in vertex shaders) fails cleanly and names the limit. Every run that starts steps frames with finite fields.
+2. **Volume.** The yard starts at `?tier=low`, steps, and its probe is finite (`--no-volume` skips it).
+3. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
 
 #### Shader validation (`npm run check:wgsl`)
 
@@ -115,6 +132,55 @@ npm run check:tool              # -- --frames 40 (frames per run)
 4. **Click the canvas** to place water emitters; **Shift+click** for pure air streams (momentum only).
 5. **Load *Spray into the left house*** — the wall gets wet and the gust sheds along it; toggle **Obstacles** OFF to see the old see-through houses.
 6. **Copy link** (Share panel) to bookmark or share an exact experiment; **Copy replay link** (under the canvas) to share the run itself, frame for frame.
+
+## Devices, quality tiers and access
+
+### Quality tiers
+
+Instead of refusing an adapter that lacks a limit, both apps pick a **quality tier** (`src/gpu/tiers.ts`, `src/sim/tiers.ts`, `src/volume/tiers.ts`) and size their buffers for it:
+
+| Tier | Slice grid (default / largest) | Slice droplets | Volume grids offered | Volume droplets | Volume render quality |
+|---|---|---|---|---|---|
+| High | 512 × 128 / 512 × 256 | 200 000 | yard, fine, slab, coarse | 200 000 | medium |
+| Medium | 384 × 96 / 384 × 192 | 150 000 | yard, slab, coarse | 100 000 (parcels carry 2× the drops) | low |
+| Low | 256 × 64 / 256 × 128 | 100 000 | coarse (64 × 16 × 32), yard | 50 000 (4×) | low (fewer raymarch steps) |
+
+At start the app takes the highest tier whose buffers and per-stage limits fit `adapter.limits`, caps it by adapter class (software and compatibility-mode adapters start at low; phones, and adapters that offer only WebGPU's minimum compute limits, at medium), then runs a **short benchmark** on the device it got: 3 warm-up and 8 timed frames, GPU time from `timestamp-query` when available (budget 22 ms) or wall time (30 ms). Over budget, it steps down a tier on the same device and measures again. The result is remembered per adapter (`localStorage`), so the benchmark runs once. Volume tiers lower the droplet pool by giving each simulated parcel more physical drops, so the spray's water flux is unchanged.
+
+The **Quality tier** menu in each panel shows the tier, why it was chosen and the benchmark; *Auto* goes back to the automatic choice (and forgets the benchmark), *High / Medium / Low* restarts the device at that tier. Only when not even the low tier fits does the page show a `GpuLimitError`, naming the limit.
+
+**Compatibility mode** (the slice only): when no core adapter exists, the slice requests a `featureLevel: 'compatibility'` adapter (OpenGL ES / D3D11 class) with the storage buffers its render pipelines use per stage (4 in vertex, 6 in fragment shaders), and starts at the low tier. Its buffers are not yet repacked into WebGPU's compatibility defaults (4 per stage, 0 in vertex shaders), so adapters that offer only those fail with a clear message. The volume stays core-only: its mist raymarch reads the depth texture with `textureLoad`, which compatibility mode does not allow.
+
+### `shader-f16`
+
+With `?f16=1`, both apps ask for `shader-f16` when the adapter offers it and then store the **coarse multigrid levels** of the pressure solve in f16 (`src/solver/variant.ts`: `F16_FINE_PRESSURE` for the finest level's module, `F16_COARSE_PRESSURE` for the rest; arithmetic stays f32). The WGSL prelude switches the `LevelScalar` / `CoarseScalar` aliases and adds `enable f16;`, so one `pressure.wgsl` builds both ways, and `check:wgsl` validates the f32 and both f16 variants of each solver (26 modules). The finest level, velocity, T and q stay f32: they carry the physics the diagnostics measure, while the coarse levels only feed corrections that the f32 fine smoother cleans up. `test/volume/pressure.test.ts` runs the V-cycle with every coarse-level store rounded to f16 and requires the same convergence as f32. It is opt-in because SwiftShader has no `shader-f16`, so CI cannot execute it; the tier status shows `· f16` when it is on.
+
+### URL parameters
+
+| Parameter | Effect |
+|---|---|
+| `?tier=high\|medium\|low\|auto` | Start at that tier (no ceiling, no benchmark); `auto` ignores a stored choice |
+| `?gpu=baseline\|mobile\|compat\|compat-min\|software` | Emulate a smaller adapter (limits clamped, features removed), for testing tiers on a desktop |
+| `?bench=1\|0` | Force the startup benchmark on (also in harness pages) or off |
+| `?f16=1\|0` | Ask for `shader-f16` (f16 coarse multigrid levels) or don't |
+| `?palette=classic\|cvd` | Overlay palette (also in each panel) |
+| `?motion=reduce\|full` | Reduced motion on or off, over the system setting |
+
+`?harness` pages stay deterministic: they read only the URL (no stored tier, palette or motion choice, no system reduced-motion), and skip the ceiling and benchmark unless `?gpu` or `?bench` asks for them.
+
+### Touch, keyboard and display
+
+- **Touch (slice):** tap empty canvas for a water spray, double-tap for an air stream, drag an emitter to move it and its ring or handle to aim it; hit targets grow on coarse pointers. Below 720 px the panel moves under the canvas and buttons grow to touch size.
+- **Touch (volume):** one finger orbits (first person: looks), two fingers pinch to zoom (first person: walk) and drag together to pan, double-tap the ground to move the selected source. The gesture logic is `src/volume/gestures.ts`, unit-tested in `test/volume/gestures.test.ts`.
+- **Keyboard (slice):** Tab to the canvas, then arrows move the selected emitter (Shift: 0.5 m steps), `[` / `]` tilt it, `N` / `P` select the next / previous, `W` / `A` add a water spray / an air stream, `Delete` removes, `Escape` deselects, `Space` bursts. Each change is announced in a polite live region (`src/ui/emitterKeys.ts`).
+- **Keyboard (volume):** arrows / WASD move the view in either camera mode, Q / E turn, R / F tilt, + / − zoom.
+- **Sliders:** every range input has an accessible name (from its row label) and an `aria-valuetext` that follows the readout beside it, so screen readers say *"Tracer lifetime, 10 s"*; sliders take arrows, Page Up / Down, Home / End. Focus is always visible.
+- **Palette:** *Colour-blind safe* (`cvd`) draws speed in viridis, humidity in a cividis-like blue → grey → yellow, temperature as dark → blue (cold) / dark → bright yellow (warm), so cold and warm differ in brightness as well as hue, and the emitter kinds in Okabe–Ito sky blue / orange (`src/shaders/palette.wgsl`, both apps, side view and 3D tracers included).
+- **Reduced motion:** with `prefers-reduced-motion: reduce` (or the panel's *Reduce motion* box) the simulation starts paused with a note to press Resume and the wet-ground glints hold still; the system setting also turns CSS transitions and animations off. The choice is remembered (`src/ui/viewPrefs.ts`).
+
+### Offline (PWA)
+
+The production build is an installable **progressive web app** (`vite-plugin-pwa`, configured in `vite.config.ts`): a web manifest with icons (`public/icons/`) and a Workbox service worker that precaches both pages, their code and shaders, the gallery and the yard model (about 1.2 MB). After one online visit, the app opens and runs with no network, e.g. for classroom demos; query strings (`?tier=…`, share links) open the cached pages. The service worker registers only in production builds and never on `?harness` pages (`src/pwa.ts`); new deployments update it automatically. Only the weather import needs the network. `npm run check:offline` (and the CI `gpu` job) verifies this end to end.
 
 ## Measure, compare, export
 
@@ -527,6 +593,9 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 - Stable-fluids pressure projection (collocated grid + multigrid)
 - Solid houses and tree trunks: the gust goes over and around them, spray wets their walls (**Obstacles** toggle)
 - **Measure & compare**: probes, cold-pool / front / budget diagnostics against density-current theory, live charts, scenario A/B on one GPU, CSV / PNG / WebM / VTK export, seeded deterministic replay links, Open-Meteo weather import
+- **Quality tiers** chosen from the adapter's limits and a startup benchmark (phones and integrated GPUs get a smaller grid instead of an error), a compatibility-mode path for the slice, optional `shader-f16` multigrid
+- **Touch and keyboard**: pointer-event emitter dragging, two-finger camera in the volume, keyboard control of emitters and every slider, colour-blind-safe palettes, reduced motion
+- **Works offline** as an installable PWA
 
 ### Module layout (`src/`)
 
@@ -537,34 +606,38 @@ src/
   analysis/     density-current and wet-bulb theory, series store + CSV, legacy VTK writer, Open-Meteo client
   tool/         uPlot charts, capture (PNG / WebM), diagnostics table, probe UI, weather form
   gpu/          GpuApp (device, canvas, device-loss recovery, errors, profiling, frame loop),
-                shader compilation, readback, status panel
+                quality tiers (tiers, tierSettings, tierMenu), shader compilation, readback, status panel
+  pwa.ts        offline service-worker registration (production builds only)
   solver/       the shared solver: variant (dimension + policies + prelude), pass graph, substep
   physics/      PhysicsParams schema shared by both apps
   sim/          slice: params, fields, solids, droplets, tracers, step (emitter planning), uniforms, presets,
                 state (share codec v2), seed, replay (recorder / player)
   render/       overlays, webgpu, fieldDiagnostics, grass, trees, sceneData
-  ui/           controls, dom, emitters, presets, share, help
+  ui/           controls, dom, emitters (pointer + keyboard), presets, share, help, viewPrefs (palette,
+                reduced motion, slider names)
   shaders/      WGSL (?raw imports); modules.ts lists every module; one source per solver stage,
                 dim2/dim3 layers, grid + solver helpers; render, tracers, environment;
-                yard_common/yard_bind (shared by the yard), yard_sim, yard_mist, vol_scene,
-                yard_post, voxelize
+                palette (overlay ramps), yard_common/yard_bind (shared by the yard), yard_sim,
+                yard_mist, vol_scene, yard_post, voxelize
   gltf/         minimal GLB/glTF 2.0 reader and writer (no scene graph, no dependencies)
   volume/       yard volume (volume.html): grid + buffer table, params/presets, yardScene (glTF
                 asset → meshes + colliders), voxelize (GPU + CPU reference), pressure hierarchy,
-                fields, step, scene (renderer), yardUniform, blueNoise, camera, probe, tool (measure panel),
-                harness, main
+                fields, step, scene (renderer), yardUniform, blueNoise, camera, gestures (touch), probe,
+                tool (measure panel), tiers, harness, main
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid,
                camera + input, glTF, voxelizer, yard uniform layout, blue noise, instruments layout + CPU twin,
                theory, series/CSV, VTK, weather, seeds and replay)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
-               volume-acceptance.mjs, tool-acceptance.mjs, parity.mjs (headless WebGPU runs), build-yard-asset.mjs;
+               volume-acceptance.mjs, tool-acceptance.mjs, gpu-check.mjs, offline-check.mjs, parity.mjs
+               (headless WebGPU runs), build-yard-asset.mjs;
                type-checked via // @ts-check
 ref/           C++ scalar reference + golden-value test (CMake)
 index.html      app shell (slice); volume.html = yard volume
 eslint.config.js  ESLint flat config (TypeScript + browser/Node globals)
 vite.config.ts  Vite + Vitest config
-public/         prototype.html (legacy), gallery/ (preset schematics), models/yard.glb (the yard asset)
+public/         prototype.html (legacy), gallery/ (preset schematics), models/yard.glb (the yard asset),
+                icons/ (app icons for the manifest)
 ```
 
 ### TypeScript quality
@@ -573,7 +646,7 @@ Everything TypeScript uses **`strict: true`** plus `noUncheckedIndexedAccess`, `
 
 ### Deploying
 
-`.github/workflows/pages.yml` publishes `dist/` to GitHub Pages on every push to `main` (enable **Settings → Pages → Source: GitHub Actions** once). The build uses relative asset URLs (`base: './'`), so the same `dist/` also works from any static folder or sub-path.
+`.github/workflows/pages.yml` publishes `dist/` to GitHub Pages on every push to `main` (enable **Settings → Pages → Source: GitHub Actions** once). The build uses relative asset URLs (`base: './'`), so the same `dist/` (service worker and manifest included, both scoped to their folder) also works from any static folder or sub-path.
 
 | Area | Module(s) | Notes |
 |---|---|---|

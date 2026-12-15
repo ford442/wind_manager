@@ -15,12 +15,8 @@
 //                  smear.
 
 fn thermal_ramp(t: f32) -> vec3f {
-  // Same ramp as the slice overlay (render.wgsl).
-  let cold = vec3f(0.20, 0.50, 0.98);
-  let mid  = vec3f(0.055, 0.07, 0.11);
-  let warm = vec3f(0.95, 0.42, 0.13);
-  if (t < 0.0) { return mix(mid, cold, -t); }
-  return mix(mid, warm, t);
+  // Same ramp as the slice overlay (palette.wgsl).
+  return pal_temp(t, has(F_CVD));
 }
 
 // NDC of the centre of half-res texel `h` (the middle of its 2×2 block).

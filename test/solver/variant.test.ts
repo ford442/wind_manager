@@ -3,6 +3,8 @@
 // manifest is what both apps (and check:wgsl) compile.
 import { describe, expect, it } from 'vitest';
 import {
+  F16_COARSE_PRESSURE,
+  F16_FINE_PRESSURE,
   SLICE_VARIANT,
   SOLVER_VARIANTS,
   VOLUME_VARIANT,
@@ -62,6 +64,24 @@ describe('solverPrelude', () => {
   });
 });
 
+describe('pressure precision', () => {
+  it('f32 by default: no enable f16, both aliases f32', () => {
+    const p = solverPrelude(VOLUME_VARIANT);
+    expect(p).not.toContain('enable f16;');
+    expect(p).toContain('alias LevelScalar = f32;');
+    expect(p).toContain('alias CoarseScalar = f32;');
+  });
+  it('f16 below the fine level, or on every level of a coarse module', () => {
+    const fine = solverPrelude(SLICE_VARIANT, F16_FINE_PRESSURE);
+    expect(fine.startsWith('enable f16;')).toBe(true);
+    expect(fine).toContain('alias LevelScalar = f32;');
+    expect(fine).toContain('alias CoarseScalar = f16;');
+    const coarse = solverPrelude(SLICE_VARIANT, F16_COARSE_PRESSURE);
+    expect(coarse).toContain('alias LevelScalar = f16;');
+    expect(coarse).toContain('alias CoarseScalar = f16;');
+  });
+});
+
 describe('shader modules', () => {
   const stages = Object.keys(SOLVER_STAGES) as SolverStage[];
 
@@ -79,7 +99,9 @@ describe('shader modules', () => {
     expect(new Set(names).size).toBe(names.length);
     const renderers = ['tracers', 'environment', 'render', 'yard_sim', 'yard_mist', 'vol_scene', 'yard_post', 'voxelize'];
     expect(names).toEqual(expect.arrayContaining(['droplets (slice)', 'droplets (volume)', 'pressure (volume)', ...renderers]));
-    expect(names).toHaveLength(stages.length * 2 + renderers.length);
+    // Plus the shader-f16 pressure modules (fine level / coarse levels) of each variant.
+    expect(names.filter((n) => n.startsWith('pressure ') && n.includes('f16'))).toHaveLength(4);
+    expect(names).toHaveLength(stages.length * 2 + 4 + renderers.length);
   });
   it('declares the entry points it lists', () => {
     for (const m of allShaderModules()) {

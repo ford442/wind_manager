@@ -5,7 +5,7 @@ import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import type { ApplyStateResult } from './sim/state';
 import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
 import { readBufferOnce } from './gpu/readback';
-import type { GpuApp } from './gpu/app';
+import type { GpuApp, TierInfo } from './gpu/app';
 import type { ScenarioId, SliceGpu } from './main';
 import type { ProbeDef, RawRecord } from './instruments/layout';
 import type { ProbeQuantity } from './instruments/log';
@@ -73,6 +73,8 @@ export interface SliceHarnessApi {
   loseDevice: () => Promise<void>;
   /** GpuApp state and device generation (1 after start, +1 per recovery). */
   status: () => { state: string; generation: number };
+  /** The quality tier and how it was chosen (src/gpu/tiers.ts). */
+  tier: () => TierInfo | null;
 }
 
 declare global {
@@ -185,6 +187,7 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       await app.loseDevice();
     },
     status: () => ({ state: app.state, generation: app.generation }),
+    tier: () => app.tierInfo,
   };
 
   // Publish once the first device is ready (scripts wait for `__wmSlice`);

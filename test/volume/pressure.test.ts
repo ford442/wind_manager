@@ -65,14 +65,31 @@ function matrix(level: VolPressureGrid, p: Float64Array): Float64Array {
   return out;
 }
 
-function smooth(level: VolPressureGrid, b: Float64Array, p: Float64Array, count: number): Float64Array {
+/** How a level stores its scalars: f32 (exact enough here) or rounded to f16. */
+type Store = (x: number) => number;
+const exact: Store = (x) => x;
+
+/** Round to the nearest f16 (ties to even), as a store into array<f16> does. */
+const f16round: Store = (x) => {
+  if (!Number.isFinite(x) || x === 0) return x;
+  const a = Math.abs(x);
+  if (a >= 65520) return Math.sign(x) * Infinity;
+  let e = Math.max(Math.floor(Math.log2(a)), -14);
+  if (2 ** e > a && e > -14) e--;
+  const ulp = 2 ** (e - 10);
+  const q = a / ulp, f = Math.floor(q);
+  const n = q - f > 0.5 || (q - f === 0.5 && f % 2 === 1) ? f + 1 : f;
+  return Math.sign(x) * n * ulp;
+};
+
+function smooth(level: VolPressureGrid, b: Float64Array, p: Float64Array, count: number, store = exact): Float64Array {
   const a = new Float32Array(level.nodes);
   const flags = new Uint32Array(level.nodes);
   for (let it = 0; it < count; it++) {
     const ap = matrix(level, p);
     p = Float64Array.from(p, (v, k) =>
       at(flags, k * W + FLUID) && at(a, k * W + DIAG) > 0
-        ? v + VOL_PRESSURE_OMEGA * (at(b, k) - at(ap, k)) / at(a, k * W + DIAG)
+        ? store(v + VOL_PRESSURE_OMEGA * (at(b, k) - at(ap, k)) / at(a, k * W + DIAG))
         : 0);
   }
   return p;
@@ -83,11 +100,16 @@ const parentOf = (fine: VolPressureGrid, coarse: VolPressureGrid) => (k: number)
   return ((z >> 1) * coarse.ny + (y >> 1)) * coarse.nx + (x >> 1);
 };
 
-/** The V-cycle pressure.wgsl runs (vCycle in src/solver/solver.ts). */
-function cycle(levels: VolPressureGrid[], b: Float64Array, p: Float64Array, index = 0): Float64Array {
+/**
+ * The V-cycle pressure.wgsl runs (vCycle in src/solver/solver.ts). `below`
+ * is how the levels below the finest store p and the right-hand side: f16
+ * with shader-f16 (F16_FINE_PRESSURE / F16_COARSE_PRESSURE), arithmetic in f32.
+ */
+function cycle(levels: VolPressureGrid[], b: Float64Array, p: Float64Array, index = 0, below = exact): Float64Array {
   const level = at(levels, index);
-  if (index === levels.length - 1) return smooth(level, b, p, VOL_PRESSURE_COARSE_SMOOTHS);
-  p = smooth(level, b, p, VOL_PRESSURE_SMOOTHS);
+  const own = index === 0 ? exact : below;
+  if (index === levels.length - 1) return smooth(level, b, p, VOL_PRESSURE_COARSE_SMOOTHS, own);
+  p = smooth(level, b, p, VOL_PRESSURE_SMOOTHS, own);
   const ap = matrix(level, p);
   const coarse = at(levels, index + 1);
   const parent = parentOf(level, coarse);
@@ -96,11 +118,11 @@ function cycle(levels: VolPressureGrid[], b: Float64Array, p: Float64Array, inde
   for (let k = 0; k < b.length; k++) {
     if (at(flags, k * W + FLUID)) r[parent(k)] = at(r, parent(k)) + at(b, k) - at(ap, k);
   }
-  const corr = cycle(levels, r, new Float64Array(r.length), index + 1);
+  const corr = cycle(levels, r.map(below), new Float64Array(r.length), index + 1, below);
   for (let k = 0; k < p.length; k++) {
-    if (at(flags, k * W + FLUID)) p[k] = at(p, k) + VOL_PRESSURE_OVERCORRECT * at(corr, parent(k));
+    if (at(flags, k * W + FLUID)) p[k] = own(at(p, k) + VOL_PRESSURE_OVERCORRECT * at(corr, parent(k)));
   }
-  return smooth(level, b, p, VOL_PRESSURE_SMOOTHS);
+  return smooth(level, b, p, VOL_PRESSURE_SMOOTHS, own);
 }
 
 /** h.x² |G_f p|² over every face project_face uses (interior fluid faces + the open top). */
@@ -218,6 +240,24 @@ describe.each(cases)('volume pressure: $name', (c) => {
     expect(oneSubstep).toBeLessThan(oneStep);
     expect(threeSubsteps).toBeLessThan(threeSteps);
     for (let k = 0; k < n; k++) if (solid[k]) expect(at(mg, k)).toBe(0);
+
+    // The shader-f16 path: the same cycles with f16 coarse levels converge as
+    // far (the fine level, in f32, removes what the coarse rounding adds).
+    let mixed: Float64Array = new Float64Array(n);
+    for (let k = 0; k < 3 * VOL_PRESSURE_CYCLES; k++) mixed = cycle(levels, rhs, mixed, 0, f16round);
+    expect(residual(mixed)).toBeLessThan(Math.max(1.5 * threeSubsteps, 2e-3));
+  });
+});
+
+describe('f16round', () => {
+  it('rounds like an f16 store', () => {
+    expect(f16round(1)).toBe(1);
+    expect(f16round(1 + 2 ** -11)).toBe(1); // tie to even
+    expect(f16round(1 + 3 * 2 ** -11)).toBe(1 + 2 ** -9);
+    expect(f16round(65504)).toBe(65504);
+    expect(f16round(70000)).toBe(Infinity);
+    expect(f16round(2 ** -24)).toBe(2 ** -24); // smallest subnormal
+    expect(f16round(-0.1)).toBeCloseTo(-0.0999755859375, 12);
   });
 });
 

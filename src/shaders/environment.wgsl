@@ -581,9 +581,9 @@ fn shape_for(id: u32) -> Shape {
 struct ShapeOut {
   @builtin(position) pos : vec4f,
   @location(0) local : vec2f,                       // px, shape frame
-  @location(1) @interpolate(flat) half : vec2f,
-  @location(2) @interpolate(flat) kp : vec2f,       // kind, param
-  @location(3) @interpolate(flat) color : vec4f,
+  @location(1) @interpolate(flat, either) half : vec2f,
+  @location(2) @interpolate(flat, either) kp : vec2f,       // kind, param
+  @location(3) @interpolate(flat, either) color : vec4f,
 };
 
 @vertex
@@ -735,7 +735,7 @@ struct StrokeOut {
   @builtin(position) pos : vec4f,
   @location(0) across : f32,                    // px from centreline
   @location(1) half_w : f32,
-  @location(2) @interpolate(flat) color : vec4f,
+  @location(2) @interpolate(flat, either) color : vec4f,
 };
 
 // Triangle strip: 2 * (STROKE_SEGS + 1) vertices per instance.

@@ -14,6 +14,9 @@ import { setupControls, syncControlsUI } from './ui/controls';
 import { setupPresets } from './ui/presets';
 import { setupAdvanced, syncAdvancedUI } from './ui/advanced';
 import { canvasToWorld, setupEmitterInteraction } from './ui/emitter';
+import { emitterKey } from './ui/emitterKeys';
+import { registerOffline } from './pwa';
+import { bindViewPrefControls, initViewPrefs, labelSliders, viewPrefs } from './ui/viewPrefs';
 import { setupEmitterPanel, syncEmitterPanelUI } from './ui/emitterPanel';
 import { setupSliceExtras, syncSliceExtrasUI } from './ui/sliceExtras';
 import { setupBurst, syncBurstUI } from './ui/burst';
@@ -32,8 +35,10 @@ import {
 import { tickBurst, triggerBurst } from './sim/burst';
 import { ReplayPlayer, ReplayRecorder, applyPatch, type ReplayEvent } from './sim/replay';
 import { randomSeed, sanitizeSeed } from './sim/seed';
-import { requiredLimits } from './sim/limits';
+import { SLICE_TIERS, applySliceTier, sliceNeeds } from './sim/tiers';
+import { bindTierMenu } from './gpu/tierMenu';
 import { GpuApp, type FrameContext, type GpuAppState } from './gpu/app';
+import type { Tier } from './gpu/tiers';
 import { configureWebGPUCanvas, getWebGPUContext } from './gpu/canvas';
 import { setupCanvasResize } from './gpu/canvasSize';
 import { readBufferOnce, textureToPngDataUrl } from './gpu/readback';
@@ -81,6 +86,8 @@ const TOOL_INTERVAL = 6;
 /** Visual clock step per frame (s): fixed, not the wall clock (see above). */
 const FRAME_DT = 1 / 60;
 const HARNESS = new URLSearchParams(location.search).has('harness');
+initViewPrefs(HARNESS);
+registerOffline(HARNESS);
 const HARNESS_SIZE = { width: 1200, height: 400 };
 
 export type ScenarioId = 'A' | 'B';
@@ -189,7 +196,14 @@ function main(): void {
     canvas,
     container: wrapA,
     offscreen: HARNESS ? HARNESS_SIZE : null,
-    limits: () => requiredLimits(params),
+    // Grid, droplet pool per GPU (src/sim/tiers.ts). The slice's shaders also
+    // validate on a compatibility-mode device (OpenGL ES / D3D11 class GPUs).
+    tiers: {
+      page: 'slice',
+      needs: sliceNeeds,
+      apply: applyTier,
+      compat: true,
+    },
     spans: ['solver', 'render'],
     build: async (gpu, format) => {
       const a = await buildScenarioGpu(gpu.device, format, paramsOf('A'), 'A');
@@ -205,6 +219,8 @@ function main(): void {
     // A new device starts from t = 0 with the current parameters.
     onReady: (r) => {
       bindSamples(r);
+      syncAllUI();
+      syncTierMenu();
       resetSim();
     },
     frame: recordFrame,
@@ -226,6 +242,15 @@ function main(): void {
     },
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
+  const syncTierMenu = bindTierMenu($<HTMLSelectElement>('tier-select'), $('tier-status'), app, 'slice');
+
+  /** Both scenarios on the device's tier; the advanced panel's grid sliders stop at its largest grid. */
+  function applyTier(tier: Tier): void {
+    applySliceTier(params, tier);
+    applySliceTier(stash, tier);
+    $input('adv-nx').max = String(SLICE_TIERS[tier].maxNx);
+    $input('adv-ny').max = String(SLICE_TIERS[tier].maxNy);
+  }
 
   const gpuOf = (id: ScenarioId): ScenarioGpu | null => {
     const r = app.resources;
@@ -461,6 +486,34 @@ function main(): void {
     stash.paused = params.paused;
   });
 
+  // --- keyboard, palette, reduced motion ----------------------------------------
+
+  const a11yStatus = document.getElementById('a11y-status');
+  const announce = (msg: string) => { if (a11yStatus) a11yStatus.textContent = msg; };
+  for (const [c, id] of [[canvas, 'A'], [canvasB, 'B']] as const) {
+    // Focusing the other scenario's canvas edits that one, as a click does.
+    c.addEventListener('focus', () => { if (compare && id !== editing) setEditing(id); });
+    c.addEventListener('keydown', (e) => {
+      const msg = emitterKey(params, e);
+      if (msg === null) return;
+      e.preventDefault();
+      syncEmitterPanelUI(params);
+      syncBurstUI(params);
+      share.notifyChange();
+      announce(msg);
+    });
+  }
+  labelSliders();
+  bindViewPrefControls(
+    document.querySelector<HTMLSelectElement>('#palette-select'),
+    document.querySelector<HTMLInputElement>('#reduce-motion'),
+    (reduce) => { if (reduce) pauseSim(); },
+  );
+  if (viewPrefs.reduceMotion && !HARNESS && !player) {
+    pauseSim();
+    announce('Paused because reduced motion is on. Press Resume to run the simulation.');
+  }
+
   // --- frames ------------------------------------------------------------------
 
   /**
@@ -483,15 +536,21 @@ function main(): void {
     const p = paramsOf(id);
     const timed = id === 'A';
     if (!params.paused) {
-      if (id === 'A' && player) {
-        for (const ev of player.take(g.sim.frame)) applyReplayEvent(r, g, p, ev);
-        if (player.remaining === 0) setReplayStatus();
+      // Startup benchmark frames (GpuApp) only cost what a frame costs: they
+      // neither replay, record nor measure, and the run resets after them.
+      if (!f.benchmark) {
+        if (id === 'A' && player) {
+          for (const ev of player.take(g.sim.frame)) applyReplayEvent(r, g, p, ev);
+          if (player.remaining === 0) setReplayStatus();
+        }
+        s.recorder.observe(g.sim.frame, serializeState(p));
+        tickBurst(p, p.dt * p.substeps);
       }
-      s.recorder.observe(g.sim.frame, serializeState(p));
-      tickBurst(p, p.dt * p.substeps);
       g.sim.step(p, f.enc, timed ? f.timing('solver') : undefined);
-      g.instruments.configure(instrumentSource(p), settings, probes.list);
-      g.instruments.record(f.enc, g.sim.getFields(), { time: g.sim.time, frame: g.sim.frame });
+      if (!f.benchmark) {
+        g.instruments.configure(instrumentSource(p), settings, probes.list);
+        g.instruments.record(f.enc, g.sim.getFields(), { time: g.sim.time, frame: g.sim.frame });
+      }
     }
     if (id === editing) {
       const bursting = p.burstRemaining > 0;

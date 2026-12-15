@@ -6,6 +6,7 @@ import {
   type EmitterType,
 } from './emitters';
 import { sanitizeAdvancedParams } from './advanced';
+import { SLICE_TIERS } from './tiers';
 import { defaultParams, type Params } from './params';
 import { TERRAIN_RISE_MAX, isTerrainKind, type TerrainKind } from './terrain';
 import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/params';
@@ -255,8 +256,11 @@ export function applySavedState(target: Params, saved: SavedState, { exact = fal
   target.seed = saved.seed;
   target.burstDuration = saved.burstDuration;
   target.burstMultiplier = saved.burstMultiplier;
-  target.nx = saved.nx;
-  target.ny = saved.ny;
+  // The high tier's default grid (every link made before tiers) means "the
+  // default grid": on a lower tier, that tier's default (src/sim/tiers.ts).
+  const highDefault = saved.nx === SLICE_TIERS.high.nx && saved.ny === SLICE_TIERS.high.ny;
+  target.nx = highDefault ? SLICE_TIERS[target.tier].nx : saved.nx;
+  target.ny = highDefault ? SLICE_TIERS[target.tier].ny : saved.ny;
   target.domainW = saved.domainW;
   target.domainH = saved.domainH;
   Object.assign(target, Object.fromEntries(PHYSICS_KEYS.map((k) => [k, saved[k]])));

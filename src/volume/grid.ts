@@ -25,6 +25,8 @@ export const VOLUME_GRIDS: readonly VolumeGrid[] = [
   { id: 'yard', label: '96 × 24 × 48 (⅓ m cubes)', nx: 96, ny: 24, nz: 48 },
   { id: 'fine', label: '128 × 32 × 64 (¼ m cubes)', nx: 128, ny: 32, nz: 64 },
   { id: 'slab', label: '256 × 48 × 8 (2 m deep cells)', nx: 256, ny: 48, nz: 8 },
+  // The low quality tier's (src/volume/tiers.ts): an eighth of the default's cells.
+  { id: 'coarse', label: '64 × 16 × 32 (½ m cubes)', nx: 64, ny: 16, nz: 32 },
 ];
 
 export const DEFAULT_VOLUME_GRID = 'yard';
@@ -141,10 +143,10 @@ export function checkVolumeBuffers(
   return null;
 }
 
-/** Largest single buffer across every offered grid (the device is requested once). */
-export function largestVolumeBuffer(maxDroplets = VOLUME_MAX_DROPLETS): number {
+/** Largest single buffer across `grids` (default: every offered grid; the device is requested once). */
+export function largestVolumeBuffer(maxDroplets = VOLUME_MAX_DROPLETS, grids: readonly VolumeGrid[] = VOLUME_GRIDS): number {
   let max = 0;
-  for (const g of VOLUME_GRIDS) for (const r of volumeBufferTable(g, maxDroplets)) max = Math.max(max, r.bytes);
+  for (const g of grids) for (const r of volumeBufferTable(g, maxDroplets)) max = Math.max(max, r.bytes);
   return max;
 }
 
