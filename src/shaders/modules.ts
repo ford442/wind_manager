@@ -142,12 +142,12 @@ export const yardPostModule = () => yardModule('yard_post', yardPostSrc, YARD_PO
 /** The yard renderer's uniform struct source (test/volume/yardUniform.test.ts checks its layout). */
 export const YARD_COMMON_WGSL = yardCommonSrc;
 
-/** Collider triangles → the volume's solid mask (src/volume/voxelize.ts). */
+/** Collider triangles and the ground → the volume's solid mask (src/volume/voxelize.ts). */
 export function voxelizeModule(): ShaderModuleSpec {
   return {
     name: 'voxelize',
     parts: [part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID, part('voxelize.wgsl', voxelizeSrc)],
-    entryPoints: ['voxelize_volume', 'voxelize_surface'],
+    entryPoints: ['voxelize_volume', 'voxelize_surface', 'voxelize_terrain'],
   };
 }
 

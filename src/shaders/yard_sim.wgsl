@@ -1,6 +1,6 @@
 // yard_sim.wgsl — the yard renderer's compute passes before anything is drawn.
 // Consumer: src/volume/scene.ts. Per frame, after the solver substeps:
-//   bake            solver buffers → vel_tex (velocity, ΔT) and aux_tex (RH, solid, wet),
+//   bake            solver buffers → vel_tex (velocity, ΔT) and aux_tex (RH, solid, wet, ground),
 //                   3D rgba16float textures every later pass samples with hardware trilinear
 //   tree_sway       low-pass sway of each tree from the wind loading up its trunk
 //   grass_update    spring–damper bend of the lawn (2× the solver's x–z resolution)
@@ -18,15 +18,21 @@ fn bake(@builtin(global_invocation_id) gid: vec3u) {
   let n = vec3i(U.n);
   let i = cell_idx(vec3i(gid), n);
   let s = select(0.0, 1.0, src_solid[i] != 0u);
+  let ground = select(0.0, 1.0, src_solid[i] == VOL_TERRAIN_ID + 1u);
   let t = src_t[i];
   let rh = clamp(src_q[i] / max(q_sat(t), 1.0e-6), 0.0, 1.5);
   var w = 0.0;
   if (gid.y == 0u) { w = src_wet[gid.z * U.n.x + gid.x]; }
   textureStore(vel_out, gid, vec4f(src_vel[i].xyz * (1.0 - s), t - U.t_amb));
-  textureStore(aux_out, gid, vec4f(rh, s, w, 0.0));
+  textureStore(aux_out, gid, vec4f(rh, s, w, ground));
 }
 
 // --- tree_sway ------------------------------------------------------------------
+
+// Wind at p, lifted out of the ground's cells if p is in them.
+fn wind_over_ground(p: vec3f) -> vec3f {
+  return wind_at(vec3f(p.x, max(p.y, over_ground(p.xz, 0.0).y), p.z));
+}
 
 fn low_pass(s: f32, goal: f32, tau: f32, dt: f32) -> f32 {
   return s + (goal - s) * (1.0 - exp(-dt / max(0.05, tau)));
@@ -39,16 +45,17 @@ fn tree_sway_update(@builtin(global_invocation_id) gid: vec3u) {
   let td = trees[ti];
   let height = td.c.x * td.c.y;
   // Wind loading up the tree: trunk and lower branches near the ground (where
-  // an outflow gust runs), the crown above. Sampled just outside the bark on
-  // both x sides (the cells inside the trunk read zero).
+  // an outflow gust runs), the crown above, from the tree's base (c.w). Sampled
+  // just outside the bark on both x sides (the cells inside the trunk read
+  // zero), never inside the ground's cells.
   var wind = vec2f(0.0);
   var wsum = 0.0;
   let heights = array<f32, 6>(0.25, 0.6, 1.0, 0.45 * height, 0.65 * height, 0.85 * height);
   let areas = array<f32, 6>(1.0, 0.8, 0.6, 1.0, 1.0, 0.8);
   let side = td.c.z + U.h.x;
   for (var s = 0u; s < 6u; s++) {
-    let p = vec3f(td.a.x, heights[s], td.a.z);
-    let v = 0.5 * (wind_at(p + vec3f(side, 0.0, 0.0)) + wind_at(p - vec3f(side, 0.0, 0.0)));
+    let p = vec3f(td.a.x, heights[s] + td.c.w, td.a.z);
+    let v = 0.5 * (wind_over_ground(p + vec3f(side, 0.0, 0.0)) + wind_over_ground(p - vec3f(side, 0.0, 0.0)));
     wind += areas[s] * v.xz;
     wsum += areas[s];
   }
@@ -66,7 +73,7 @@ fn tree_sway_update(@builtin(global_invocation_id) gid: vec3u) {
 // --- grass_update ---------------------------------------------------------------
 // One spring–damper per lawn cell (2·nx × 2·nz over the yard): x, z = bend
 // (tip lean per unit height), y, w... stored as (bend.x, bend.z, rate.x, rate.z).
-// The rest bend is the drag of the wind 15 cm up, saturating; a little noise
+// The rest bend is the drag of the wind 15 cm above the ground, saturating; a little noise
 // proportional to the wind speed stands in for the gusts the grid cannot
 // resolve. Blades read it bilinearly (vol_scene.wgsl vs_grass).
 
@@ -83,7 +90,7 @@ fn grass_update(@builtin(global_invocation_id) gid: vec3u) {
   var s = grass_rw[idx];
   if (U.dt <= 0.0) { return; }
   let xz = (vec2f(gid.xy) + 0.5) / vec2f(gd) * U.domain.xz;
-  let v = wind_at(vec3f(xz.x, 0.15, xz.y)).xz;
+  let v = wind_at(over_ground(xz, 0.15)).xz;
   let speed = length(v);
   let gust = (vec2f(hash01(idx, U.frame * 2u), hash01(idx, U.frame * 2u + 1u)) - 0.5) * speed * 0.5;
   let goal = (v + gust) * 0.6 / (1.0 + 0.35 * speed);
@@ -150,7 +157,7 @@ fn update_dust(p0: Particle, seed: ptr<function, u32>) -> Particle {
   let dt = U.dt;
   if (p.life <= 0.0 || p.age >= p.life) {
     let xz = vec2f(rng(seed), rng(seed)) * U.domain.xz;
-    let ground = vec3f(xz.x, 0.12, xz.y);
+    let ground = over_ground(xz, 0.12);
     let v = wind_at(ground);
     let u = length(v.xz);
     let dry = 1.0 - smoothstep(0.03, 0.25, wet_at(xz));
@@ -158,8 +165,8 @@ fn update_dust(p0: Particle, seed: ptr<function, u32>) -> Particle {
     // Expected spawns per particle-try per second: a front 50 % over the
     // threshold refills a slot every ~1.3 s where it blows.
     let rate = min(6.0 * x * x * x, 30.0) * dry;
-    if (solid_at(ground) > 0.2 || rng(seed) > rate * dt) { return dead(p); }
-    p.pos = vec3f(xz.x, 0.04 + 0.12 * rng(seed), xz.y);
+    if (obstacle_at(ground) > 0.2 || rng(seed) > rate * dt) { return dead(p); }
+    p.pos = vec3f(xz.x, ground_at(xz) + (0.04 + 0.12 * rng(seed)), xz.y);
     p.vel = vec3f(v.x, 0.35 * u, v.z);
     p.age = 0.0;
     p.life = 3.0 + 4.0 * rng(seed);
@@ -171,12 +178,13 @@ fn update_dust(p0: Particle, seed: ptr<function, u32>) -> Particle {
   p.vel += (goal - p.vel) * (1.0 - exp(-dt / 0.25)) + kick;
   p.pos += p.vel * dt;
   p.age += dt;
-  if (p.pos.y < 0.02) {
-    p.pos.y = 0.02;
+  let floor_y = ground_at(p.pos.xz) + 0.02;
+  if (p.pos.y < floor_y) {
+    p.pos.y = floor_y;
     p.vel.y = max(p.vel.y, 0.0);
     p.age += dt * 2.0; // grains that touch down settle out sooner
   }
-  if (!in_domain(p.pos) || solid_at(p.pos) > 0.5) { return dead(p); }
+  if (!in_domain(p.pos) || obstacle_at(p.pos) > 0.5) { return dead(p); }
   return p;
 }
 
@@ -265,7 +273,7 @@ fn mist_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let rh = clamp(aux.x, 0.0, 0.985);
   let rh0 = clamp(U.haze.z, 0.0, 0.985);
   let haze = U.haze.x * U.haze_gain * max(0.0, pow(1.0 - rh, -U.haze.y) - pow(1.0 - rh0, -U.haze.y));
-  let open = 1.0 - step(0.5, aux.y);
+  let open = 1.0 - step(0.5, aux.y - aux.w);
   let drops_s = f32(acc_in[i * 2u]) / SPLAT_SCALE;
   let dust_s = f32(acc_in[i * 2u + 1u]) / SPLAT_SCALE;
   textureStore(mist_out, gid, vec4f(drops_s, haze, dust_s, 0.0) * open);
@@ -276,10 +284,14 @@ fn mist_resolve(@builtin(global_invocation_id) gid: vec3u) {
 const SOLID_SIGMA : f32 = 60.0; // 1/m: a voxel of wall is opaque
 const LEAF_SIGMA  : f32 = 1.8;  // 1/m inside a crown (leaf area density × G)
 
+// Solids block by their cells; the ground by its drawn surface (a lit slope's
+// staircase does not shade the next step).
 fn extinction_at(p: vec3f) -> f32 {
   let u = uvw(p);
   let m = textureSampleLevel(mist_tex, samp, u, 0.0).xyz;
-  var s = m.x + m.y + m.z + SOLID_SIGMA * textureSampleLevel(aux_tex, samp, u, 0.0).y;
+  let a = textureSampleLevel(aux_tex, samp, u, 0.0);
+  var s = m.x + m.y + m.z + SOLID_SIGMA * (a.y - a.w);
+  if (has(F_TERRAIN) && p.y < ground_at(p.xz)) { s += SOLID_SIGMA; }
   for (var t = 0u; t < U.march.y; t++) {
     let td = trees[t];
     let c = crown_at(t);
@@ -301,6 +313,11 @@ fn transmittance(p: vec3f, dir: vec3f, steps: u32) -> f32 {
     tau += extinction_at(p + dir * t) * ds;
     if (tau > 8.0) { break; }
   }
+  // Leaving the yard below the ground around it (level beyond the edges).
+  if (has(F_TERRAIN)) {
+    let exit = p + dir * len;
+    if (exit.y < ground_at(exit.xz) - 1.0e-3) { return 0.0; }
+  }
   return exp(-tau);
 }
 
@@ -308,7 +325,10 @@ fn transmittance(p: vec3f, dir: vec3f, steps: u32) -> f32 {
 fn sun_volume(@builtin(global_invocation_id) gid: vec3u) {
   let sn = (U.mist_n + 1u) / 2u;
   if (any(gid >= sn)) { return; }
-  let p = (vec3f(gid) + 0.5) / vec3f(sn) * U.domain;
+  var p = (vec3f(gid) + 0.5) / vec3f(sn) * U.domain;
+  // A texel under the ground holds the light on the surface above it, so a
+  // surface sampling the volume between texels reads lit ground, not rock.
+  if (has(F_TERRAIN)) { p.y = max(p.y, ground_at(p.xz) + 0.05); }
   // Start half a sun cell out so a cell does not shadow itself.
   let lead = 0.5 * length(U.domain / vec3f(sn));
   let t_sun = transmittance(p + U.sun_dir * lead * 0.5, U.sun_dir, U.march.w);

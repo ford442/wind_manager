@@ -2,6 +2,7 @@ import { createReadbackBuffer, readMappedBuffer } from '../gpu/readback';
 import type { VolumeFields } from './fields';
 import { heroTree, volumeSpacing, type VolumeParams } from './params';
 import { volProjectedDivergence } from './pressure';
+import { isGroundMask } from './terrain';
 
 /**
  * On-demand field readback for the HUD (about once a second) and the headless
@@ -16,28 +17,41 @@ export interface VolumeProbe {
   maxDivergence: number;
   /**
    * Outflow front from the first water emitter along the ground (mean of the
-   * two bottom rows): furthest distance (m) in each direction where the
-   * outward velocity component exceeds {@link FRONT_SPEED}.
+   * two lowest air rows of each column, above the terrain): furthest distance
+   * (m) in each direction where the outward velocity component exceeds
+   * {@link FRONT_SPEED}.
    */
   front: { px: number; mx: number; pz: number; mz: number };
   /** Outward ground speed (m/s) 2 m from the source in +x and +z. */
   outflow2m: { px: number; pz: number };
-  /** Coldest ground deficit (K below ambient) within 1.5 m of the source. */
+  /** Coldest ground-row deficit (K below ambient) within 1.5 m of the source. */
   coolingAtSource: number;
   /**
    * Hero tree, along the unit vector from the source to the tree: ground wind
-   * (m/s, mean of the two bottom rows) and wind at 1 m beside the trunk, and
+   * (m/s, mean of the two lowest air rows) and wind 1 m above its base beside the trunk, and
    * crown sway (m). Positive = pushed away from the source (the outflow);
    * negative = drawn toward it (entrainment).
    */
   tree: { ground: number; wind: number; sway: number };
-  /** |u| inside solid cells, and the largest velocity into a solid face from its fluid neighbour. */
-  solid: { cells: number; maxInside: number; maxIntoFace: number };
+  /**
+   * |u| inside solid cells (the terrain's included; `ground` of them), and the
+   * largest velocity into a solid face from its fluid neighbour.
+   */
+  solid: { cells: number; ground: number; maxInside: number; maxIntoFace: number };
   /** Live parcels in the pool. */
   liveDrops: number;
+  /**
+   * Spray against solids and the ground: live parcels whose cell is solid
+   * (`update` kills a parcel the substep it enters one, so 0), and the ground
+   * columns it has wetted (wetness above {@link WET_MIN}) with the farthest
+   * one's distance (m) from the first water emitter.
+   */
+  spray: { inSolid: number; wetColumns: number; wetReach: number };
 }
 
 export const FRONT_SPEED = 0.15;
+/** Ground wetness that counts as wet in {@link VolumeProbe.spray}. */
+export const WET_MIN = 1e-3;
 
 export interface ProbeBuffers {
   vel: GPUBuffer;
@@ -45,6 +59,7 @@ export interface ProbeBuffers {
   solid: GPUBuffer;
   state: GPUBuffer;
   drops: GPUBuffer;
+  wet: GPUBuffer;
   destroy: () => void;
 }
 
@@ -55,6 +70,7 @@ export function createProbeBuffers(device: GPUDevice, f: VolumeFields, maxDrople
     solid: createReadbackBuffer(device, f.n * 4),
     state: createReadbackBuffer(device, 5 * 4 * 4),
     drops: createReadbackBuffer(device, maxDroplets * 32),
+    wet: createReadbackBuffer(device, f.grid.nx * f.grid.nz * 4),
   };
   return { ...b, destroy: () => Object.values(b).forEach((x) => x.destroy()) };
 }
@@ -68,21 +84,23 @@ export async function probeVolume(
   enc.copyBufferToBuffer(f.solid, 0, bufs.solid, 0, f.n * 4);
   enc.copyBufferToBuffer(treeState, 0, bufs.state, 0, 5 * 16);
   enc.copyBufferToBuffer(f.drops, 0, bufs.drops, 0, p.maxDroplets * 32);
+  enc.copyBufferToBuffer(f.wet, 0, bufs.wet, 0, f.grid.nx * f.grid.nz * 4);
   device.queue.submit([enc.finish()]);
 
-  const [vel, T, solid, state, drops] = await Promise.all([
+  const [vel, T, solid, state, drops, wet] = await Promise.all([
     readMappedBuffer(bufs.vel, (m) => new Float32Array(m.slice(0))),
     readMappedBuffer(bufs.t, (m) => new Float32Array(m.slice(0))),
     readMappedBuffer(bufs.solid, (m) => new Uint32Array(m.slice(0))),
     readMappedBuffer(bufs.state, (m) => new Float32Array(m.slice(0))),
     readMappedBuffer(bufs.drops, (m) => new Float32Array(m.slice(0))),
+    readMappedBuffer(bufs.wet, (m) => new Float32Array(m.slice(0))),
   ]);
-  return analyse(vel, T, solid, state, drops, f, p, time);
+  return analyse(vel, T, solid, state, drops, wet, f, p, time);
 }
 
 export function analyse(
   vel: Float32Array, T: Float32Array, solid: Uint32Array, state: Float32Array, drops: Float32Array,
-  f: VolumeFields, p: VolumeParams, time: number,
+  wet: Float32Array, f: VolumeFields, p: VolumeParams, time: number,
 ): VolumeProbe {
   const { nx, ny, nz } = f.grid;
   const h = volumeSpacing(p);
@@ -100,9 +118,11 @@ export function analyse(
   const src = p.emitters.find((e) => e.type === 'water') ?? p.emitters[0];
   const si = src ? Math.min(nx - 1, Math.floor(src.x / h[0])) : Math.floor(nx / 2);
   const sk = src ? Math.min(nz - 1, Math.floor(src.z / h[2])) : Math.floor(nz / 2);
-  /** Ground-layer velocity component `axis` at (i, k): mean of rows 0 and 1. */
+  /** First air row of column (i, k): 0 on flat ground, above the terrain (src/physics/cellData.ts). */
+  const gr = (i: number, k: number) => Math.min(ny - 2, f.cellData.groundRow[k * nx + i] ?? 0);
+  /** Ground-layer velocity component `axis` at (i, k): mean of the column's two lowest air rows. */
   const ground = (i: number, k: number, axis: number) =>
-    0.5 * (vel[idx(i, 0, k) * 4 + axis]! + vel[idx(i, 1, k) * 4 + axis]!);
+    0.5 * (vel[idx(i, gr(i, k), k) * 4 + axis]! + vel[idx(i, gr(i, k) + 1, k) * 4 + axis]!);
   const isSolid = (i: number, j: number, k: number) =>
     i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && solid[idx(i, j, k)] !== 0;
 
@@ -116,7 +136,7 @@ export function analyse(
       const i = si + di * s;
       const k = sk + dk * s;
       if (i < 0 || k < 0 || i >= nx || k >= nz) break;
-      if (isSolid(i, 0, k)) continue;
+      if (isSolid(i, gr(i, k), k)) continue;
       if (sign * ground(i, k, axis) > FRONT_SPEED) last = s;
     }
     return last * step;
@@ -132,34 +152,37 @@ export function analyse(
   const r = 1.5;
   for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
     if (Math.hypot((i - si) * h[0], (k - sk) * h[2]) > r) continue;
-    cooling = Math.max(cooling, p.tAmb - T[idx(i, 0, k)]!);
+    cooling = Math.max(cooling, p.tAmb - T[idx(i, gr(i, k), k)]!);
   }
 
   const tree = heroTree();
-  const tj = Math.min(ny - 1, Math.floor(1 / h[1]));
   const tk = Math.min(nz - 1, Math.floor(tree.z / h[2]));
+  const tc = Math.min(nx - 1, Math.floor(tree.x / h[0]));
   // Upstream of the trunk (−x, toward the default hose), two cells clear of
   // the bark: the cell touching it has its wall-normal velocity clamped.
-  const besideTrunk = (j: number) => {
-    let i = Math.min(nx - 1, Math.floor(tree.x / h[0]));
-    while (i > 0 && isSolid(i, j, tk)) i--;
+  // `row(i)` is the row looked at in column i.
+  const besideTrunk = (row: (i: number) => number) => {
+    let i = tc;
+    while (i > 0 && isSolid(i, row(i), tk)) i--;
     return Math.max(0, i - 1);
   };
-  const ti = besideTrunk(tj);
+  const tj = Math.min(ny - 1, gr(tc, tk) + Math.floor(1 / h[1]));
+  const ti = besideTrunk(() => tj);
   const twx = vel[idx(ti, tj, tk) * 4]!;
   const twz = vel[idx(ti, tj, tk) * 4 + 2]!;
-  const gi = besideTrunk(0);
+  const gi = besideTrunk((i) => gr(i, tk));
   const hs = tree.index * 4;
   const rx = tree.x - (src?.x ?? tree.x - 1);
   const rz = tree.z - (src?.z ?? tree.z);
   const rl = Math.hypot(rx, rz) || 1;
   const radial = (x: number, z: number) => (x * rx + z * rz) / rl;
 
-  let cells = 0, maxInside = 0, maxIntoFace = 0;
+  let cells = 0, groundCells = 0, maxInside = 0, maxIntoFace = 0;
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const c = idx(i, j, k);
     if (solid[c]) {
       cells++;
+      if (isGroundMask(solid[c]!)) groundCells++;
       maxInside = Math.max(maxInside, Math.hypot(vel[c * 4]!, vel[c * 4 + 1]!, vel[c * 4 + 2]!));
       continue;
     }
@@ -172,8 +195,23 @@ export function analyse(
     if (isSolid(i, j, k - 1)) maxIntoFace = Math.max(maxIntoFace, -v[2]);
   }
 
-  let liveDrops = 0;
-  for (let d = 7; d < drops.length; d += 8) if (drops[d]! > 0) liveDrops++;
+  // Droplet (dim3.wgsl): pos.xyz, radius, vel.xyz, mult; alive while mult > 0.
+  let liveDrops = 0, inSolid = 0;
+  for (let d = 0; d + 7 < drops.length; d += 8) {
+    if (!(drops[d + 7]! > 0)) continue;
+    liveDrops++;
+    const i = Math.floor(drops[d]! / h[0]), j = Math.floor(drops[d + 1]! / h[1]), k = Math.floor(drops[d + 2]! / h[2]);
+    if (isSolid(i, j, k)) inSolid++;
+  }
+  // Wetness: one slot per floor column (k · nx + i) at the start of `wet`.
+  let wetColumns = 0, wetReach = 0;
+  const sx = src ? src.x : 0.5 * nx * h[0];
+  const sz = src ? src.z : 0.5 * nz * h[2];
+  for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+    if (!(wet[k * nx + i]! > WET_MIN)) continue;
+    wetColumns++;
+    wetReach = Math.max(wetReach, Math.hypot((i + 0.5) * h[0] - sx, (k + 0.5) * h[2] - sz));
+  }
 
   return {
     time,
@@ -189,7 +227,8 @@ export function analyse(
       wind: radial(twx, twz),
       sway: radial(state[hs + 2]!, state[hs + 3]!),
     },
-    solid: { cells, maxInside, maxIntoFace },
+    solid: { cells, ground: groundCells, maxInside, maxIntoFace },
     liveDrops,
+    spray: { inSolid, wetColumns, wetReach },
   };
 }

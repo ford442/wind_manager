@@ -20,6 +20,12 @@
  * Cells within {@link EDGE_CLEAR} cells of the open sides, and the top
  * `EDGE_CLEAR + 1` rows, stay fluid: the open-boundary conditions
  * (`boundaries` in buoyancy.wgsl) need them.
+ *
+ * Terrain (src/volume/terrain.ts) is a third pass, `voxelize_terrain`: the
+ * cells of each column whose centre is at or below the ground's height table,
+ * mask value {@link VOL_TERRAIN_MASK}. The ground runs out to the open sides
+ * (its profiles are level there) and also keeps the top rows clear. It is the
+ * ground, not an obstacle: it is voxelized with the obstacles off too.
  */
 
 export type SolidMode = 'volume' | 'surface';
@@ -38,6 +44,16 @@ export interface GridDims {
 }
 
 export const EDGE_CLEAR = 3;
+
+/**
+ * `VOL_TERRAIN_ID` in dim3.wgsl. The mask holds `id + 1`; the ground's id is
+ * above every collider's, so where a collider reaches into the ground
+ * (`atomicMax`) the cell is ground.
+ */
+export const VOL_TERRAIN_ID = 254;
+export const VOL_TERRAIN_MASK = VOL_TERRAIN_ID + 1;
+/** Colliders an asset may have (ids below the ground's). */
+export const MAX_COLLIDERS = VOL_TERRAIN_ID;
 /** Rows of the parity bit set per column in voxelize.wgsl (`array<u32, 4>`). */
 export const MAX_VOXEL_ROWS = 128;
 
@@ -193,13 +209,23 @@ export function packColliders(objects: readonly ColliderObject[]): { vertices: F
 
 // --- GPU ------------------------------------------------------------------------------
 
+/** The ground for one run: the f32 height per column (`k * nx + i`, src/volume/terrain.ts) on the GPU. */
+export interface VoxelGround {
+  heights: GPUBuffer;
+}
+
 export interface Voxelizer {
   /**
-   * Clear `solid` and voxelize the colliders into it (nothing when `enabled`
-   * is false), then resolve with a CPU copy of the mask: the pressure
-   * hierarchy is built from it on the CPU (src/volume/pressure.ts).
+   * Clear `solid`, voxelize the colliders into it (nothing when `enabled` is
+   * false) and the ground (when given), then resolve with a CPU copy of the
+   * mask: the pressure hierarchy is built from it on the CPU
+   * (src/volume/pressure.ts).
    */
-  run: (solid: GPUBuffer, g: GridDims, h: readonly [number, number, number], enabled: boolean) => Promise<Uint32Array<ArrayBuffer>>;
+  run: (
+    solid: GPUBuffer, g: GridDims, h: readonly [number, number, number], enabled: boolean, ground?: VoxelGround | null,
+  ) => Promise<Uint32Array<ArrayBuffer>>;
+  /** Voxelize these colliders from the next run on (the yard placed on new terrain). */
+  setColliders: (colliders: readonly ColliderObject[]) => void;
   destroy: () => void;
 }
 
@@ -208,16 +234,25 @@ const VOX_UNIFORM_BYTES = 48;
 
 export async function createVoxelizer(
   device: GPUDevice,
-  colliders: readonly ColliderObject[],
+  initial: readonly ColliderObject[],
   module: GPUShaderModule,
 ): Promise<Voxelizer> {
-  const packed = packColliders(colliders);
   const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-  const verts = device.createBuffer({ label: 'vox triangles', size: packed.vertices.byteLength, usage: storage });
-  const objects = device.createBuffer({ label: 'vox colliders', size: packed.objects.byteLength, usage: storage });
+  let colliders = initial;
+  let packed = packColliders(colliders);
+  let verts: GPUBuffer;
+  let objects: GPUBuffer;
+  const upload = () => {
+    if (colliders.length > MAX_COLLIDERS) throw new Error(`voxelize: ${colliders.length} colliders > ${MAX_COLLIDERS}`);
+    verts = device.createBuffer({ label: 'vox triangles', size: packed.vertices.byteLength, usage: storage });
+    objects = device.createBuffer({ label: 'vox colliders', size: packed.objects.byteLength, usage: storage });
+    device.queue.writeBuffer(verts, 0, packed.vertices);
+    device.queue.writeBuffer(objects, 0, packed.objects);
+  };
+  upload();
   const uniform = device.createBuffer({ label: 'vox params', size: VOX_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(verts, 0, packed.vertices);
-  device.queue.writeBuffer(objects, 0, packed.objects);
+  // Bound in place of the ground table when there is none.
+  const noGround = device.createBuffer({ label: 'vox no ground', size: 16, usage: storage });
 
   const C = GPUShaderStage.COMPUTE;
   const layout = device.createBindGroupLayout({
@@ -227,16 +262,18 @@ export async function createVoxelizer(
       { binding: 1, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: C, buffer: { type: 'storage' } },
+      { binding: 4, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
   });
   const pl = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-  const [volume, surface] = await Promise.all([
+  const [volume, surface, terrain] = await Promise.all([
     device.createComputePipelineAsync({ label: 'voxelize_volume', layout: pl, compute: { module, entryPoint: 'voxelize_volume' } }),
     device.createComputePipelineAsync({ label: 'voxelize_surface', layout: pl, compute: { module, entryPoint: 'voxelize_surface' } }),
+    device.createComputePipelineAsync({ label: 'voxelize_terrain', layout: pl, compute: { module, entryPoint: 'voxelize_terrain' } }),
   ]);
 
   return {
-    async run(solid, g, h, enabled) {
+    async run(solid, g, h, enabled, ground) {
       const n = g.nx * g.ny * g.nz;
       if (g.ny > MAX_VOXEL_ROWS) throw new Error(`voxelize: ny ${g.ny} > ${MAX_VOXEL_ROWS}`);
       const u = new ArrayBuffer(VOX_UNIFORM_BYTES);
@@ -251,18 +288,26 @@ export async function createVoxelizer(
           { binding: 1, resource: { buffer: verts } },
           { binding: 2, resource: { buffer: objects } },
           { binding: 3, resource: { buffer: solid } },
+          { binding: 4, resource: { buffer: ground?.heights ?? noGround } },
         ],
       });
       const staging = device.createBuffer({ label: 'vox readback', size: n * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const enc = device.createCommandEncoder({ label: 'voxelize' });
       enc.clearBuffer(solid, 0, n * 4);
-      if (enabled && colliders.length) {
+      const obstacles = enabled && colliders.length > 0;
+      if (obstacles || ground) {
         const pass = enc.beginComputePass({ label: 'voxelize' });
         pass.setBindGroup(0, group);
-        pass.setPipeline(volume);
-        pass.dispatchWorkgroups(Math.ceil(g.nx / 8), Math.ceil(g.nz / 8));
-        pass.setPipeline(surface);
-        pass.dispatchWorkgroups(Math.ceil(packed.triangles / 64));
+        if (obstacles) {
+          pass.setPipeline(volume);
+          pass.dispatchWorkgroups(Math.ceil(g.nx / 8), Math.ceil(g.nz / 8));
+          pass.setPipeline(surface);
+          pass.dispatchWorkgroups(Math.ceil(packed.triangles / 64));
+        }
+        if (ground) {
+          pass.setPipeline(terrain);
+          pass.dispatchWorkgroups(Math.ceil(g.nx / 8), Math.ceil(g.nz / 8));
+        }
         pass.end();
       }
       enc.copyBufferToBuffer(solid, 0, staging, 0, n * 4);
@@ -274,8 +319,16 @@ export async function createVoxelizer(
         staging.destroy();
       }
     },
+    setColliders(next) {
+      if (next === colliders) return;
+      verts.destroy();
+      objects.destroy();
+      colliders = next;
+      packed = packColliders(colliders);
+      upload();
+    },
     destroy() {
-      for (const b of [verts, objects, uniform]) b.destroy();
+      for (const b of [verts, objects, uniform, noGround]) b.destroy();
     },
   };
 }

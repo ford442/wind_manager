@@ -17,6 +17,7 @@ import { spacing } from './grid';
 import type { VolumeFields } from './fields';
 import type { VolumeParams } from './params';
 import type { VolumeSim } from './step';
+import { emitterWorldY } from './terrain';
 
 /**
  * The yard volume's measure panel: probes placed by coordinates, the
@@ -245,7 +246,8 @@ export function setupVolumeTool(
 
   const source = (): [number, number, number] | null => {
     const em = params.emitters.find((e) => e.type === 'water');
-    return em ? [em.x, em.y, em.z] : null;
+    const ground = app.resources?.fields.ground;
+    return em ? [em.x, ground ? emitterWorldY(ground, em) : em.y, em.z] : null;
   };
 
   renderProbes();

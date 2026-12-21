@@ -14,12 +14,26 @@
 //   5. Frame cost at the default grid is reported (software WebGPU here, so it
 //      is an upper bound, not the interactive number on a real GPU; the app's
 //      GPU budget panel has the timestamp-query split on real hardware).
+//   6. Terrain (src/volume/terrain.ts). Geometry: on every grid and profile the
+//      GPU voxelization equals the CPU reference cell for cell, and the
+//      staircase stays within half a cell of the column heights; on the
+//      slope, hill and valley the live mask, the solver's ground rows, the
+//      rendered ground (read back from the depth buffer) and the height table
+//      agree, and the walker stands on the drawn surface, walks over the hill
+//      and is stopped by a house on it. Physics: a hose halfway up the slope
+//      drains its cold outflow farther downhill than uphill; with it and with
+//      a hose aimed at the house on the hill, no flow enters or stays inside
+//      the ground or a solid, no live spray parcel is inside one, and the
+//      spray wets and cools the ground around the source.
 //
 // The physics runs draw only the side view (the solver, the field bake and
 // the tree sway still run); the full lit yard is rendered for the shots.
 //
 // Usage: npm run check:volume   [-- --seconds 20] [--dt 0.0167] [--shots DIR]
 //                               [--quality low|medium|high] [--before REV]
+//                               [--only flat|terrain]
+//   --only GROUP     run one group of checks: flat (1–5) or terrain (6); the
+//                    mask and buffer checks always run
 //   --shots DIR      save a PNG per experiment (orbit view at its end), plus a
 //                    first-person shot into the sun and a wind-tracer shot
 //   --before REV     also run the same presets on git revision REV (a temporary
@@ -75,6 +89,10 @@ const DT = arg('dt', null);
 const SHOTS = arg('shots', null);
 const QUALITY = arg('quality', 'medium');
 const BEFORE = arg('before', null);
+const ONLY = arg('only', null);
+if (ONLY !== null && ONLY !== 'flat' && ONLY !== 'terrain') throw new Error(`--only takes flat or terrain, not ${ONLY}`);
+/** @param {'flat' | 'terrain'} group */
+const runs = (group) => ONLY === null || ONLY === group;
 const PROBE_EVERY = 2; // s of sim time
 /**
  * Before a shot: frames with the solver paused and the scene stepping over the
@@ -96,6 +114,14 @@ const SHOT_VIEW = {
   showLeaves: true, showTracers: true, showDust: false, quality: QUALITY,
 };
 const FRONT_SPEED = 0.15; // m/s, as src/volume/probe.ts
+const EYE_HEIGHT = 1.7; // m, as src/volume/camera.ts
+/**
+ * The terrain profiles checked in the yard: [kind, rise (m)].
+ * @type {[import('../src/sim/terrain').TerrainKind, number][]}
+ */
+const PROFILES = [['slope', 2], ['hill', 2.5], ['valley', 1.5]];
+/** Looking straight down at the whole yard (the ground check's view). */
+const TOP_VIEW = { mode: 'orbit', target: [16, 0, 8], yaw: Math.PI / 2, pitch: 1.55, dist: 40 };
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
@@ -219,71 +245,185 @@ try {
   check('GPU voxelization equals the CPU reference', mask.mismatches === 0 && mask.solid > 0,
     `${mask.solid} solid cells of ${mask.cells}, ${mask.mismatches} differ`);
 
-  const hose = await page.evaluate(() => {
-    const v = /** @type {Harness} */ (window.__wmVolume);
-    v.applyPreset('hose-tree');
-    const em = v.params.emitters[0];
-    if (!em) throw new Error('hose-tree preset has no emitter');
-    return { x: em.x, z: em.z };
-  });
-  const treeDist = 4.2; // defaultHose(): 4.2 m in -x of the hero tree
-  console.log(`\n=== latent ON: vertical hose at x=${hose.x.toFixed(2)} z=${hose.z.toFixed(2)}, hero tree ${treeDist} m in +x ===`);
-  const on = await experiment('hose-tree');
-  await shot('volume-latent-on');
-  // Standing beside the spray, looking into the low sun: the mist forward-scatters.
-  await shot('volume-first-person', {}, { mode: 'walk', x: hose.x - 3.2, z: hose.z + 2.4, yaw: -1.05, pitch: 0.08 });
-  // Wind only: tracers and dust (the march draws dust), no spray or haze.
-  await shot('volume-wind', { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
-  const endOn = last(on.series);
-  const reach = 3;
-  check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);
-  check('outflow front moves in +z along the ground', endOn.front.pz >= reach, `+z front ${endOn.front.pz.toFixed(2)} m`);
-  check('the hose cools the air at the ground', endOn.coolingAtSource > 0.5, `${endOn.coolingAtSource.toFixed(2)} K below ambient`);
-  // Tree wind and sway are measured along hose → tree: the front pushes the
-  // crown away from the hose; entrainment into the spray draws it back.
-  // Arrival is judged at the tree: its ground wind passes the front speed.
-  const calm = on.series.filter((p) => p.tree.ground < 0.05);
-  const arrive = on.series.find((p) => p.tree.ground >= FRONT_SPEED);
-  const after = arrive ? on.series.filter((p) => p.time >= arrive.time) : [];
-  const swayCalm = Math.max(0, ...calm.map((p) => p.tree.sway));
-  const swayAfter = Math.max(0, ...after.map((p) => p.tree.sway));
-  check('front reaches the hero tree', Boolean(arrive) && on.series.some((p) => p.front.px >= treeDist - 0.6),
-    arrive ? `ground wind at the tree ${arrive.tree.ground.toFixed(2)} m/s at t=${arrive.time.toFixed(1)} s` : 'never');
-  check('hero tree responds when the front arrives', calm.length > 0 && swayAfter > Math.max(0.01, 3 * swayCalm),
-    `outward crown sway ≤ ${(swayCalm * 100).toFixed(2)} cm while its base is calm, ${(swayAfter * 100).toFixed(2)} cm after the front arrives`);
-  check('fields stay finite (latent ON)', on.series.every((p) => p.finite), 'all probes');
+  if (runs('flat')) await flatChecks();
+  if (runs('terrain')) await terrainChecks();
 
-  console.log('\n=== latent OFF: same hose ===');
-  const off = await experiment('hose-tree-dry');
-  await shot('volume-latent-off');
-  const endOff = last(off.series);
-  const maxOffX = Math.max(...off.series.map((p) => p.front.px));
-  const maxOffZ = Math.max(...off.series.map((p) => p.front.pz));
-  check('latent OFF does not produce the +x front', maxOffX < 0.5 * endOn.front.px, `max +x front ${maxOffX.toFixed(2)} m vs ${endOn.front.px.toFixed(2)} m with latent ON`);
-  check('latent OFF does not produce the +z front', maxOffZ < 0.5 * endOn.front.pz, `max +z front ${maxOffZ.toFixed(2)} m vs ${endOn.front.pz.toFixed(2)} m with latent ON`);
-  const swayOff = Math.max(0, ...off.series.map((p) => p.tree.sway));
-  check('latent OFF does not push the hero tree outward', swayOff < 0.3 * swayAfter,
-    `outward crown sway ${(swayOff * 100).toFixed(2)} cm vs ${(swayAfter * 100).toFixed(2)} cm with latent ON`);
-  check('no cooling with latent OFF', endOff.coolingAtSource < 0.2, `${endOff.coolingAtSource.toFixed(2)} K`);
+  /** 1–5: the hose, latent heat and the houses on flat ground. */
+  async function flatChecks() {
+    const hose = await page.evaluate(() => {
+      const v = /** @type {Harness} */ (window.__wmVolume);
+      v.applyPreset('hose-tree');
+      const em = v.params.emitters[0];
+      if (!em) throw new Error('hose-tree preset has no emitter');
+      return { x: em.x, z: em.z };
+    });
+    const treeDist = 4.2; // defaultHose(): 4.2 m in -x of the hero tree
+    console.log(`\n=== latent ON: vertical hose at x=${hose.x.toFixed(2)} z=${hose.z.toFixed(2)}, hero tree ${treeDist} m in +x ===`);
+    const on = await experiment('hose-tree');
+    await shot('volume-latent-on');
+    // Standing beside the spray, looking into the low sun: the mist forward-scatters.
+    await shot('volume-first-person', {}, { mode: 'walk', x: hose.x - 3.2, z: hose.z + 2.4, yaw: -1.05, pitch: 0.08 });
+    // Wind only: tracers and dust (the march draws dust), no spray or haze.
+    await shot('volume-wind', { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
+    const endOn = last(on.series);
+    const reach = 3;
+    check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);
+    check('outflow front moves in +z along the ground', endOn.front.pz >= reach, `+z front ${endOn.front.pz.toFixed(2)} m`);
+    check('the hose cools the air at the ground', endOn.coolingAtSource > 0.5, `${endOn.coolingAtSource.toFixed(2)} K below ambient`);
+    // Tree wind and sway are measured along hose → tree: the front pushes the
+    // crown away from the hose; entrainment into the spray draws it back.
+    // Arrival is judged at the tree: its ground wind passes the front speed.
+    const calm = on.series.filter((p) => p.tree.ground < 0.05);
+    const arrive = on.series.find((p) => p.tree.ground >= FRONT_SPEED);
+    const after = arrive ? on.series.filter((p) => p.time >= arrive.time) : [];
+    const swayCalm = Math.max(0, ...calm.map((p) => p.tree.sway));
+    const swayAfter = Math.max(0, ...after.map((p) => p.tree.sway));
+    check('front reaches the hero tree', Boolean(arrive) && on.series.some((p) => p.front.px >= treeDist - 0.6),
+      arrive ? `ground wind at the tree ${arrive.tree.ground.toFixed(2)} m/s at t=${arrive.time.toFixed(1)} s` : 'never');
+    check('hero tree responds when the front arrives', calm.length > 0 && swayAfter > Math.max(0.01, 3 * swayCalm),
+      `outward crown sway ≤ ${(swayCalm * 100).toFixed(2)} cm while its base is calm, ${(swayAfter * 100).toFixed(2)} cm after the front arrives`);
+    check('fields stay finite (latent ON)', on.series.every((p) => p.finite), 'all probes');
 
-  console.log('\n=== hose aimed at the left house ===');
-  const house = await experiment('house-spray');
-  await shot('volume-house');
-  const worst = house.series.reduce((m, p) => ({
-    inside: Math.max(m.inside, p.solid.maxInside), face: Math.max(m.face, p.solid.maxIntoFace),
-  }), { inside: 0, face: 0 });
-  const cells = last(house.series).solid.cells;
-  check('solid cells exist in the mask', cells > 0, `${cells} cells`);
-  check('no velocity inside houses or trunks', worst.inside === 0, `max |u| inside ${worst.inside}`);
-  check('no velocity into any solid face', worst.face <= 1e-6, `max into-face ${worst.face.toExponential(2)} m/s`);
-  // Approximate projection: the face divergence of cell-averaged velocities
-  // is not zero, but must stay well below the flow's own rate of strain.
-  check('face divergence after projection stays small', house.series.every((p) => p.maxDivergence < 0.5),
-    `max ${Math.max(...house.series.map((p) => p.maxDivergence)).toExponential(2)} /s`);
+    console.log('\n=== latent OFF: same hose ===');
+    const off = await experiment('hose-tree-dry');
+    await shot('volume-latent-off');
+    const endOff = last(off.series);
+    const maxOffX = Math.max(...off.series.map((p) => p.front.px));
+    const maxOffZ = Math.max(...off.series.map((p) => p.front.pz));
+    check('latent OFF does not produce the +x front', maxOffX < 0.5 * endOn.front.px, `max +x front ${maxOffX.toFixed(2)} m vs ${endOn.front.px.toFixed(2)} m with latent ON`);
+    check('latent OFF does not produce the +z front', maxOffZ < 0.5 * endOn.front.pz, `max +z front ${maxOffZ.toFixed(2)} m vs ${endOn.front.pz.toFixed(2)} m with latent ON`);
+    const swayOff = Math.max(0, ...off.series.map((p) => p.tree.sway));
+    check('latent OFF does not push the hero tree outward', swayOff < 0.3 * swayAfter,
+      `outward crown sway ${(swayOff * 100).toFixed(2)} cm vs ${(swayAfter * 100).toFixed(2)} cm with latent ON`);
+    check('no cooling with latent OFF', endOff.coolingAtSource < 0.2, `${endOff.coolingAtSource.toFixed(2)} K`);
 
-  console.log(`\nframe cost on this adapter: ${on.msPerFrame.toFixed(0)} ms/frame (solver + field bake + side view; yard layers off)`);
+    console.log('\n=== hose aimed at the left house ===');
+    const house = await experiment('house-spray');
+    await shot('volume-house');
+    const worst = house.series.reduce((m, p) => ({
+      inside: Math.max(m.inside, p.solid.maxInside), face: Math.max(m.face, p.solid.maxIntoFace),
+    }), { inside: 0, face: 0 });
+    const cells = last(house.series).solid.cells;
+    check('solid cells exist in the mask', cells > 0, `${cells} cells`);
+    check('no velocity inside houses or trunks', worst.inside === 0, `max |u| inside ${worst.inside}`);
+    check('no velocity into any solid face', worst.face <= 1e-6, `max into-face ${worst.face.toExponential(2)} m/s`);
+    // Approximate projection: the face divergence of cell-averaged velocities
+    // is not zero, but must stay well below the flow's own rate of strain.
+    check('face divergence after projection stays small', house.series.every((p) => p.maxDivergence < 0.5),
+      `max ${Math.max(...house.series.map((p) => p.maxDivergence)).toExponential(2)} /s`);
 
-  if (BEFORE && SHOTS) await compareWithBefore(BEFORE, ['hose-tree', 'hose-tree-dry', 'house-spray'], ['volume-latent-on', 'volume-latent-off', 'volume-house'], shots, page);
+    console.log(`\nframe cost on this adapter: ${on.msPerFrame.toFixed(0)} ms/frame (solver + field bake + side view; yard layers off)`);
+
+    if (BEFORE && SHOTS) await compareWithBefore(BEFORE, ['hose-tree', 'hose-tree-dry', 'house-spray'], ['volume-latent-on', 'volume-latent-off', 'volume-house'], shots, page);
+  }
+
+  /** 6: terrain geometry, camera and physics. */
+  async function terrainChecks() {
+    console.log('\n=== terrain: CPU/GPU voxelization on every grid ===');
+    /** @type {import('../src/volume/harness').VoxelCase[]} */
+    const cases = [];
+    /** @type {[import('../src/sim/terrain').TerrainKind, number][]} */
+    const profiles = [...PROFILES, ['slope', 3], ['hill', 0.75], ['valley', 3]];
+    for (const gridId of ['yard', 'coarse', 'fine', 'slab']) {
+      for (const [terrain, rise] of profiles) cases.push({ gridId, terrain, rise });
+    }
+    const parity = await page.evaluate((/** @type {import('../src/volume/harness').VoxelCase[]} */ c) => /** @type {Harness} */ (window.__wmVolume).voxelParity(c), cases);
+    for (const r of parity) {
+      console.log(`  ${r.gridId.padEnd(6)} ${r.terrain.padEnd(6)} rise ${r.rise.toFixed(2)} m: ${r.ground} ground + ${r.solid - r.ground} collider cells, ${r.mismatches} differ, stair gap ${r.maxStairGap.toFixed(3)} m (half a cell ${r.halfCell.toFixed(3)} m)`);
+    }
+    const differ = parity.reduce((s, r) => s + r.mismatches, 0);
+    check('terrain: GPU voxelization equals the CPU reference cell for cell', differ === 0 && parity.every((r) => r.ground > 0),
+      `${parity.length} grid × profile cases, ${parity.reduce((s, r) => s + r.cells, 0)} cells, ${differ} differ`);
+    const worstGap = parity.reduce((a, r) => (r.maxStairGap / r.halfCell > a.maxStairGap / a.halfCell ? r : a));
+    check('terrain: the staircase stays within half a cell of the column heights', parity.every((r) => r.maxStairGap <= r.halfCell + 1e-6),
+      `worst ${worstGap.maxStairGap.toFixed(3)} m of ${worstGap.halfCell.toFixed(3)} m (${worstGap.gridId} ${worstGap.terrain} ${worstGap.rise})`);
+
+    /** @type {[number, number][]} */
+    const points = [];
+    for (let x = 0.25; x < 32; x += 0.5) for (const z of [2.5, 5, 7.5, 9, 11, 14]) points.push([x, z]);
+    for (const [terrain, rise] of PROFILES) {
+      console.log(`\n=== terrain: ${terrain}, rise ${rise} m ===`);
+      const r = await page.evaluate(async (/** @type {[import('../src/sim/terrain').TerrainKind, number, [number, number][], unknown]} */ [t, rr, pts, pose]) => {
+        const v = /** @type {Harness} */ (window.__wmVolume);
+        await v.set({
+          terrain: t, terrainRise: rr, solidObstacles: true, paused: true,
+          viewMode: 'yard', showVolume: false, showDroplets: false, showGrass: false, showLeaves: false, showTracers: false, showDust: false, quality: 'low',
+        });
+        const mask = v.maskCheck();
+        v.camera(/** @type {import('../src/volume/harness').CameraPose} */ (pose));
+        await v.render(2);
+        const ground = await v.groundCheck(pts);
+        // Over the hill (or across the slope or valley) along a lane clear of the houses and trunks.
+        v.camera({ mode: 'walk', x: 3, z: 7, yaw: 0, pitch: 0 });
+        const lane = v.walk(10);
+        return { mask, ground, lane };
+      }, /** @type {[import('../src/sim/terrain').TerrainKind, number, [number, number][], unknown]} */ ([terrain, rise, points, TOP_VIEW]));
+      check(`${terrain}: live mask equals the placed colliders plus the CPU ground`, r.mask.mismatches === 0 && r.mask.ground > 0,
+        `${r.mask.ground} ground + ${r.mask.solid - r.mask.ground} collider cells, ${r.mask.mismatches} differ`);
+      check(`${terrain}: the solver's ground rows are the staircase's`, r.mask.groundRowMismatches === 0,
+        `${r.mask.groundRowMismatches} of ${r.mask.columns} columns differ`);
+      check(`${terrain}: the rendered ground matches the height table`,
+        r.ground.visible >= 0.9 * r.ground.asked && r.ground.maxError <= 0.02 && r.ground.maskMismatches === 0,
+        `${r.ground.visible}/${r.ground.asked} points visible from above, depth-buffer height off by ≤ ${(r.ground.maxError * 100).toFixed(2)} cm, ${r.ground.maskMismatches} columns whose ground cells end > ½ cell from it`);
+      check(`${terrain}: the walker crosses the yard on the drawn ground`, r.lane.x > 3 + 10 && Math.abs(r.lane.eyeAboveGround - EYE_HEIGHT) < 1e-4,
+        `walked to x = ${r.lane.x.toFixed(2)} m, eye ${r.lane.eyeAboveGround.toFixed(4)} m above the ground`);
+      await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ paused: false }));
+      await shot(`volume-terrain-${terrain}`, {}, { mode: 'orbit', target: [16, 1, 8], yaw: Math.PI / 2, pitch: 0.25, dist: 28 });
+    }
+
+    console.log('\n=== hill: hose aimed at the house on the hillside ===');
+    const house = await page.evaluate(() => {
+      const v = /** @type {Harness} */ (window.__wmVolume);
+      v.applyPreset('hill-house-spray');
+      const em = v.params.emitters[0];
+      if (!em) throw new Error('hill-house-spray preset has no emitter');
+      return { x: em.x + 2.2, z: em.z }; // params.ts: the hose stands 2.2 m in -x of house_0
+    });
+    const blocked = await page.evaluate(async (/** @type {{ x: number, z: number }} */ hs) => {
+      const v = /** @type {Harness} */ (window.__wmVolume);
+      await v.set({});
+      v.camera({ mode: 'walk', x: hs.x - 4, z: hs.z, yaw: 0, pitch: 0 });
+      return v.walk(6);
+    }, house);
+    check('hill: walking uphill into the house stops at its wall', blocked.x < house.x - 0.3 && blocked.x > house.x - 4 + 2 && Math.abs(blocked.eyeAboveGround - EYE_HEIGHT) < 1e-4,
+      `stopped at x = ${blocked.x.toFixed(2)} m, house centre ${house.x.toFixed(2)} m, eye ${blocked.eyeAboveGround.toFixed(4)} m above the ground`);
+    const hill = await experiment('hill-house-spray');
+    await shot('volume-hill-house', {}, { mode: 'orbit', target: [house.x - 1, 2, house.z], yaw: 1.9, pitch: 0.4, dist: 11 });
+    terrainPhysics('hill', hill.series);
+
+    console.log('\n=== slope: hose halfway up a 2 m slope ===');
+    const slope = await experiment('slope-hose');
+    await shot('volume-slope-hose');
+    terrainPhysics('slope', slope.series);
+    const downhill = Math.max(...slope.series.map((p) => p.front.mx));
+    const uphill = Math.max(...slope.series.map((p) => p.front.px));
+    check('slope: the cold outflow drains farther downhill than uphill', downhill > uphill,
+      `front reach −x (downhill) ${downhill.toFixed(2)} m, +x (uphill) ${uphill.toFixed(2)} m`);
+  }
+
+  /**
+   * Spray, flow and solids on non-flat ground, over a run's probes.
+   * @param {string} name
+   * @param {Awaited<ReturnType<Harness['probe']>>[]} series
+   */
+  function terrainPhysics(name, series) {
+    const end = last(series);
+    check(`${name}: fields stay finite`, series.every((p) => p.finite), 'all probes');
+    check(`${name}: the solid cells include the ground`, end.solid.cells > end.solid.ground && end.solid.ground > 0,
+      `${end.solid.cells} solid cells, ${end.solid.ground} of them ground`);
+    const inside = Math.max(...series.map((p) => p.solid.maxInside));
+    const face = Math.max(...series.map((p) => p.solid.maxIntoFace));
+    check(`${name}: no velocity inside the ground or a solid`, inside === 0, `max |u| inside ${inside}`);
+    check(`${name}: no velocity into any ground or solid face`, face <= 1e-6, `max into-face ${face.toExponential(2)} m/s`);
+    check(`${name}: face divergence after projection stays small`, series.every((p) => p.maxDivergence < 0.5),
+      `max ${Math.max(...series.map((p) => p.maxDivergence)).toExponential(2)} /s`);
+    const inSolid = Math.max(...series.map((p) => p.spray.inSolid));
+    check(`${name}: no live spray parcel inside the ground or a solid`, inSolid === 0 && end.liveDrops > 0,
+      `${inSolid} of up to ${Math.max(...series.map((p) => p.liveDrops))} live parcels`);
+    check(`${name}: the spray wets the ground around the source`, end.spray.wetColumns > 0 && end.spray.wetReach < 8,
+      `${end.spray.wetColumns} wet ground columns, the farthest ${end.spray.wetReach.toFixed(2)} m from the source`);
+    check(`${name}: the hose cools the air on the ground`, end.coolingAtSource > 0.5, `${end.coolingAtSource.toFixed(2)} K below ambient`);
+  }
 } finally {
   await browser.close();
   await server.close();

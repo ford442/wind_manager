@@ -329,7 +329,7 @@ These optional terms close the gaps that matter most for the downdraft story: th
 | Drop-size distribution | per water emitter: **Size distribution** (scale, shape) | `emit` (`sample_radius`, `droplets.wgsl`) | *Drop-size sorting*; volume: *Fine Rosin–Rammler mist with coalescence* |
 | Collision–coalescence | **Collision–coalescence** (E) | `coal_clear`, `coal_pair`, `coal_collide` (`coalesce.wgsl`) | *Collision–coalescence*; volume: the mist preset |
 | Canopy | **Canopy drag** (C_d, LAD) | drag in `buoyancy`, interception in `update`, `canopy_evaporate` (`apply_scatter.wgsl`) | *100 ft tree shake*, *Spray into the canopy*; volume: *Hose through the hero crown* |
-| Terrain (slice) | **Terrain** (flat, slope, hill, valley; rise) | solid mask (`src/sim/terrain.ts`, `solids.ts`) | *Katabatic drain* |
+| Terrain | slice: **Terrain** (flat, slope, hill, valley; rise); volume: the **Terrain** row under the grid (flat by default) | solid mask (slice: `src/sim/terrain.ts`, `solids.ts`; volume: `src/volume/terrain.ts`, `voxelize_terrain`) | *Katabatic drain*; volume: *Slope: hose on the hillside*, *Hill: hose aimed at the house on the hillside*, *Valley: hose by the hero tree on the far bank* |
 | Surface energy balance | **Sun-heated ground** (S; slice: sun angle, volume: the sun's elevation and azimuth) | `surface_energy` (`apply_scatter.wgsl`), insolation on the CPU (`src/physics/cellData.ts`) | *Sunny afternoon*; volume: *Sunny afternoon: sun-heated lawn vs the hose* |
 
 #### Turbulence: Smagorinsky eddy viscosity
@@ -396,7 +396,7 @@ g_v = 0.0071 · √(max(|u|, 0.1 m/s) / 0.05 m)       leaf boundary-layer conduc
 
 The semi-implicit drag slows the air through a crown however dense it is, but cannot reverse it. A caught drop's water joins the leaf film (one value per cell, kg/m³; at most what that cell's leaves hold) and the drop dies; `canopy_evaporate` dries the film into its cell with latent cooling, so a wetted crown keeps cooling the air after the spray stops. **100 ft tree shake** now runs with canopy drag on, so the outflow has to move air through the foliage rather than past a picture of it. Not modelled: the drag on the trunks' upwind wake (trunks are solid), leaf flutter feeding back on the flow, and the water that drips off (it is not tracked).
 
-#### Terrain (slice)
+#### Terrain
 
 ```
 slope:   z(x) = H · clamp((x/W − 0.1) / 0.8, 0, 1)
@@ -404,7 +404,17 @@ hill:    z(x) = H · (1 − smoothstep(|x/W − 0.5| / 0.35))
 valley:  z(x) = H · smoothstep(|x/W − 0.5| / 0.35)
 ```
 
-The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (mask value `TERRAIN_ID + 1`). The pressure solve, the walls, advection, tracers and spray therefore treat it like any solid; houses and trunks stand on it, emitters are kept above it, drops that hit it splash on the column's own ground row, and the scene draws it as earth. The four edge columns stay level, so the open side boundaries never copy from a terrain cell. There is no katabatic force: cold air on a slope is denser than the air beside it at the same height, so buoyancy and the pressure solve drain it downhill on their own. Limits: the ground is a staircase of 6 cm steps, which adds some form drag to the drainage flow; the yard volume stays flat (its glTF lawn is flat).
+The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (mask value `TERRAIN_ID + 1`). The pressure solve, the walls, advection, tracers and spray therefore treat it like any solid; houses and trunks stand on it, emitters are kept above it, drops that hit it splash on the column's own ground row, and the scene draws it as earth. The four edge columns stay level, so the open side boundaries never copy from a terrain cell. There is no katabatic force: cold air on a slope is denser than the air beside it at the same height, so buoyancy and the pressure solve drain it downhill on their own. Limits: the ground is a staircase of 6 cm steps, which adds some form drag to the drainage flow.
+
+**In the yard volume** (`src/volume/terrain.ts`) the same four profiles, with the same rise, run along the yard's 32 m length (x) and are the same at every z, so the side view is a cross-section of the yard's ground. Flat is the default, and on flat ground every terrain path is skipped: the yard is the glTF asset as authored and the solver computes exactly what it did before (`npm run parity`). One table defines the ground for every consumer: the f32 height at the centre of each (i, k) column of the current grid.
+
+- **Mask**: cell (i, j, k) is ground when its centre is at or below the column's height, `(j + ½) · h_y ≤ H(i, k)` in f32 (one rounded product and a compare, exact on both sides). The GPU pass `voxelize_terrain` (`voxelize.wgsl`) writes it after the colliders and `voxelizeGroundCpu` is its CPU twin; `check:volume` compares the two cell for cell on every grid. Ground cells take mask value 255 (id 254, above every collider id), so the ground wins where a collider reaches into it. They fill the side columns too: every profile is level within 0.1 W of both x ends (more than the three cleared edge columns on every grid), so the open boundaries copy from cells with the same ground.
+- **Solver**: the ground is a solid like a house, so the pressure solve, the walls, advection and the tracers need nothing new. The ground layer each pass reads (wet-ground evaporation, the skin, splashes, the probes) is the column's first air row above the terrain (`ground_row`, as in the slice). A drop that hits the ground lands on that row (splash and wetting, as on the floor); one that hits a house or trunk still runs down to its foot. The sun on the skin follows the smooth surface's tilt.
+- **Drawn surface**: bilinear between the column centres (`groundAt` in TypeScript, `ground_at` in `yard_bind.wgsl`), level beyond the outermost ones; for these profiles that is exactly the line through the column heights. The ground mesh, grass, dust, mist shadows, the camera and the side view's surface line all read it. The staircase's top in a column is within half a cell of it (⅙ m on the default grid); `check:volume` reads the rendered depth back and compares it with the table.
+- **The yard on the ground**: houses, trunks and their colliders are raised whole to the lowest ground under them, snapped down to a whole row of the default grid, so a house's uphill side is dug into the slope; a tree's trunk, collider, crown and sway band move together. Nodes tagged `extras.wind.ground: "follow"` (the back fence and its posts) are cut at the column-centre planes and draped, each vertex raised by the ground under it.
+- **Emitters and camera**: an emitter's height is measured from the drawn ground (and kept 5 cm above its column's ground cells). The walker's eye stays 1.7 m above the drawn surface and its body collides with houses and trunks only, at knee and chest height above the ground; the orbit eye stays 0.3 m above it; double-clicking the yard moves the source to where the view ray meets the surface.
+
+Limits: the ground is a staircase of whole cells, ⅓ m steps on the default grid (no cut cells), which adds form drag to a drainage flow; profiles vary along x only; changing the profile or rise re-places the yard and restarts the run.
 
 #### Surface energy balance (sun-heated ground)
 
@@ -428,7 +438,7 @@ with α = 0.23, f_dif = 0.15, ε = 0.95, ΔT_sky = 18 K, h_free = 5.7 W/(m²·K)
 - Clouds and the microphysics beyond collision–coalescence: condensational growth, breakup, ice; a size-dependent collision efficiency
 - RANS closures, wall-damped or dynamic Smagorinsky, backscatter
 - Transpiration, soil moisture and heat below one skin layer, cloud shading (the sky is always clear)
-- Terrain in the yard volume, sloping (cut) cells instead of a staircase, moving obstacles
+- Sloping (cut) cells instead of a staircase, terrain that varies across the yard (z) or comes from a height map, moving obstacles
 - Coriolis, large-scale weather forcing
 
 ---
@@ -439,7 +449,8 @@ The slice above is 32 m × 8 m: its "radial" outflow is a left-right density cur
 
 - **Solver**: the slice's solver (`src/solver/`, one WGSL source per stage), built for `DIM = 3` with the volume's policies (see [Solver architecture](#solver-architecture)): emit, droplet update, scatter, advect, buoyancy, boundaries, multigrid projection, all on the GPU in one command buffer per frame. `src/volume/step.ts` adds only the volume's emitter planning. Emitters are disks in the x–z plane spraying a cone (tilt + azimuth + half-angle), not infinite lines.
 - **Scene from glTF, solids from the scene**: houses, the fence, trunks and posts come from `public/models/yard.glb` (built from the shared layout by `npm run build:yard`, editable in any glTF editor). `src/gltf/gltf.ts` is a ~400-line GLB/glTF 2.0 reader (positions, normals, indices, node transforms, `extras`), not a scene graph. Nodes tagged `extras.wind.solid` are voxelized into the solver's mask by a compute pass (`voxelize.wgsl`): closed meshes by a parity ray per (i, k) column, thin shells (fence boards) by a triangle–box test. `voxelizeCpu` is the same algorithm in TypeScript; the unit tests and `check:volume` compare the two cell by cell. Changing the grid re-voxelizes; nothing about a house is hand-coded any more.
-- **Camera** (`src/volume/camera.ts`, `YardCamera`, unit-tested): *orbit* (drag orbits, right/shift-drag pans, wheel zooms) or *walk* (click the yard for pointer lock; mouse looks, `WASD`/arrows move, `Q`/`E` turn, `R`/`F` look up/down, `Shift` runs, `Esc` releases). Walking is a damped velocity at 1.6 m/s (4.2 running) with a 0.25 m body that slides along solid cells. A gamepad with the standard mapping works in both modes: left stick moves, right stick looks, triggers zoom, LB or L3 runs. The input mapping (`keyboardInput`, `gamepadInput`, dead zones) is pure and tested.
+- **Terrain** (*Terrain* and *Terrain rise* under the grid; flat by default): the slice's slope, hill and valley profiles along the yard, voxelized into the same mask as a staircase of whole cells, with the yard placed on them (see [Terrain](#terrain)).
+- **Camera** (`src/volume/camera.ts`, `YardCamera`, unit-tested): *orbit* (drag orbits, right/shift-drag pans, wheel zooms) or *walk* (click the yard for pointer lock; mouse looks, `WASD`/arrows move, `Q`/`E` turn, `R`/`F` look up/down, `Shift` runs, `Esc` releases). Walking is a damped velocity at 1.6 m/s (4.2 running) with a 0.25 m body that slides along solid cells and stands on the drawn ground. A gamepad with the standard mapping works in both modes: left stick moves, right stick looks, triggers zoom, LB or L3 runs. The input mapping (`keyboardInput`, `gamepadInput`, dead zones) is pure and tested.
 - **Lighting**: a sun at a set elevation and azimuth with a clear-sky model (`sunSky`: Kasten–Young air mass, Rayleigh-ish reddening), sky light, and shadows from a low-resolution **sun transmittance volume** (compute, half the mist resolution) that houses, trunks, crowns, droplets and haze all write into. The lawn, siding, roofs, bark and fence are procedural in the shader; wet ground darkens and glosses.
 - **Mist** (`yard_mist.wgsl`, `yard_sim.wgsl`): single-scattering raymarch over droplet extinction plus humidity haze. Droplets are splatted onto a mist grid finer than the solver's (×1, ×1.5 or ×2 by quality) as extinction (`Q_ext = 2`, σ = n·2πr²); haze follows Hänel's growth law σ₀(1 − RH)^−γ above ambient, so the cold saturated outflow is visible as a low veil. The droplet phase function is a two-lobe Henyey–Greenstein (0.88·HG(0.86) + 0.12·HG(−0.25)) plus a rainbow lobe near 138°: looking toward the sun through the spray is the bright forward glow of a real hose. The march runs at half resolution with 64 × 64 void-and-cluster **blue-noise** jitter rotated by the golden ratio each frame, is reprojected and blended into a history (neighbourhood clamp, α = 0.12), and is upsampled depth-aware onto the full-resolution frame. The thermal ramp of the first volume is still there (*View → temperature*).
 - **HDR**: everything renders into an `rgba16float` target. The canvas is `rgba16float` with `toneMapping: { mode: 'extended' }` where the browser supports it (checked with `getConfiguration()`; elsewhere it falls back to `standard`). Bloom is a mip chain (13-tap down, tent up) above a soft threshold, so only sunlit spray and the sun blooms. The output pass tonemaps with AgX (default), ACES or a plain clamp; on an HDR display the highlights above 1.0 extend into the display's headroom instead of being clipped. SDR output is dithered with the same blue noise.
@@ -460,7 +471,7 @@ The budget is about 10⁵ cells over 32 m × 8 m × 16 m (x along the yard, y up
 | 128 × 32 × 64 | 262,144 | ¼ m cubes | 56.7 MiB | pressure graph 8.00 MiB |
 | 256 × 48 × 8 | 98,304 | 125 × 167 × 2000 mm | 29.4 MiB | droplets 6.10 MiB |
 
-`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q 4 B each, the solid mask and leaf area density 4 B each (plus sunlight and ground row per floor cell), canopy water 4 B in `wet` and `accWet` each, eddy viscosity and |ω| 8 B, a coalescence slot 8 B, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each, plus a 4 B coalescence partner). The extended-physics buffers cost 3.8 MiB on the default grid and are allocated whether or not a term is on, so toggling one never reallocates.
+`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q 4 B each, the solid mask and leaf area density 4 B each (plus sunlight, ground row and ground height per floor cell), canopy water 4 B in `wet` and `accWet` each, eddy viscosity and |ω| 8 B, a coalescence slot 8 B, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each, plus a 4 B coalescence partner). The extended-physics buffers cost 3.8 MiB on the default grid and are allocated whether or not a term is on, so toggling one never reallocates.
 
 ### Where the volume differs from the slice, and why
 
@@ -480,7 +491,7 @@ Each item below was found by running the volume; the slice kept its behaviour. B
 ### Checking it
 
 ```bash
-npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings, voxelizer, glTF, camera, uniform layout (runs in CI)
+npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings, voxelizer, terrain, glTF, camera, uniform layout (runs in CI)
 npm run check:volume -- --shots shots                 # headless Chromium + WebGPU acceptance run (local)
 npm run check:volume -- --shots shots --before main   # …plus before | after images against another revision
 ```
@@ -621,11 +632,12 @@ src/
                 yard_mist, vol_scene, yard_post, voxelize
   gltf/         minimal GLB/glTF 2.0 reader and writer (no scene graph, no dependencies)
   volume/       yard volume (volume.html): grid + buffer table, params/presets, yardScene (glTF
-                asset → meshes + colliders), voxelize (GPU + CPU reference), pressure hierarchy,
+                asset → meshes + colliders), voxelize (GPU + CPU reference), terrain (ground height
+                table, CPU ground mask, placing the yard on it), pressure hierarchy,
                 fields, step, scene (renderer), yardUniform, blueNoise, camera, gestures (touch), probe,
                 tool (measure panel), tiers, harness, main
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid,
-               camera + input, glTF, voxelizer, yard uniform layout, blue noise, instruments layout + CPU twin,
+               camera + input, glTF, voxelizer, volume terrain, yard uniform layout, blue noise, instruments layout + CPU twin,
                theory, series/CSV, VTK, weather, seeds and replay)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;

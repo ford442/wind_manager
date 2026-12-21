@@ -185,6 +185,12 @@ fn fs_side(in: FullOut) -> @location(0) vec4f {
     let hatch = step(0.5, fract((world.x + world.y) / (U.h.x * 3.0)));
     col = mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch);
   }
+  // The drawn ground surface over its staircase of cells.
+  if (has(F_TERRAIN)) {
+    let px_m = U.domain.y / (r.w * min(1.0, box_aspect / aspect));
+    let d = abs(world.y - ground_at(world.xz)) / px_m;
+    col = mix(vec3f(0.72, 0.62, 0.36), col, smoothstep(0.6, 1.4, d));
+  }
   // Thin frame.
   let e = min(min(u.x, 1.0 - u.x) * r.z, min(u.y, 1.0 - u.y) * r.w);
   col = mix(vec3f(0.35, 0.45, 0.55), col, smoothstep(0.0, 1.5, e));

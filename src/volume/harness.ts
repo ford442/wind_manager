@@ -5,9 +5,16 @@ import type { VolumeParams } from './params';
 import { probeVolume, type VolumeProbe } from './probe';
 import type { VolumeGpu } from './main';
 import type { YardCamera } from './camera';
-import { spacing } from './grid';
-import { voxelizeCpu } from './voxelize';
+import { gridById, spacing } from './grid';
+import { createVoxelizer, voxelizeCpu } from './voxelize';
 import type { VolumeToolHarness } from './tool';
+import { NO_INPUT } from './camera';
+import { compileShaderModule } from '../gpu/shader';
+import { voxelizeModule } from '../shaders/modules';
+import type { TerrainKind } from '../sim/terrain';
+import {
+  VOL_TERRAIN_MASK, groundAt, groundCellRows, isGroundMask, placeYard, volumeGround, voxelizeGroundCpu,
+} from './terrain';
 
 /**
  * `?harness` API of the yard volume (`window.__wmVolume`): the page renders
@@ -34,9 +41,27 @@ export interface VolumeHarnessApi {
   camera: (pose: CameraPose) => void;
   /**
    * The GPU voxelizer's mask (what the solver uses) against the CPU
-   * reference (voxelizeCpu) for the yard's colliders on the current grid.
+   * reference (voxelizeCpu + voxelizeGroundCpu) for the yard placed on the
+   * current ground, on the current grid; and the solver's first air row per
+   * column (cell data) against the staircase's (`groundCellRows`).
    */
-  maskCheck: () => { cells: number; solid: number; mismatches: number; colliders: string[] };
+  maskCheck: () => MaskCheck;
+  /**
+   * Voxelize the yard placed on each ground on each grid with the GPU pass
+   * (a scratch mask, the live fields untouched) and compare with the CPU
+   * reference cell for cell; also how far each column's top ground cell is
+   * from the height table (at most half a cell).
+   */
+  voxelParity: (cases: readonly VoxelCase[]) => Promise<VoxelParity[]>;
+  /**
+   * The drawn ground against the height table and the GPU mask: draws the
+   * current view, reads its depth back, and at each (x, z) whose ground is
+   * visible there (not behind an object) measures the drawn height minus the
+   * table's (`groundAt`). Call after `render` with the yard view on screen.
+   */
+  groundCheck: (points: readonly [number, number][]) => Promise<GroundCheck>;
+  /** Walk forward for `seconds` (60 Hz camera steps, no rendering) from the current walk pose. */
+  walk: (seconds: number) => { x: number; z: number; eyeAboveGround: number };
   probe: () => Promise<VolumeProbe>;
   snapshot: () => Promise<string>;
   adapter: () => string;
@@ -50,6 +75,35 @@ export interface VolumeHarnessApi {
   tier: () => TierInfo | null;
   /** Probes and diagnostics (src/volume/tool.ts). */
   tool: VolumeToolHarness;
+}
+
+export interface MaskCheck {
+  cells: number;
+  solid: number;
+  ground: number;
+  mismatches: number;
+  colliders: string[];
+  columns: number;
+  groundRowMismatches: number;
+}
+export interface VoxelCase { gridId: string; terrain: TerrainKind; rise: number }
+export interface VoxelParity extends VoxelCase {
+  cells: number;
+  solid: number;
+  ground: number;
+  mismatches: number;
+  /** Largest |top of the column's ground cells − its height| (m), and half a cell for comparison. */
+  maxStairGap: number;
+  halfCell: number;
+}
+export interface GroundCheck {
+  /** Points whose ground was visible, of those asked. */
+  visible: number;
+  asked: number;
+  /** Largest |drawn − table| height (m) over the visible points. */
+  maxError: number;
+  /** Visible points whose column's ground cells in the live mask end more than half a cell from the drawn surface. */
+  maskMismatches: number;
 }
 
 export type CameraPose =
@@ -86,7 +140,9 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     bufferTable: () => volumeBufferTable(res().fields.grid, params.maxDroplets),
     applyPreset: hooks.applyPreset,
     async set(patch) {
-      const gridChanged = patch.gridId !== undefined && patch.gridId !== params.gridId;
+      const gridChanged = (patch.gridId !== undefined && patch.gridId !== params.gridId)
+        || (patch.terrain !== undefined && patch.terrain !== params.terrain)
+        || (patch.terrainRise !== undefined && patch.terrainRise !== params.terrainRise);
       const solidsChanged = patch.solidObstacles !== undefined && patch.solidObstacles !== params.solidObstacles;
       Object.assign(params, patch);
       if (gridChanged) hooks.rebuildGrid();
@@ -122,22 +178,118 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
         camera.dist = pose.dist;
       } else {
         camera.walkPos = [pose.x, camera.walkPos[1], pose.z];
+        camera.standOnGround();
         camera.walkYaw = pose.yaw;
         camera.walkPitch = pose.pitch;
         camera.walkVel = [0, 0];
       }
     },
     maskCheck() {
-      const { fields, yard } = res();
+      const { fields, placed } = res();
       const g = fields.grid;
-      const cpu = params.solidObstacles ? voxelizeCpu(yard.colliders, g, spacing(g)) : new Uint32Array(fields.n);
+      const cpu = params.solidObstacles ? voxelizeCpu(placed.colliders, g, spacing(g)) : new Uint32Array(fields.n);
+      voxelizeGroundCpu(fields.ground, cpu);
       let mismatches = 0;
       let solid = 0;
+      let ground = 0;
       for (let i = 0; i < fields.n; i++) {
         if (cpu[i] !== fields.mask[i]) mismatches++;
         if (fields.mask[i]) solid++;
+        if (isGroundMask(fields.mask[i]!)) ground++;
       }
-      return { cells: fields.n, solid, mismatches, colliders: yard.colliders.map((c) => c.name) };
+      let groundRowMismatches = 0;
+      for (let k = 0; k < g.nz; k++) for (let i = 0; i < g.nx; i++) {
+        if (fields.cellData.groundRow[k * g.nx + i] !== groundCellRows(fields.ground, i, k)) groundRowMismatches++;
+      }
+      return {
+        cells: fields.n, solid, ground, mismatches, colliders: placed.colliders.map((c) => c.name),
+        columns: g.nx * g.nz, groundRowMismatches,
+      };
+    },
+    async voxelParity(cases) {
+      const { device, yard } = res();
+      const spec = voxelizeModule();
+      const vox = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
+      const out: VoxelParity[] = [];
+      try {
+        for (const c of cases) {
+          const grid = gridById(c.gridId);
+          const h = spacing(grid);
+          const n = grid.nx * grid.ny * grid.nz;
+          const ground = volumeGround(c.terrain, c.rise, grid);
+          const placed = placeYard(yard, ground);
+          vox.setColliders(placed.colliders);
+          const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+          const solidBuf = device.createBuffer({ label: 'parity mask', size: n * 4, usage });
+          const heights = device.createBuffer({ label: 'parity ground', size: ground.heights.byteLength, usage });
+          device.queue.writeBuffer(heights, 0, ground.heights);
+          try {
+            const gpu = await vox.run(solidBuf, grid, h, true, ground.flat ? null : { heights });
+            const cpu = voxelizeGroundCpu(ground, voxelizeCpu(placed.colliders, grid, h));
+            let mismatches = 0, solid = 0, groundCells = 0, maxStairGap = 0;
+            for (let i = 0; i < n; i++) {
+              if (gpu[i] !== cpu[i]) mismatches++;
+              if (gpu[i]) solid++;
+              if (gpu[i] === VOL_TERRAIN_MASK) groundCells++;
+            }
+            if (!ground.flat) {
+              for (let k = 0; k < grid.nz; k++) for (let i = 0; i < grid.nx; i++) {
+                const H = ground.heights[k * grid.nx + i]!;
+                const rows = groundCellRows(ground, i, k);
+                maxStairGap = Math.max(maxStairGap, Math.abs(rows * h[1] - H));
+              }
+            }
+            out.push({ ...c, cells: n, solid, ground: groundCells, mismatches, maxStairGap, halfCell: h[1] / 2 });
+          } finally {
+            solidBuf.destroy();
+            heights.destroy();
+          }
+        }
+      } finally {
+        vox.destroy();
+      }
+      return out;
+    },
+    async groundCheck(points) {
+      const r = res();
+      const depth = await r.renderer.readDepth();
+      if (!depth) throw new Error('groundCheck: no yard view on screen');
+      const f = r.fields;
+      const g = f.grid;
+      const [hx, hy, hz] = spacing(g);
+      const { viewProj, invViewProj } = camera.viewProj(depth.width / depth.height);
+      const xf = (m: Float32Array, v: readonly number[]) =>
+        [0, 1, 2, 3].map((row) => v.reduce((s, vc, c) => s + m[c * 4 + row]! * vc, 0));
+      let visible = 0, maxError = 0, maskMismatches = 0;
+      for (const [x, z] of points) {
+        const P = [x, groundAt(f.ground, x, z), z];
+        const clip = xf(viewProj, [...P, 1]);
+        if (clip[3]! <= 0) continue;
+        const px = Math.floor(((clip[0]! / clip[3]! + 1) / 2) * depth.width);
+        const py = Math.floor(((1 - clip[1]! / clip[3]!) / 2) * depth.height);
+        if (px < 0 || py < 0 || px >= depth.width || py >= depth.height) continue;
+        const d = depth.data[py * depth.width + px]!;
+        if (d >= 1) continue;
+        const ndc = [((px + 0.5) / depth.width) * 2 - 1, 1 - ((py + 0.5) / depth.height) * 2, d, 1];
+        const w = xf(invViewProj, ndc);
+        const Q = [w[0]! / w[3]!, w[1]! / w[3]!, w[2]! / w[3]!];
+        // Behind an object: the pixel shows something else than the ground there.
+        if (Math.hypot(Q[0]! - P[0]!, Q[1]! - P[1]!, Q[2]! - P[2]!) > 0.3) continue;
+        visible++;
+        maxError = Math.max(maxError, Math.abs(Q[1]! - groundAt(f.ground, Q[0]!, Q[2]!)));
+        const i = Math.max(0, Math.min(g.nx - 1, Math.floor(Q[0]! / hx)));
+        const k = Math.max(0, Math.min(g.nz - 1, Math.floor(Q[2]! / hz)));
+        let rows = 0;
+        while (rows < g.ny && isGroundMask(f.mask[(k * g.ny + rows) * g.nx + i]!)) rows++;
+        if (Math.abs(rows * hy - f.ground.heights[k * g.nx + i]!) > hy / 2 + 1e-6) maskMismatches++;
+      }
+      return { visible, asked: points.length, maxError, maskMismatches };
+    },
+    walk(seconds) {
+      const dt = 1 / 60;
+      for (let t = 0; t < seconds; t += dt) camera.update({ ...NO_INPUT, forward: 1 }, dt);
+      const [x, y, z] = camera.walkPos;
+      return { x, z, eyeAboveGround: y - camera.groundY(x, z) };
     },
     probe: () => {
       const r = res();

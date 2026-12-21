@@ -170,8 +170,9 @@ fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, m
 // lands thousands of drops per second on a few cells: vaporizing them on
 // impact cools the ground without bound.
 
-// Splash momentum into the fluid floor cells and wetness on the floor slots,
-// interpolated along the lateral axes.
+// Splash momentum into each column's lowest air cell (row 0 on flat ground,
+// the first row above the terrain) when it is fluid, and wetness on the floor
+// slots, interpolated along the lateral axes.
 fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
   let n = grid_n();
   let st = stencil_at(pos, cell_h(), n);
@@ -180,7 +181,7 @@ fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
     let w = lateral_weight(st, c);
     if (w <= 0.0) { continue; }
     var g = corner(st, c);
-    g.y = 0;
+    g.y = ground_row(floor_slot(g, n));
     let k = cell_idx(g, n);
     if (solid[k] == 0u) {
       deposit(k, w, 0.0, 0.0, splash);
@@ -374,8 +375,8 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  // Solid contact (house or trunk). The midpoint is tested too so a fast drop
-  // cannot skip a thin trunk in one substep.
+  // Solid contact (house, trunk or terrain). The midpoint is tested too so a
+  // fast drop cannot skip a thin trunk in one substep.
   let mid = 0.5 * (pos + pos_new);
   let hit_mid = solid_at(mid);
   var hit = hit_mid;
@@ -390,8 +391,15 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
     if (SPLASH_VAPORIZES) {
       vaporize_on_wall(last_fluid, hit_at, hit, vel_new, m_liquid, mcell, wet_amt);
     } else if (m_liquid > 1.0e-15) {
-      // The water runs down the wall and wets the ground at its foot.
-      wet_ground(last_fluid, VecN(0.0), wet_amt);
+      if (is_ground_id(hit)) {
+        // Terrain: the drop has landed on the ground (as on the floor below).
+        var horiz = vel_new;
+        horiz.y = 0.0;
+        wet_ground(last_fluid, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt);
+      } else {
+        // The water runs down the wall and wets the ground at its foot.
+        wet_ground(last_fluid, VecN(0.0), wet_amt);
+      }
     }
     kill_drop(&d);
     drops[di] = d;

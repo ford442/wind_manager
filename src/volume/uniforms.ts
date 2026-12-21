@@ -69,6 +69,8 @@ export interface VolEmitterDispatch {
   slot: number;
   /** Real drops per parcel (water: `dropsPerParcel / parcelScale`; air: 1). */
   mult: number;
+  /** World height (m) of the nozzle (src/volume/terrain.ts `emitterWorldY`); default `emitter.y`. */
+  y?: number;
 }
 
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -96,7 +98,7 @@ export function packVolEmitter(w: UniformWriter, base: number, d: VolEmitterDisp
   const L = VOL_EMITTER_LAYOUT;
   const e = d.emitter;
   w.f32(base + L.pos, e.x);
-  w.f32(base + L.pos + 4, e.y);
+  w.f32(base + L.pos + 4, d.y ?? e.y);
   w.f32(base + L.pos + 8, e.z);
   w.f32(base + L.size, e.size);
   w.f32(base + L.angle, rad(e.angleDeg));

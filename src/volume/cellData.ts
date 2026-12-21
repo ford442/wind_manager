@@ -1,10 +1,13 @@
 import {
   absorbedSunlight,
+  groundRows,
   skinInit,
   type CellData,
   type CellGrid,
+  type GroundSurface,
   type Sun,
 } from '../physics/cellData';
+import { VOL_TERRAIN_MASK, groundAt, groundNormal, type VolumeGround } from './terrain';
 import type { VolumeGrid } from './grid';
 import { spacing } from './grid';
 import type { VolumeParams } from './params';
@@ -12,9 +15,10 @@ import { sunSky } from './yardUniform';
 
 /**
  * The yard volume's static cell data (src/physics/cellData.ts): the glTF
- * trees' crowns as leaf area density and sunlight on the lawn from the yard's
- * sun (the one the renderer lights the scene with). No terrain in the volume:
- * every ground row is 0.
+ * trees' crowns as leaf area density, the first air row of every column (0 on
+ * flat ground, above the voxelized terrain otherwise) and sunlight on the lawn
+ * from the yard's sun (the one the renderer lights the scene with), on the
+ * slope of the drawn ground surface (src/volume/terrain.ts).
  */
 
 /** A crown: centre and radius (m), from the yard asset's trees. */
@@ -53,15 +57,26 @@ export function volumeSun(p: VolumeParams): Sun {
   return { dir: sunSky(p.sunElevationDeg, p.sunAzimuthDeg).dir, flux: p.sunFlux };
 }
 
-export function volumeCellData(p: VolumeParams, g: VolumeGrid, mask: Uint32Array, crowns: readonly VolCrown[]): CellData {
+export function volumeCellData(
+  p: VolumeParams, g: VolumeGrid, mask: Uint32Array, crowns: readonly VolCrown[], ground: VolumeGround | null = null,
+): CellData {
   const grid = volumeCellGrid(g);
   const lad = volumeLad(g, mask, crowns, p.canopyLad);
-  const groundRow = new Uint32Array(g.nx * g.nz);
+  const terrain = ground && !ground.flat ? ground : null;
+  const groundRow = groundRows(grid, mask, terrain ? VOL_TERRAIN_MASK : null);
   // Only `surface_energy` reads the sunlight: without it, skip the march (the
   // renderer's sun sliders then cost nothing here).
-  const sw = p.surfaceEnergy
-    ? absorbedSunlight(grid, mask, lad, groundRow, volumeSun(p))
-    : new Float32Array(groundRow.length);
+  let sw: Float32Array<ArrayBuffer>;
+  if (!p.surfaceEnergy) {
+    sw = new Float32Array(groundRow.length);
+  } else if (!terrain) {
+    sw = absorbedSunlight(grid, mask, lad, groundRow, volumeSun(p));
+  } else {
+    const surface: GroundSurface = { value: VOL_TERRAIN_MASK, height: (pos) => groundAt(terrain, pos[0]!, pos[2]!) };
+    sw = absorbedSunlight(
+      grid, mask, lad, groundRow, volumeSun(p), (f) => groundNormal(terrain, f % g.nx, Math.floor(f / g.nx)), surface,
+    );
+  }
   return { lad, sw, groundRow };
 }
 
