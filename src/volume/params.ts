@@ -8,15 +8,18 @@ import type { Quality } from './yardUniform';
 import { DEFAULT_SEED } from '../sim/seed';
 import type { Tier } from '../gpu/tiers';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
+import type { TerrainKind } from '../sim/terrain';
 
 export { MAX_EMITTERS };
 
 export type VolumeEmitterType = 'water' | 'air';
 
 /**
- * A source in the yard: a horizontal disk of radius `size` (m) at (x, y, z),
- * spraying a cone of half-angle `spreadDeg` around a direction tilted
- * `angleDeg` from vertical toward `azimuthDeg` (0 = +x, 90 = +z).
+ * A source in the yard: a horizontal disk of radius `size` (m) at (x, z),
+ * `y` above the ground there (src/volume/terrain.ts `emitterWorldY`; on flat
+ * ground `y` is the world height), spraying a cone of half-angle `spreadDeg`
+ * around a direction tilted `angleDeg` from vertical toward `azimuthDeg`
+ * (0 = +x, 90 = +z).
  */
 export interface VolumeEmitter {
   type: VolumeEmitterType;
@@ -53,6 +56,12 @@ export type { Quality };
 /** The shared physics (src/physics/params.ts) plus the yard's grid, sources and view. */
 export interface VolumeParams extends PhysicsParams {
   gridId: string;
+  /**
+   * Ground profile (the slice's, src/sim/terrain.ts, along x) and its total
+   * rise (m). A change re-voxelizes and resets like a grid change.
+   */
+  terrain: TerrainKind;
+  terrainRise: number;
   maxDroplets: number;
   /**
    * Device quality tier (src/volume/tiers.ts): sets `maxDroplets`,
@@ -156,6 +165,8 @@ export function defaultVolumeParams(): VolumeParams {
   return {
     ...physicsDefaults('volume'),
     gridId: DEFAULT_VOLUME_GRID,
+    terrain: 'flat',
+    terrainRise: 1.5,
     maxDroplets: VOLUME_MAX_DROPLETS,
     tier: 'high',
     parcelScale: 1,
@@ -202,7 +213,7 @@ export function volumeQAmb(p: VolumeParams): number {
   return ambientHumidity(p);
 }
 
-/** Keep a source inside the yard and above the floor. */
+/** Keep a source inside the yard and above the ground. */
 export function clampVolumeEmitter(em: VolumeEmitter): void {
   const m = 0.4;
   em.x = Math.max(m, Math.min(VOLUME_DOMAIN.w - m, em.x));
@@ -223,14 +234,18 @@ export interface VolumePreset {
 }
 
 /**
- * Hot, dry afternoon (the slice's "strong vertical hose" air). Every
- * extended-physics term is reset to its default (off) unless `extended` sets it.
+ * Hot, dry afternoon (the slice's "strong vertical hose" air) on flat ground.
+ * Every extended-physics term is reset to its default (off) unless `extended`
+ * sets it; `ground` sets the terrain.
  */
 const base = (
   p: VolumeParams, emitters: VolumeEmitter[], latentOn = true,
   extended: Partial<Pick<PhysicsParams, ExtendedPhysicsKey>> = {},
+  ground: { terrain: TerrainKind; rise: number } = { terrain: 'flat', rise: 1.5 },
 ): void => {
   p.emitters = emitters;
+  p.terrain = ground.terrain;
+  p.terrainRise = ground.rise;
   p.latentOn = latentOn;
   p.tAmb = 32;
   p.rhAmb = 18;
@@ -309,6 +324,29 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
     apply: (p) => base(p, [waterEmitter(defaultHose().x, VOLUME_DOMAIN.d * 0.5, {
       rMinUm: 10, rMaxUm: 900, dist: 'rosin-rammler', dScaleUm: 120, dShape: 1.8, spreadDeg: 15,
     })], true, { coalescence: true, coalescenceEff: 1 }),
+  },
+  // --- Terrain (src/volume/terrain.ts): the slice's profiles across the yard. ---
+  {
+    id: 'slope-hose',
+    label: 'Slope: hose on the hillside (katabatic drain)',
+    // The ground rises 2 m toward +x; the hose stands halfway up, so the
+    // cooled air drains downhill (−x) farther than it climbs.
+    apply: (p) => base(p, [waterEmitter(VOLUME_DOMAIN.w * 0.55, VOLUME_DOMAIN.d * 0.5)], true, {}, { terrain: 'slope', rise: 2 }),
+  },
+  {
+    id: 'hill-house-spray',
+    label: 'Hill: hose aimed at the house on the hillside',
+    apply: (p) => {
+      const h = LAYOUT.houses[0];
+      const hx = h.xFrac * VOLUME_DOMAIN.w;
+      const hz = h.zFrac * VOLUME_DOMAIN.d;
+      base(p, [waterEmitter(hx - 2.2, hz, { angleDeg: 35, azimuthDeg: 0 })], true, {}, { terrain: 'hill', rise: 2.5 });
+    },
+  },
+  {
+    id: 'valley-hose',
+    label: 'Valley: hose by the hero tree on the far bank',
+    apply: (p) => base(p, [defaultHose()], true, {}, { terrain: 'valley', rise: 1.5 }),
   },
 ];
 

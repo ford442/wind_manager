@@ -12,6 +12,7 @@ import { VOLUME_DOMAIN, spacing, type VolumeGrid } from './grid';
 import type { VolumeParams } from './params';
 import type { YardCamera } from './camera';
 import { MAX_TREES, MESH_VERTEX_BYTES, packYardMeshes, type YardScene } from './yardScene';
+import { emitterWorldY } from './terrain';
 import {
   QUALITY, YARD_FLAGS, YARD_LAYOUT, bladeCount, mistDims, sunSky, type QualityTier,
 } from './yardUniform';
@@ -42,6 +43,10 @@ export interface YardRenderer {
   draw: (args: DrawArgs) => void;
   /** Tree sway (4 floats per tree: trunk x, z, crown x, z); the probe reads the hero tree's. */
   state: GPUBuffer;
+  /** Draw this yard from now on (the asset placed on new terrain, src/volume/terrain.ts). */
+  setYard: (yard: YardScene) => void;
+  /** Harness: the last frame's depth (yard view), row by row; null before a yard view was drawn. */
+  readDepth: () => Promise<{ width: number; height: number; data: Float32Array } | null>;
   destroy: () => void;
 }
 
@@ -90,21 +95,21 @@ type PostEntry = (typeof YARD_POST_ENTRIES)[number];
  */
 const USES = {
   bake: [0, 20, 21, 32, 33, 34, 35, 36],
-  tree_sway_update: [0, 1, 2, 7, 24],
-  grass_update: [0, 1, 2, 25],
-  particles_update: [0, 1, 2, 3, 26],
+  tree_sway_update: [0, 1, 2, 7, 19, 24],
+  grass_update: [0, 1, 2, 19, 25],
+  particles_update: [0, 1, 2, 3, 19, 26],
   splat_drops: [0, 17, 27],
   splat_dust: [0, 16, 27],
   mist_resolve: [0, 1, 3, 22, 28],
-  sun_volume: [0, 1, 3, 4, 7, 8, 23],
+  sun_volume: [0, 1, 3, 4, 7, 8, 19, 23],
   mist_march: [0, 1, 2, 4, 5, 6, 9, 29, 30],
   mist_temporal: [0, 1, 10, 11, 12, 31],
   sky: [0],
-  ground: [0, 1, 3, 5, 15],
-  mesh: [0, 1, 5, 7, 8, 18],
+  ground: [0, 1, 3, 5, 15, 19],
+  mesh: [0, 1, 5, 7, 8, 18, 19],
   blobs: [0, 1, 5, 7, 8],
   leaves: [0, 1, 2, 5, 7, 8],
-  grass: [0, 1, 3, 5, 15],
+  grass: [0, 1, 3, 5, 15, 19],
   composite: [0, 9, 11, 12],
   drops: [0, 1, 5, 17],
   tracers: [0, 16],
@@ -112,7 +117,7 @@ const USES = {
   down: [1, 14],
   up: [1, 14],
   output: [0, 1, 6, 13, 14],
-  side: [0, 1, 2, 3],
+  side: [0, 1, 2, 3, 19],
 } as const satisfies Record<string, readonly number[]>;
 type PipeName = keyof typeof USES;
 
@@ -136,7 +141,11 @@ const LAWN: [number, number, number] = [0.06, 0.12, 0.032];
 
 type Res = GPUBuffer | GPUTextureView | GPUSampler;
 
-export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextureFormat, yard: YardScene): Promise<YardRenderer> {
+/** Vertices of the ground draw: one quad on flat ground, the terrain's node grid otherwise (vol_scene.wgsl `vs_ground`). */
+export const groundVertices = (g: VolumeGrid, terrain: boolean): number => (terrain ? (g.nx + 3) * (g.nz + 3) * 6 : 6);
+
+export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextureFormat, initialYard: YardScene): Promise<YardRenderer> {
+  let yard = initialYard;
   const specs = [yardSimModule(), yardMistModule(), volumeSceneModule(), yardPostModule()];
   const [simMod, mistMod, sceneMod, postMod] = await Promise.all(
     specs.map((s) => compileShaderModule(device, s.name, s.parts)),
@@ -221,20 +230,34 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
   const uniform = buffer('yard uniform', YARD_LAYOUT.BYTE_LENGTH, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
   const state = buffer('yard tree state', MAX_TREES * STATE_PER_TREE * 4, STORAGE | GPUBufferUsage.COPY_SRC);
   const treeBuf = buffer('yard trees', MAX_TREES * TREE_BYTES, STORAGE);
-  const trees = new Float32Array(MAX_TREES * TREE_BYTES / 4);
-  yard.trees.forEach((t, i) => trees.set([
-    ...t.crown, t.crownRadius, t.trunkTau, t.foliageTau, t.windAmp, t.phase, t.height, t.depth, t.trunkRadius, 0,
-  ], i * TREE_BYTES / 4));
-  device.queue.writeBuffer(treeBuf, 0, trees);
+  const writeTrees = () => {
+    const trees = new Float32Array(MAX_TREES * TREE_BYTES / 4);
+    yard.trees.forEach((t, i) => trees.set([
+      ...t.crown, t.crownRadius, t.trunkTau, t.foliageTau, t.windAmp, t.phase, t.height, t.depth, t.trunkRadius, t.base,
+    ], i * TREE_BYTES / 4));
+    device.queue.writeBuffer(treeBuf, 0, trees);
+  };
+  writeTrees();
 
-  const meshes = packYardMeshes(yard.objects);
-  const indexCount = meshes.indices.length;
-  const vbo = buffer('yard mesh vertices', meshes.vertices.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
-  const ibo = buffer('yard mesh indices', meshes.indices.byteLength, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
-  const rows = buffer('yard mesh rows', meshes.table.byteLength, STORAGE);
-  device.queue.writeBuffer(vbo, 0, meshes.vertices);
-  device.queue.writeBuffer(ibo, 0, meshes.indices);
-  device.queue.writeBuffer(rows, 0, meshes.table);
+  // The meshes: rebuilt when the yard is placed on other ground (setYard).
+  interface Meshes { vbo: GPUBuffer; ibo: GPUBuffer; rows: GPUBuffer; indexCount: number }
+  const uploadMeshes = (): Meshes => {
+    const meshes = packYardMeshes(yard.objects);
+    const mk = (label: string, size: number, usage: number) =>
+      device.createBuffer({ label, size: Math.max(16, Math.ceil(size / 4) * 4), usage });
+    const m: Meshes = {
+      vbo: mk('yard mesh vertices', meshes.vertices.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST),
+      ibo: mk('yard mesh indices', meshes.indices.byteLength, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST),
+      rows: mk('yard mesh rows', meshes.table.byteLength, STORAGE),
+      indexCount: meshes.indices.length,
+    };
+    device.queue.writeBuffer(m.vbo, 0, meshes.vertices);
+    device.queue.writeBuffer(m.ibo, 0, meshes.indices);
+    device.queue.writeBuffer(m.rows, 0, meshes.table);
+    return m;
+  };
+  let mesh = uploadMeshes();
+  const destroyMeshes = (m: Meshes) => { m.vbo.destroy(); m.ibo.destroy(); m.rows.destroy(); };
 
   const noise = device.createTexture({
     label: 'yard blue noise', size: [BLUE_NOISE_SIZE, BLUE_NOISE_SIZE], format: 'r8unorm',
@@ -298,7 +321,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
 
   interface Screen {
     w: number; h: number; hw: number; hh: number; levels: number;
-    hdr: GPUTextureView; depth: GPUTextureView;
+    hdr: GPUTextureView; depth: GPUTextureView; depthTex: GPUTexture;
     marchA: GPUTextureView; marchB: GPUTextureView; history: [GPUTextureView, GPUTextureView];
     bloom: GPUTextureView[];
     all: GPUTexture[];
@@ -319,10 +342,13 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     const hh = Math.max(1, Math.ceil(h / 2));
     const mips = Math.max(1, Math.min(levels, Math.floor(Math.log2(Math.min(hw, hh))) - 1));
     const bloomTex = tex('yard bloom', [hw, hh], HDR, RT, mips);
+    // COPY_SRC: the harness reads the depth back (readDepth).
+    const depthTex = tex('yard depth', [w, h], DEPTH, RT | GPUTextureUsage.COPY_SRC);
     scr = {
       w, h, hw, hh, levels,
       hdr: tex('yard hdr', [w, h], HDR, RT).createView(),
-      depth: tex('yard depth', [w, h], DEPTH, RT).createView(),
+      depth: depthTex.createView(),
+      depthTex,
       marchA: tex('yard march radiance', [hw, hh], HDR, ST).createView(),
       marchB: tex('yard march depth', [hw, hh], HDR, ST).createView(),
       history: [tex('yard mist history 0', [hw, hh], HDR, ST).createView(), tex('yard mist history 1', [hw, hh], HDR, ST).createView()],
@@ -432,7 +458,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       ? [eye[0] + (fwd[0] / fl) * tier.grassRadius * 0.45, eye[2] + (fwd[2] / fl) * tier.grassRadius * 0.45]
       : [(a.camera.target[0] + eye[0]) / 2, (a.camera.target[2] + eye[2]) / 2];
     f32(L.grass, [centre[0]!, centre[1]!, tier.grassSpacing, tier.grassRadius]);
-    ems.forEach((em, i) => f32(L.emitters + i * 16, [em.x, em.y, em.z, em.type === 'air' ? 1 : 0]));
+    ems.forEach((em, i) => f32(L.emitters + i * 16, [em.x, emitterWorldY(a.fields.ground, em), em.z, em.type === 'air' ? 1 : 0]));
 
     // The march draws the mist and the dust: either one needs it.
     const march = p.showVolume || dust > 0;
@@ -446,6 +472,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     if (dust) flags |= YARD_FLAGS.dust;
     if (historyValid) flags |= YARD_FLAGS.history;
     if (viewPrefs.palette === 'cvd') flags |= YARD_FLAGS.cvd;
+    if (!a.fields.ground.flat) flags |= YARD_FLAGS.terrain;
     writer.u32(L.flags, flags);
     device.queue.writeBuffer(uniform, 0, writer.buffer);
     return { flags, blades, tracers, dust, march };
@@ -487,7 +514,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
         case 15: case 25: return v.grass;
         case 16: case 26: return v.particles;
         case 17: return f.drops;
-        case 18: return rows;
+        case 18: return mesh.rows;
+        case 19: return f.groundHeights;
         case 27: case 28: return v.acc;
         case 31: return writeHistory!;
         case 32: return f.vel0;
@@ -550,12 +578,12 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       pass.draw(verts, instances);
     };
     drawWith(opaque, 'sky', 3);
-    drawWith(opaque, 'ground', 6);
+    drawWith(opaque, 'ground', groundVertices(f.grid, !f.ground.flat));
     opaque.setPipeline(pipes.mesh);
     opaque.setBindGroup(0, group('mesh', base));
-    opaque.setVertexBuffer(0, vbo);
-    opaque.setIndexBuffer(ibo, 'uint32');
-    opaque.drawIndexed(indexCount);
+    opaque.setVertexBuffer(0, mesh.vbo);
+    opaque.setIndexBuffer(mesh.ibo, 'uint32');
+    opaque.drawIndexed(mesh.indexCount);
     drawWith(opaque, 'blobs', 6, MAX_TREES * CROWN_BLOBS + MAX_EMITTERS);
     if (p.showLeaves) drawWith(opaque, 'leaves', 6, yard.trees.length * tier.leavesPerTree);
     if (u.blades) drawWith(opaque, 'grass', BLADE_VERTS, u.blades);
@@ -642,7 +670,35 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     state,
     reset,
     draw,
+    setYard(next) {
+      if (next === yard) return;
+      yard = next;
+      writeTrees();
+      destroyMeshes(mesh);
+      mesh = uploadMeshes();
+      groups.clear();
+      historyValid = false;
+    },
+    async readDepth() {
+      if (!scr) return null;
+      const { w, h, depthTex } = scr;
+      const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+      const staging = device.createBuffer({ label: 'yard depth readback', size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = device.createCommandEncoder({ label: 'yard depth readback' });
+      enc.copyTextureToBuffer({ texture: depthTex, aspect: 'depth-only' }, { buffer: staging, bytesPerRow }, [w, h]);
+      device.queue.submit([enc.finish()]);
+      try {
+        await staging.mapAsync(GPUMapMode.READ);
+        const src = new Float32Array(staging.getMappedRange());
+        const data = new Float32Array(w * h);
+        for (let y = 0; y < h; y++) data.set(src.subarray((y * bytesPerRow) / 4, (y * bytesPerRow) / 4 + w), y * w);
+        return { width: w, height: h, data };
+      } finally {
+        staging.destroy();
+      }
+    },
     destroy() {
+      destroyMeshes(mesh);
       for (const r of owned) r.destroy();
       vol?.all.forEach((r) => r.destroy());
       scr?.all.forEach((t) => t.destroy());

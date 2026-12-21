@@ -112,6 +112,7 @@ export function volumeBufferTable(g: VolumeGrid, maxDroplets = VOLUME_MAX_DROPLE
     row('wet', floor + n + (1 + soilPlanes) * floor, VOL_BYTES.scalar),
     // The same up to the skin plane, whose slots gather the water reaching the soil.
     row('accWet', floor + n + floor, VOL_BYTES.scalar),
+    row('ground heights', floor, VOL_BYTES.scalar),
     row('turb (eddy viscosity)', n, VOL_BYTES.turb),
     row('coalescence cells', n, VOL_BYTES.coalCell),
     row('droplets', maxDroplets, VOL_BYTES.droplet),

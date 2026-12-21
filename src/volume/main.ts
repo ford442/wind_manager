@@ -19,7 +19,9 @@ import {
 } from './params';
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
 import { YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
-import { createVoxelizer, type Voxelizer } from './voxelize';
+import { createVoxelizer, type VoxelGround, type Voxelizer } from './voxelize';
+import { groundAt, isGroundMask, placeYard, volumeGround } from './terrain';
+import { TERRAIN_KINDS, TERRAIN_LABEL, isTerrainKind } from '../sim/terrain';
 import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
@@ -58,7 +60,9 @@ export interface VolumeGpu {
   renderer: YardRenderer;
   probe: ProbeBuffers;
   voxelizer: Voxelizer;
+  /** The yard as the asset describes it, and placed on the current ground (src/volume/terrain.ts). */
   yard: YardScene;
+  placed: YardScene;
   /** Probes and diagnostics (src/volume/tool.ts). */
   instruments: Instruments;
 }
@@ -76,18 +80,24 @@ function yardOnce(): Promise<YardScene> {
 async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, params: VolumeParams): Promise<VolumeGpu> {
   const yard = await yardOnce();
   for (const w of yard.warnings) console.warn(`[yard asset] ${w}`);
+  const ground = volumeGround(params.terrain, params.terrainRise, gridById(params.gridId));
+  const placed = placeYard(yard, ground);
   const spec = voxelizeModule();
-  const voxelizer = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
-  const fields = createVolumeFields(device, params, yardCrowns(yard));
-  fields.setMask(device.queue, await voxelizer.run(fields.solid, fields.grid, spacing(fields.grid), params.solidObstacles));
+  const voxelizer = await createVoxelizer(device, placed.colliders, await compileShaderModule(device, spec.name, spec.parts));
+  const fields = createVolumeFields(device, params, yardCrowns(placed), ground);
+  fields.setMask(device.queue, await voxelizer.run(fields.solid, fields.grid, spacing(fields.grid), params.solidObstacles, voxelGround(fields)));
   const instruments = await createVolumeInstruments(device);
   instruments.allocate(fields);
   const sim = await createVolumeSim(device, fields, () => instruments.budget);
   instruments.setFields(fields, sim.params);
-  const renderer = await createYardRenderer(device, format, yard);
+  const renderer = await createYardRenderer(device, format, placed);
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
-  return { device, fields, sim, renderer, probe, voxelizer, yard, instruments };
+  return { device, fields, sim, renderer, probe, voxelizer, yard, placed, instruments };
 }
+
+/** The ground the voxelizer adds to the mask (none on flat ground). */
+export const voxelGround = (f: VolumeFields): VoxelGround | null =>
+  (f.ground.flat ? null : { heights: f.groundHeights });
 
 /** The yard trees' crowns, as leaf area for the canopy terms. */
 const yardCrowns = (yard: YardScene): VolCrown[] =>
@@ -128,6 +138,7 @@ function main(): void {
       // A new device starts from t = 0 with the current parameters.
       probe = null;
       tool.bind(r);
+      camera.standOnGround();
       reset();
       renderBufferTable();
       syncUi();
@@ -182,7 +193,7 @@ function main(): void {
     const r = app.resources;
     if (!r) return Promise.resolve();
     const f = r.fields;
-    const job = r.voxelizer.run(f.solid, f.grid, spacing(f.grid), params.solidObstacles).then((mask) => {
+    const job = r.voxelizer.run(f.solid, f.grid, spacing(f.grid), params.solidObstacles, voxelGround(f)).then((mask) => {
       if (app.resources === r && r.fields === f) f.setMask(r.device.queue, mask);
     });
     solidsJob = job;
@@ -194,7 +205,8 @@ function main(): void {
     return job;
   }
 
-  // Walking collides with the voxelized mask.
+  // Walking collides with the voxelized solids; it stands on the drawn ground
+  // (the terrain's cells are what the surface approximates, not walls).
   camera.blocked = (x, y, z) => {
     const f = app.resources?.fields;
     if (!f) return false;
@@ -202,22 +214,42 @@ function main(): void {
     const [hx, hy, hz] = spacing(g);
     const i = Math.floor(x / hx), j = Math.floor(y / hy), k = Math.floor(z / hz);
     if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) return false;
-    return f.mask[(k * g.ny + j) * g.nx + i] !== 0;
+    const m = f.mask[(k * g.ny + j) * g.nx + i]!;
+    return m !== 0 && !isGroundMask(m);
+  };
+  camera.ground = (x, z) => {
+    const f = app.resources?.fields;
+    return f ? groundAt(f.ground, x, z) : 0;
   };
 
-  /** Reallocate the grid buffers for `params.gridId`; false (and nothing changed) if they do not fit. */
+  /** True when the buffers were built for another grid or ground than `params` asks for. */
+  const worldChanged = (f: VolumeFields): boolean =>
+    f.grid.id !== params.gridId
+    || f.ground.kind !== volumeGround(params.terrain, params.terrainRise, f.grid).kind
+    || f.ground.rise !== volumeGround(params.terrain, params.terrainRise, f.grid).rise;
+
+  /**
+   * Reallocate the grid buffers for `params.gridId` and place the yard on
+   * `params.terrain`; false (and nothing changed) if they do not fit.
+   */
   function rebuildGrid(): boolean {
     const r = app.resources;
     if (!r) return true; // the next build uses the new grid
-    const table = volumeBufferTable(gridById(params.gridId), params.maxDroplets);
+    const grid = gridById(params.gridId);
+    const table = volumeBufferTable(grid, params.maxDroplets);
     const problem = checkVolumeBuffers(table, r.device.limits);
     if (problem) {
       alert(`${problem.row.name} needs ${formatBytes(problem.row.bytes)}; this device allows ${formatBytes(problem.available)} (${problem.limit}).`);
       return false;
     }
+    const ground = volumeGround(params.terrain, params.terrainRise, grid);
+    r.placed = placeYard(r.yard, ground);
+    r.voxelizer.setColliders(r.placed.colliders);
+    r.renderer.setYard(r.placed);
     r.fields.destroy();
     r.probe.destroy();
-    r.fields = createVolumeFields(r.device, params, yardCrowns(r.yard));
+    r.fields = createVolumeFields(r.device, params, yardCrowns(r.placed), ground);
+    camera.standOnGround();
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
     r.instruments.setFields(r.fields, r.sim.params);
     r.sim.setFields(r.fields);
@@ -407,10 +439,10 @@ function main(): void {
     const ndcX = ((px - vp[0]) / vp[2]) * 2 - 1;
     const ndcY = 1 - ((py - vp[1]) / vp[3]) * 2;
     const ray = camera.ray(ndcX, ndcY, vp[2] / vp[3]);
-    if (ray.d[1] >= -1e-3) return;
-    const t = -ray.o[1] / ray.d[1];
-    em.x = ray.o[0] + ray.d[0] * t;
-    em.z = ray.o[2] + ray.d[2] * t;
+    const hit = camera.groundHit(ray);
+    if (!hit) return;
+    em.x = hit[0];
+    em.z = hit[2];
     clampVolumeEmitter(em);
     params.sideZ = em.z;
     syncUi();
@@ -427,8 +459,18 @@ function main(): void {
   function applyPreset(id: string): void {
     VOLUME_PRESETS.find((p) => p.id === id)?.apply(params);
     selected = 0;
-    reset();
+    // A preset on other ground re-places the yard (rebuildGrid resets).
+    const f = app.resources?.fields;
+    if (!f || !worldChanged(f) || !rebuildGrid()) reset();
     syncUi();
+  }
+
+  const terrainSel = $<HTMLSelectElement>('terrain');
+  for (const k of TERRAIN_KINDS) terrainSel.add(new Option(TERRAIN_LABEL[k], k));
+  /** Re-place the yard on the selected ground (re-voxelize, restart). */
+  function changeTerrain(): void {
+    const f = app.resources?.fields;
+    if (f && worldChanged(f)) rebuildGrid();
   }
 
   const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
@@ -462,6 +504,15 @@ function main(): void {
       params.gridId = v;
       if (!rebuildGrid()) params.gridId = prev;
     }),
+    bindSelect('terrain', () => params.terrain, (v) => {
+      if (isTerrainKind(v)) params.terrain = v;
+      changeTerrain();
+    }),
+    bindRange('terrain-rise', () => params.terrainRise, (v) => {
+      params.terrainRise = v;
+      changeTerrain();
+    }, (v) => `${v.toFixed(2)} m`),
+    () => { $<HTMLInputElement>('terrain-rise').disabled = params.terrain === 'flat'; },
     bindSelect('view-mode', () => params.viewMode, (v) => { params.viewMode = v; }),
     bindSelect('camera-mode', () => camera.mode, (v) => {
       camera.mode = v;
@@ -487,7 +538,7 @@ function main(): void {
     bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
     bindSelect('side-field', () => params.sideField, (v) => { params.sideField = v; }),
-    // Canopy, sun and terrain changes reach the GPU at the next frame (VolumeFields.sync).
+    // Canopy and sun changes reach the GPU at the next frame (VolumeFields.sync).
     buildPhysicsExtras($('extended-physics'), params, 'volume'),
   ];
 

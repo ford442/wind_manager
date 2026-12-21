@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  EYE_HEIGHT, NO_INPUT, RUN_SPEED, WALK_SPEED, YardCamera, combineInputs, deadzone, gamepadInput, invert,
+  EYE_HEIGHT, NO_INPUT, ORBIT_CLEARANCE, RUN_SPEED, WALK_SPEED, YardCamera, combineInputs, deadzone, gamepadInput, invert,
   keyboardInput, lookAt, mul, perspective, type CameraInput, type Mat4,
 } from '../../src/volume/camera';
 import { VOLUME_DOMAIN } from '../../src/volume/grid';
@@ -315,5 +315,79 @@ describe('YardCamera.update (orbit)', () => {
     expect(cam.dist).toBeLessThan(d0);
     for (let i = 0; i < 100; i++) cam.update(input({ zoom: -1 }), 0.5);
     expect(cam.dist).toBe(60);
+  });
+});
+
+describe('YardCamera on terrain', () => {
+  // A ramp rising 0.25 m per metre toward +x, level below x = 4 and above x = 20.
+  const ramp = (x: number) => 0.25 * Math.max(0, Math.min(16, x - 4));
+
+  it('walks uphill with the eye at EYE_HEIGHT above the ground', () => {
+    const cam = new YardCamera();
+    cam.ground = (x) => ramp(x);
+    cam.mode = 'walk';
+    cam.walkPos = [2, EYE_HEIGHT, 8];
+    cam.walkYaw = 0;
+    for (let i = 0; i < 600; i++) {
+      cam.update(input({ forward: 1 }), 1 / 60);
+      expect(cam.walkPos[1]).toBeCloseTo(ramp(cam.walkPos[0]) + EYE_HEIGHT, 10);
+    }
+    expect(cam.walkPos[0]).toBeGreaterThan(10);
+  });
+
+  it('stands on the ground where it is after the ground changes', () => {
+    const cam = new YardCamera();
+    cam.mode = 'walk';
+    cam.walkPos = [12, EYE_HEIGHT, 8];
+    cam.ground = (x) => ramp(x);
+    cam.standOnGround();
+    expect(cam.walkPos).toEqual([12, ramp(12) + EYE_HEIGHT, 8]);
+  });
+
+  it('tests collision at knee and chest height above the ground, not above y = 0', () => {
+    const cam = new YardCamera();
+    cam.ground = (x) => ramp(x);
+    cam.mode = 'walk';
+    cam.walkPos = [9, ramp(9) + EYE_HEIGHT, 8];
+    cam.walkYaw = 0;
+    // Solid only below the ground surface (the staircase under the drawn ramp): never blocks.
+    cam.blocked = (x, y) => y < ramp(x) - 0.01;
+    for (let i = 0; i < 120; i++) cam.update(input({ forward: 1 }), 1 / 60);
+    expect(cam.walkPos[0]).toBeGreaterThan(10);
+    // A wall standing on the ramp at x ≥ 15, 1 m tall from its foot: blocks the knee.
+    cam.blocked = (x, y) => x >= 15 && y < ramp(15) + 1;
+    for (let i = 0; i < 600; i++) cam.update(input({ forward: 1 }), 1 / 60);
+    expect(cam.walkPos[0]).toBeLessThan(15);
+    expect(cam.walkPos[0]).toBeGreaterThan(14.5);
+  });
+
+  it('keeps the orbit eye above the ground and the target\'s height above it while panning', () => {
+    const cam = new YardCamera();
+    cam.ground = (x) => 3 * ramp(x);
+    cam.target = [2, 1, 8];
+    cam.yaw = 0; // eye toward +x, up the ramp
+    cam.pitch = 0.03;
+    cam.dist = 30;
+    const eye = cam.eye();
+    expect(eye[1]).toBeCloseTo(3 * ramp(eye[0]) + ORBIT_CLEARANCE, 10);
+    cam.yaw = Math.PI / 2;
+    for (let i = 0; i < 60; i++) cam.update(input({ strafe: 1 }), 1 / 30); // right is +x
+    expect(cam.target[0]).toBeGreaterThan(5);
+    expect(cam.target[1] - 3 * ramp(cam.target[0])).toBeCloseTo(1, 8);
+  });
+
+  it('finds where a ray meets the ground', () => {
+    const cam = new YardCamera();
+    const flat = cam.groundHit({ o: [0, 2, 0], d: [Math.SQRT1_2, -Math.SQRT1_2, 0] });
+    expect(flat).toEqual([2, 0, 0]);
+    cam.ground = (x) => ramp(x);
+    // Down a 45° ray from (0, 6) toward +x: 6 − x = 0.25 (x − 4) at x = 5.6.
+    const hit = cam.groundHit({ o: [0, 6, 3], d: [Math.SQRT1_2, -Math.SQRT1_2, 0] })!;
+    expect(hit[0]).toBeCloseTo(5.6, 5);
+    expect(hit[1]).toBeCloseTo(ramp(5.6), 5);
+    expect(hit[2]).toBe(3);
+    // A ray starting under the ground or going up misses.
+    expect(cam.groundHit({ o: [10, 0, 3], d: [0, -1, 0] })).toBeNull();
+    expect(cam.groundHit({ o: [10, 9, 3], d: [0, 1, 0] })).toBeNull();
   });
 });

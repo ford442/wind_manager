@@ -70,7 +70,7 @@ fn apply_wet(@builtin(global_invocation_id) gid: vec3u) {
   q_dep[i] = clamp(dep, 0.0, 1.0);
 }
 
-// Wet ground evaporates into the cell above it at WET_EVAP_VEL (common.wgsl).
+// Wet ground evaporates into the air cell above it at WET_EVAP_VEL (common.wgsl).
 
 // Volume: one thread per floor cell.
 @compute @workgroup_size(64)
@@ -83,8 +83,8 @@ fn apply_wet_evaporate(@builtin(global_invocation_id) gid: vec3u) {
   // With the surface energy balance on, `surface_energy` evaporates the wet
   // ground with the skin's latent heat instead.
   if (P.seb_on > 0.5) { return; }
-  // Floor slot i is cell (i % nx, 0, i / nx).
-  let k = (i / n.x) * n.y * n.x + i % n.x;
+  // The column's lowest air cell: row 0 on flat ground, above the terrain.
+  let k = cell_idx(floor_cell(i, ground_row(i)), n);
   if (solid[k] != 0u || w <= 0.0) { return; }
   let deficit = max(0.0, q_sat(tf[k]) - qf[k]);
   let dq = min(deficit, w * WET_EVAP_VEL / cell_h().y * deficit * P.dt);

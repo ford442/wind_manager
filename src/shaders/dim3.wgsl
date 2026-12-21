@@ -12,6 +12,12 @@ alias VecNu = vec3u;
 // One element of the velocity buffers: xyz + pad.
 alias VelCell = vec4f;
 
+// Yard terrain (src/volume/terrain.ts): ground cells carry the mask value
+// VOL_TERRAIN_ID + 1, above every collider id (src/volume/voxelize.ts), so the
+// ground wins where a collider reaches into it. A drop that strikes it has
+// landed on the ground.
+const VOL_TERRAIN_ID : u32 = 254u;
+
 // Interpolation corners (2^DIM) and pressure-graph edges stored per node.
 const CORNERS : u32 = 8u;
 const EDGES   : u32 = 3u;
@@ -98,6 +104,11 @@ fn params_dims(p: Params) -> VecNi {
 
 fn params_spacing(p: Params) -> VecN {
   return p.h;
+}
+
+// Solid id of the ground (yard terrain).
+fn is_ground_id(id: i32) -> bool {
+  return id >= 0 && u32(id) == VOL_TERRAIN_ID;
 }
 
 fn drop_mult(d: Droplet) -> f32 {

@@ -205,15 +205,26 @@ export class YardCamera {
    * the blocked axis instead of entering it.
    */
   blocked: ((x: number, y: number, z: number) => boolean) | null = null;
+  /**
+   * Optional ground height (m) at (x, z): the drawn terrain surface (the page
+   * answers from src/volume/terrain.ts `groundAt`). The walker's eye and body
+   * stand on it, the orbit eye stays above it and panning keeps the target's
+   * height above it. Without it the ground is y = 0.
+   */
+  ground: ((x: number, z: number) => number) | null = null;
+
+  groundY(x: number, z: number): number {
+    return this.ground?.(x, z) ?? 0;
+  }
 
   eye(): V3 {
     if (this.mode === 'walk') return [...this.walkPos];
     const cp = Math.cos(this.pitch);
-    return [
-      this.target[0] + this.dist * cp * Math.cos(this.yaw),
-      this.target[1] + this.dist * Math.sin(this.pitch),
-      this.target[2] + this.dist * cp * Math.sin(this.yaw),
-    ];
+    const x = this.target[0] + this.dist * cp * Math.cos(this.yaw);
+    const z = this.target[2] + this.dist * cp * Math.sin(this.yaw);
+    const y = this.target[1] + this.dist * Math.sin(this.pitch);
+    // Never under the ground (a low orbit on rising terrain).
+    return [x, Math.max(y, this.groundY(x, z) + ORBIT_CLEARANCE), z];
   }
 
   forward(): V3 {
@@ -259,8 +270,15 @@ export class YardCamera {
     const s = this.dist * 0.0016;
     const right: V3 = [-Math.sin(this.yaw), 0, Math.cos(this.yaw)];
     const fwd: V3 = [Math.cos(this.yaw), 0, Math.sin(this.yaw)];
-    this.target[0] = clampX(this.target[0] - (right[0] * dx - fwd[0] * dy) * s);
-    this.target[2] = clampZ(this.target[2] - (right[2] * dx - fwd[2] * dy) * s);
+    this.moveTarget(this.target[0] - (right[0] * dx - fwd[0] * dy) * s, this.target[2] - (right[2] * dx - fwd[2] * dy) * s);
+  }
+
+  /** Orbit target to (x, z) in the yard margin, keeping its height above the ground. */
+  private moveTarget(x: number, z: number): void {
+    const [x0, y0, z0] = this.target;
+    const nx = clampX(x);
+    const nz = clampZ(z);
+    this.target = [nx, y0 + (this.groundY(nx, nz) - this.groundY(x0, z0)), nz];
   }
 
   zoom(delta: number): void {
@@ -312,15 +330,18 @@ export class YardCamera {
     // The view looks along -(cos yaw, sin yaw) in the ground plane; screen right is (sin yaw, -cos yaw).
     const ahead: V3 = [-Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
     const right: V3 = [Math.sin(this.yaw), 0, -Math.cos(this.yaw)];
-    this.target[0] = clampX(this.target[0] + (right[0] * input.strafe + ahead[0] * input.forward) * pace);
-    this.target[2] = clampZ(this.target[2] + (right[2] * input.strafe + ahead[2] * input.forward) * pace);
+    this.moveTarget(
+      this.target[0] + (right[0] * input.strafe + ahead[0] * input.forward) * pace,
+      this.target[2] + (right[2] * input.strafe + ahead[2] * input.forward) * pace,
+    );
     if (input.zoom) this.dist = Math.max(3, Math.min(60, this.dist * Math.exp(-input.zoom * 1.5 * dt)));
   }
 
   /**
    * Move the walker to (x, z) inside the yard margin. With `blocked` set, a
    * step into a solid keeps the free axis (slides along walls); a step that
-   * is blocked on both axes stays put. Eye height is restored either way.
+   * is blocked on both axes stays put. The eye is put back at
+   * {@link EYE_HEIGHT} above the ground either way.
    */
   private walkTo(x: number, z: number): void {
     const [x0, , z0] = this.walkPos;
@@ -334,20 +355,52 @@ export class YardCamera {
       if (nx === x0) this.walkVel[0] = 0;
       if (nz === z0) this.walkVel[1] = 0;
     }
-    this.walkPos = [nx, EYE_HEIGHT, nz];
+    this.walkPos = [nx, this.groundY(nx, nz) + EYE_HEIGHT, nz];
   }
 
-  /** Body (radius BODY_RADIUS, knee to eye) at (x, z) touches a solid. */
+  /** Stand the walker on the ground where it is (after the ground changed). */
+  standOnGround(): void {
+    this.walkPos = [this.walkPos[0], this.groundY(this.walkPos[0], this.walkPos[2]) + EYE_HEIGHT, this.walkPos[2]];
+  }
+
+  /** Body (radius BODY_RADIUS, knee and chest above the ground under it) at (x, z) touches a solid. */
   private collides(x: number, z: number): boolean {
     const b = this.blocked;
     if (!b) return false;
     const r = BODY_RADIUS;
+    const g = this.groundY(x, z);
     for (const y of [0.4, 1.2]) {
       for (const [dx, dz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]] as const) {
-        if (b(x + dx, y, z + dz)) return true;
+        if (b(x + dx, g + y, z + dz)) return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Where a ray first meets the ground (the `ground` surface; y = 0 without
+   * one), or null: marched in 5 cm steps to 200 m, then bisected.
+   */
+  groundHit(ray: { o: V3; d: V3 }): V3 | null {
+    if (!this.ground) {
+      if (ray.d[1] >= -1e-3) return null;
+      const t = -ray.o[1] / ray.d[1];
+      return [ray.o[0] + ray.d[0] * t, 0, ray.o[2] + ray.d[2] * t];
+    }
+    const at = (t: number): V3 => [ray.o[0] + ray.d[0] * t, ray.o[1] + ray.d[1] * t, ray.o[2] + ray.d[2] * t];
+    const above = (t: number) => { const p = at(t); return p[1] - this.groundY(p[0], p[2]); };
+    if (above(0) <= 0) return null;
+    const step = 0.05;
+    for (let t = step; t <= 200; t += step) {
+      if (above(t) > 0) continue;
+      let lo = t - step, hi = t;
+      for (let k = 0; k < 30; k++) {
+        const mid = (lo + hi) / 2;
+        if (above(mid) > 0) lo = mid; else hi = mid;
+      }
+      return at(hi);
+    }
+    return null;
   }
 
   /** World ray through a viewport point (`ndc` in [-1, 1]). */
@@ -360,6 +413,9 @@ export class YardCamera {
     return { o: eye, d: norm(sub(far, eye)) };
   }
 }
+
+/** Least height (m) of the orbit eye above the ground. */
+export const ORBIT_CLEARANCE = 0.3;
 
 const clampPitch = (p: number) => Math.max(-1.3, Math.min(1.3, p));
 const clampX = (x: number) => Math.max(-5, Math.min(VOLUME_DOMAIN.w + 5, x));
