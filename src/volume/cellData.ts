@@ -1,6 +1,5 @@
 import {
   absorbedSunlight,
-  skinInit,
   type CellData,
   type CellGrid,
   type Sun,
@@ -69,4 +68,3 @@ export function volumeCellData(p: VolumeParams, g: VolumeGrid, mask: Uint32Array
 export const volumeCellDataKey = (p: VolumeParams): string =>
   [p.canopyLad, p.surfaceEnergy ? [p.sunElevationDeg, p.sunAzimuthDeg, p.sunFlux].join('|') : 'no sun'].join('|');
 
-export const volumeSkinInit = (p: VolumeParams, data: CellData): Float32Array<ArrayBuffer> => skinInit(data.sw, p.tAmb);

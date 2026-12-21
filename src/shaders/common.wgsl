@@ -74,6 +74,33 @@ const SEB_DIFFUSE        : f32 = 0.15;
 // saturation deficit: the floor can cool the air to its wet-bulb temperature
 // and no further.
 const WET_EVAP_VEL : f32 = 0.005;
+// Soil column under the skin (README "Soil column", src/physics/soil.ts): loam
+// (Clapp & Hornberger 1978; Green–Ampt ψ_f from Rawls et al. 1983). Liquid
+// water heat capacity (J/kg/K); θ at saturation, field capacity and wilting
+// point (m³/m³); retention-curve exponent b; suction ψ_s (m); K_s (m/s);
+// wetting-front suction ψ_f (m); surface water grass holds and the most it
+// holds before runoff (kg/m²); top layer (m) and the growth of each layer
+// below; dry heat capacity (J/m³/K); dry and saturated conductivity (W/m/K);
+// period (s) of the wave the starting column follows (CPU only).
+const SOIL_LAYERS     : u32 = 4u;
+const CP_WATER        : f32 = 4180.0;
+const SOIL_THETA_S    : f32 = 0.45;
+const SOIL_THETA_FC   : f32 = 0.31;
+const SOIL_THETA_WP   : f32 = 0.15;
+const SOIL_B          : f32 = 5.4;
+const SOIL_PSI_S      : f32 = 0.48;
+const SOIL_KSAT       : f32 = 7.0e-6;
+const SOIL_PSI_F      : f32 = 0.09;
+const SOIL_POND_RET   : f32 = 0.5;
+const SOIL_POND_MAX   : f32 = 2.0;
+const SOIL_DZ_TOP     : f32 = 0.01;
+const SOIL_DZ_RATIO   : f32 = 3.0;
+const SOIL_C_DRY      : f32 = 1.2e6;
+const SOIL_LAMBDA_DRY : f32 = 0.25;
+const SOIL_LAMBDA_SAT : f32 = 1.6;
+const SOIL_DAY        : f32 = 86400.0;
+// Water reaching the soil (kg/m²), fixed point, in acc_wet's skin slots.
+const SCALE_RAIN : f32 = 1.0e9;
 // Drop-size distributions (`Emitter.dist`, src/physics/dropsize.ts).
 const DIST_LOGUNIFORM    : u32 = 0u;
 const DIST_LOGNORMAL     : u32 = 1u;

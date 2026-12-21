@@ -53,6 +53,19 @@ WR_API double wr_skin_step_ts(double ts, double sw, double ta, double qa, double
 WR_API double wr_skin_step_h(double ts, double sw, double ta, double qa, double wet, double speed, double t_amb, double dt);
 WR_API double wr_skin_step_e(double ts, double sw, double ta, double qa, double wet, double speed, double t_amb, double dt);
 WR_API double wr_skin_equilibrium(double sw, double t_amb);
+WR_API double wr_soil_conductivity(double theta);
+WR_API double wr_soil_diffusivity(double theta);
+WR_API double wr_soil_beta(double theta);
+WR_API double wr_infiltration_capacity(double theta);
+WR_API double wr_soil_thermal_conductivity(double theta);
+WR_API double wr_soil_heat_capacity(double theta);
+WR_API double wr_soil_skin_equilibrium(double sw, double t_amb, double q_amb, double beta);
+// field: 0 T_s, 1..4 T_1..T_4 of the starting column.
+WR_API double wr_soil_init(double field, double sw, double t_amb, double q_amb, double theta0);
+// field: 0 T_s, 1 pond, 2-5 theta, 6-9 T, 10 E, 11 H, 12 G, 13 infiltration, 14 runoff, 15 drainage.
+WR_API double wr_soil_step(double field, double ts, double pond, double th0, double th1, double th2, double th3,
+                           double t0, double t1, double t2, double t3, double sw, double ta, double qa,
+                           double speed, double t_amb, double rain, double dz_air, double dt);
 
 #ifdef __cplusplus
 }  // extern "C"

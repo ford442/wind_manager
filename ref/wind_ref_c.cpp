@@ -1,7 +1,8 @@
 // Flat C API over wind_ref: every function takes and returns doubles, so the
 // golden table (goldens.inc) can call it from C++ (wind_ref_test.cpp) and the
 // WebAssembly build can export it to Vitest (test/ref/goldens.test.ts) without
-// glue. Struct results (d2_step, skin_step) get one function per field; array
+// glue. Struct results (d2_step, skin_step) get one function per field, or a
+// leading `field` index (soil_init, soil_step); array
 // arguments (spacing, velocity gradient) are spelled out, padded with zeros.
 
 #include "wind_ref_c.h"
@@ -159,5 +160,40 @@ WR_API double wr_skin_step_e(double ts, double sw, double ta, double qa, double 
   return skin_step(ts, sw, ta, qa, wet, speed, t_amb, dt).e;
 }
 WR_API double wr_skin_equilibrium(double sw, double t_amb) { return skin_equilibrium(sw, t_amb); }
+
+// --- Soil column ------------------------------------------------------------------
+
+WR_API double wr_soil_conductivity(double theta) { return soil_conductivity(theta); }
+WR_API double wr_soil_diffusivity(double theta) { return soil_diffusivity(theta); }
+WR_API double wr_soil_beta(double theta) { return soil_beta(theta); }
+WR_API double wr_infiltration_capacity(double theta) { return infiltration_capacity(theta); }
+WR_API double wr_soil_thermal_conductivity(double theta) { return soil_thermal_conductivity(theta); }
+WR_API double wr_soil_heat_capacity(double theta) { return soil_heat_capacity(theta); }
+WR_API double wr_soil_skin_equilibrium(double sw, double t_amb, double q_amb, double beta) {
+  return soil_skin_equilibrium(sw, t_amb, q_amb, beta);
+}
+WR_API double wr_soil_init(double field, double sw, double t_amb, double q_amb, double theta0) {
+  const SoilColumn c = soil_init(sw, t_amb, q_amb, theta0);
+  const int f = static_cast<int>(field);
+  return f == 0 ? c.ts : c.temp[f - 1];
+}
+WR_API double wr_soil_step(double field, double ts, double pond, double th0, double th1, double th2, double th3,
+                           double t0, double t1, double t2, double t3, double sw, double ta, double qa,
+                           double speed, double t_amb, double rain, double dz_air, double dt) {
+  const SoilColumn c{ts, pond, {th0, th1, th2, th3}, {t0, t1, t2, t3}};
+  const SoilStep s = soil_step(c, sw, ta, qa, speed, t_amb, rain, dz_air, dt);
+  switch (static_cast<int>(field)) {
+    case 0: return s.col.ts;
+    case 1: return s.col.pond;
+    case 2: case 3: case 4: case 5: return s.col.theta[static_cast<int>(field) - 2];
+    case 6: case 7: case 8: case 9: return s.col.temp[static_cast<int>(field) - 6];
+    case 10: return s.e;
+    case 11: return s.h;
+    case 12: return s.g;
+    case 13: return s.infiltration;
+    case 14: return s.runoff;
+    default: return s.drainage;
+  }
+}
 
 }  // extern "C"

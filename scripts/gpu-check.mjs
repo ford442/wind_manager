@@ -16,7 +16,21 @@
 //      Every run that starts steps frames and its fields stay finite.
 //   2. Volume (--no-volume to skip): the yard starts at ?tier=low, steps and
 //      its probe is finite.
-//   3. Goldens: slice presets at ?tier=low, drawn as the physics view
+//   3. Soil column (--no-soil to skip; README "Soil column"):
+//      - kernel parity: the WGSL `soil_column` (both variants, through the
+//        harnesses' soilKernel) against soilStep (src/physics/soil.ts) on
+//        synthetic columns: dry, hosed, saturated with runoff, capillary
+//        rise, night, a burst at the accumulator's cap;
+//      - slice acceptance at ?tier=low: dry ground keeps its water and stays
+//        hot; saturated ground drains, evaporates into the air and stays
+//        cooler; the soil-sprinkler preset soaks and cools the ground where
+//        the water lands, and with the sprinkler off (once the drops in
+//        flight have landed and the air above can take water: the slice has
+//        no condensation, so the spray plume can stay supersaturated) the
+//        surface water goes down; every store in range and the fields finite throughout;
+//      - volume acceptance at ?tier=low: a hose aimed at the lawn stores
+//        water in the soil there, with every store in range.
+//   4. Goldens: slice presets at ?tier=low, drawn as the physics view
 //      (temperature overlay, drops, arrows, tracers), FRAMES frames from reset, against
 //      test/golden/slice-<preset>.png (half resolution). A pixel differs when
 //      a channel differs by more than THRESHOLD; the check fails when more
@@ -24,7 +38,7 @@
 //      MAX_MEAN. Renders and amplified diffs go to --out.
 //
 // Usage: npm run check:gpu   [-- --out DIR] [--update-goldens] [--frames 60]
-//                            [--presets a,b] [--no-volume] [--threshold 24]
+//                            [--presets a,b] [--no-tiers] [--no-volume] [--no-soil] [--threshold 24]
 //                            [--max-frac 0.005] [--max-mean 1.5]
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
 // override the import) and a WebGPU adapter; without a GPU it uses
@@ -34,7 +48,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { createServer, runnerImport } from 'vite';
 
 /**
  * @param {string} name
@@ -164,22 +178,7 @@ async function sliceTierRun(label, query, expectTier) {
 
 try {
   // --- 1. Tiers ----------------------------------------------------------------
-  console.log('=== tiers (slice) ===');
-  await sliceTierRun('core adapter', '', (tier) => [tier === 'high', `${tier} (expected high: unchanged on a capable adapter)`]);
-  await sliceTierRun('emulated phone', '&gpu=mobile&bench=1', (tier, info) => [
-    tier !== 'high' && info.benchmarks.length > 0,
-    `${tier} (expected a reduced tier, after a benchmark); ${info.notes.join('; ')}`,
-  ]);
-  await sliceTierRun('compatibility mode', '&gpu=compat', (tier, info) => [
-    info.featureLevel === 'compatibility', `${info.featureLevel} device at ${tier}`,
-  ]);
-  {
-    const { page, error } = await open('index.html?harness&gpu=compat-min', '__wmSlice');
-    const panel = await page.evaluate(() => document.querySelector('#gpu-error')?.textContent ?? '');
-    check('compatibility defaults: fails cleanly, naming the limit', Boolean(error) && /maxStorageBuffersIn(Vertex|Fragment)Stage/.test(error ?? '') && panel.includes('maxStorageBuffers'),
-      error ?? 'started (unexpected)');
-    await page.close();
-  }
+  if (!flag('no-tiers')) await tierChecks();
 
   // --- 2. Volume ---------------------------------------------------------------
   if (!flag('no-volume')) {
@@ -206,7 +205,10 @@ try {
     }
   }
 
-  // --- 3. Goldens ----------------------------------------------------------------
+  // --- 3. Soil column ------------------------------------------------------------
+  if (!flag('no-soil')) await soilChecks();
+
+  // --- 4. Goldens ----------------------------------------------------------------
   console.log(`\n=== goldens: slice presets at the low tier, ${FRAMES} frames ===`);
   mkdirSync(GOLDEN_DIR, { recursive: true });
   const { page, error } = await open('index.html?harness&tier=low', '__wmSlice');
@@ -241,6 +243,231 @@ try {
 } finally {
   await browser.close();
   await server.close();
+}
+
+/** Section 1: the slice starts at the right tier on each kind of adapter. */
+async function tierChecks() {
+  console.log('=== tiers (slice) ===');
+  await sliceTierRun('core adapter', '', (tier) => [tier === 'high', `${tier} (expected high: unchanged on a capable adapter)`]);
+  await sliceTierRun('emulated phone', '&gpu=mobile&bench=1', (tier, info) => [
+    tier !== 'high' && info.benchmarks.length > 0,
+    `${tier} (expected a reduced tier, after a benchmark); ${info.notes.join('; ')}`,
+  ]);
+  await sliceTierRun('compatibility mode', '&gpu=compat', (tier, info) => [
+    info.featureLevel === 'compatibility', `${info.featureLevel} device at ${tier}`,
+  ]);
+  {
+    const { page, error } = await open('index.html?harness&gpu=compat-min', '__wmSlice');
+    const panel = await page.evaluate(() => document.querySelector('#gpu-error')?.textContent ?? '');
+    check('compatibility defaults: fails cleanly, naming the limit', Boolean(error) && /maxStorageBuffersIn(Vertex|Fragment)Stage/.test(error ?? '') && panel.includes('maxStorageBuffers'),
+      error ?? 'started (unexpected)');
+    await page.close();
+  }
+}
+
+/**
+ * Section 3: the soil column on the GPU (README "Soil column").
+ */
+async function soilChecks() {
+  /** @type {typeof import('../src/physics/soil')} */
+  const soil = (await runnerImport(join(ROOT, 'src/physics/soil.ts'), { configFile: false, logLevel: 'silent' })).module;
+  /** @type {typeof import('../src/physics/params')} */
+  const phys = (await runnerImport(join(ROOT, 'src/physics/params.ts'), { configFile: false, logLevel: 'silent' })).module;
+  const { PHYS } = /** @type {typeof import('../src/physics/constants')} */ (
+    (await runnerImport(join(ROOT, 'src/physics/constants.ts'), { configFile: false, logLevel: 'silent' })).module);
+  const f32 = Math.fround;
+  const col = (/** @type {number} */ ts, /** @type {number} */ pond, /** @type {number[]} */ theta, /** @type {number[]} */ temp) =>
+    ({ ts: f32(ts), pond: f32(pond), theta: theta.map(f32), temp: temp.map(f32) });
+  const qAmb = f32(phys.ambientHumidity({ tAmb: 30, rhAmb: 20 }));
+  const sun = f32(548.24);
+  const dry = soil.soilInitColumn(sun, 30, qAmb, 0.135);
+  /** The synthetic columns: every branch of soil_step (infiltration, runoff, both directions between layers, drainage). */
+  const CASES = [
+    { label: 'dry sunlit lawn, still air', column: col(dry.ts, 0, dry.theta, dry.temp), sw: sun, ta: 30, qa: qAmb, speed: 0, rain: 0 },
+    { label: 'hose on a wetted lawn', column: col(44, 0.6, [0.2, 0.15, 0.135, 0.135], [50, 48, 40, 31.6]), sw: sun, ta: 24, qa: 0.009, speed: 1, rain: 6e-4 },
+    { label: 'saturated, ponded: runoff', column: col(34, 1.99, [0.45, 0.45, 0.45, 0.45], [34, 33.5, 32, 30.5]), sw: sun, ta: 29, qa: qAmb, speed: 2, rain: 0.05 },
+    { label: 'dry crust over wet soil', column: col(40, 0, [0.12, 0.35, 0.3, 0.25], [39, 35, 32, 30]), sw: 200, ta: 31, qa: qAmb, speed: 0.5, rain: 0 },
+    { label: 'night, damp', column: col(20, 0.3, [0.35, 0.3, 0.28, 0.25], [22, 24, 26, 28]), sw: 0, ta: 18, qa: 0.008, speed: 1, rain: 0 },
+    { label: 'burst at the accumulator cap', column: col(45, 1.5, [0.44, 0.44, 0.3, 0.2], [44, 40, 35, 31]), sw: sun, ta: 30, qa: qAmb, speed: 1, rain: 0.95 },
+  ].map((c) => ({ ...c, sw: f32(c.sw), ta: f32(c.ta), qa: f32(c.qa), speed: f32(c.speed) }));
+  // f32 on the GPU against f64 here: temperatures to a few mK, water to 1e-5 kg/m².
+  const TOL = { t: 3e-3, theta: 2e-6, pond: 1e-5, q: 2e-8, wet: 1e-5 };
+
+  /**
+   * @param {string} app
+   * @param {{ results: import('../src/solver/soilKernel').SoilKernelResult[], dt: number, tAmb: number, dz: number }} k
+   */
+  const kernelParity = (app, k) => {
+    let worst = { t: 0, theta: 0, pond: 0, q: 0, wet: 0 };
+    let ok = true;
+    CASES.forEach((c, i) => {
+      const g = k.results[i];
+      if (!g) { ok = false; return; }
+      const r = soil.soilStep(c.column, { sw: c.sw, ta: c.ta, qa: c.qa, speed: c.speed, tAmb: k.tAmb, rain: g.rain, dz: k.dz, dt: k.dt });
+      const ta = c.ta + (r.h * k.dt) / (PHYS.RHO_AIR * PHYS.CP_AIR * k.dz);
+      const qa = c.qa + (r.e * k.dt) / (PHYS.RHO_AIR * k.dz);
+      const d = {
+        t: Math.max(Math.abs(g.column.ts - r.ts), ...r.temp.map((v, j) => Math.abs((g.column.temp[j] ?? NaN) - v)), Math.abs(g.ta - ta)),
+        theta: Math.max(...r.theta.map((v, j) => Math.abs((g.column.theta[j] ?? NaN) - v))),
+        pond: Math.abs(g.column.pond - r.pond),
+        q: Math.abs(g.qa - qa),
+        wet: Math.abs(g.wetness - soil.soilSurfaceWetness(r.pond, r.theta[0] ?? 0)),
+      };
+      for (const key of /** @type {(keyof typeof TOL)[]} */ (Object.keys(TOL))) {
+        if (!(d[key] <= TOL[key])) {
+          ok = false;
+          console.log(`  ${app} ${c.label}: |Δ${key}| ${d[key].toExponential(2)} > ${TOL[key]}`);
+        }
+        worst[key] = Math.max(worst[key], d[key]);
+      }
+    });
+    check(`${app}: soil_column kernel matches soilStep (${CASES.length} columns)`, ok,
+      `dt ${k.dt.toFixed(5)} s, dz ${k.dz.toFixed(4)} m; max |Δ| T ${worst.t.toExponential(1)} K, θ ${worst.theta.toExponential(1)}, ` +
+      `pond ${worst.pond.toExponential(1)} kg/m², q ${worst.q.toExponential(1)}, wetness ${worst.wet.toExponential(1)}`);
+  };
+
+  /** @param {import('../src/solver/soilKernel').SoilReadout} r */
+  const inRange = (r) => r.ts.every((t, f) => (r.sw[f] ?? -1) < 0 || (Number.isFinite(t) && Math.abs(t) < 150)) &&
+    r.pond.every((p) => p >= 0 && p <= PHYS.SOIL_POND_MAX) &&
+    r.theta.every((layer) => layer.every((th) => th >= 0 && th <= PHYS.SOIL_THETA_S)) &&
+    r.temp.every((layer) => layer.every((t) => Number.isFinite(t)));
+  /** Water stored per floor slot (kg/m²) and its sum over the slots with a column. */
+  const water = (/** @type {import('../src/solver/soilKernel').SoilReadout} */ r) =>
+    r.pond.map((p, f) => ((r.sw[f] ?? -1) < 0 ? 0 : soil.columnWater({ pond: p, theta: r.theta.map((l) => l[f] ?? 0) })));
+  const sum = (/** @type {number[]} */ v) => v.reduce((a, b) => a + b, 0);
+  const mean = (/** @type {number[]} */ v) => (v.length ? sum(v) / v.length : NaN);
+  const sunlit = (/** @type {import('../src/solver/soilKernel').SoilReadout} */ r) => r.sw.map((s, f) => (s > 300 ? f : -1)).filter((f) => f >= 0);
+
+  console.log('\n=== soil column ===');
+  {
+    const { page, error } = await open('index.html?harness&tier=low', '__wmSlice');
+    try {
+      if (error) throw new Error(`slice failed to start: ${error}`);
+      kernelParity('slice', await page.evaluate((cases) => /** @type {Slice} */ (window.__wmSlice).soilKernel(cases), CASES));
+
+      /** Start the soil-sprinkler preset with `patch`, run `frames`; the soil before and after, diagnostics, ground-row q. */
+      const soilRun = (/** @type {Record<string, unknown>} */ patch, /** @type {number} */ frames, fresh = true) => page.evaluate(async ([p, n, start]) => {
+        const s = /** @type {Slice} */ (window.__wmSlice);
+        if (start) {
+          await s.applyPreset('soil-sprinkler');
+          await s.set(/** @type {Record<string, unknown>} */ (p));
+          await s.reset();
+        } else {
+          await s.set(/** @type {Record<string, unknown>} */ (p));
+        }
+        const before = await s.soil();
+        await s.run(Number(n));
+        const after = await s.soil();
+        const d = await s.diagnostics();
+        const q = (await s.dump()).q ?? [];
+        return { before, after, d, qGround: q.slice(0, s.params.nx), time: Number(n) * s.params.substeps * s.params.dt };
+      }, [patch, frames, fresh]);
+      // dt 1/60 s: the sprinkler's drops land within the run on SwiftShader.
+      const quick = { dt: 1 / 60 };
+
+      const dryRun = await soilRun({ ...quick, emitters: [], soilMoisture: 30 }, 30);
+      const light = sunlit(dryRun.after);
+      const dTheta = Math.max(...dryRun.after.theta.flatMap((l, i) => l.map((v, f) => Math.abs(v - (dryRun.before.theta[i]?.[f] ?? v)))));
+      const dTs = Math.max(...light.map((f) => Math.abs((dryRun.after.ts[f] ?? 0) - (dryRun.before.ts[f] ?? 0))));
+      check('slice soil: dry ground keeps its water and stays at its sunlit equilibrium',
+        dryRun.d.finite && inRange(dryRun.after) && dTheta < 1e-6 && sum(dryRun.after.pond) === 0 && dTs < 0.5,
+        `${dryRun.time.toFixed(2)} s, ${light.length} sunlit slots: max |Δθ| ${dTheta.toExponential(1)}, max |ΔT_s| ${dTs.toFixed(3)} K, ` +
+        `T_s ${mean(light.map((f) => dryRun.after.ts[f] ?? 0)).toFixed(2)} °C`);
+
+      const satRun = await soilRun({ ...quick, emitters: [], soilMoisture: 100 }, 30);
+      const th0 = (/** @type {import('../src/solver/soilKernel').SoilReadout} */ r, /** @type {number} */ i) => mean(light.map((f) => r.theta[i]?.[f] ?? 0));
+      const tsSat = mean(light.map((f) => satRun.after.ts[f] ?? 0));
+      const tsDry = mean(light.map((f) => dryRun.after.ts[f] ?? 0));
+      const qSat = mean(satRun.qGround);
+      const qDry = mean(dryRun.qGround);
+      check('slice soil: saturated ground drains, evaporates into the air and stays cooler',
+        satRun.d.finite && inRange(satRun.after) && th0(satRun.after, 0) < th0(satRun.before, 0) &&
+          th0(satRun.after, 3) < th0(satRun.before, 3) && tsSat < tsDry - 10 && qSat > qDry,
+        `θ₁ ${th0(satRun.before, 0).toFixed(6)} → ${th0(satRun.after, 0).toFixed(6)}, θ₄ ${th0(satRun.before, 3).toFixed(6)} → ` +
+        `${th0(satRun.after, 3).toFixed(6)}; T_s ${tsSat.toFixed(2)} vs dry ${tsDry.toFixed(2)} °C; ground-row q ${qSat.toExponential(3)} vs dry ${qDry.toExponential(3)}`);
+
+      const sprayRun = await soilRun({ ...quick }, 90);
+      const gained = water(sprayRun.after).map((w, f) => w - (water(sprayRun.before)[f] ?? 0));
+      const wetted = gained.map((g, f) => (g > 1e-4 ? f : -1)).filter((f) => f >= 0);
+      const cooling = mean(wetted.map((f) => (sprayRun.before.ts[f] ?? 0) - (sprayRun.after.ts[f] ?? 0)));
+      check('slice soil: the sprinkler soaks and cools the ground where it lands',
+        sprayRun.d.finite && inRange(sprayRun.after) && wetted.length > 0 && sum(gained) > 0 && cooling > 0.05 &&
+          sprayRun.d.maxSpeed < 30,
+        `${sprayRun.time.toFixed(2)} s: ${wetted.length} slots wetted, +${sum(gained).toFixed(4)} kg/m² summed over slots, ` +
+        `their skin ${cooling.toFixed(3)} K cooler, max |u| ${sprayRun.d.maxSpeed.toFixed(2)} m/s`);
+
+      // Sprinkler off, in a ventilated yard (relaxation at its maximum). The
+      // slice has no condensation, so the spray can leave the ground layer
+      // supersaturated, and the soil takes no dew: wait until the drops in
+      // flight have landed and the air above every wetted slot can take water
+      // again (q below q_sat of the air and of the skin), then watch the ground.
+      /** Run `n` frames (after `patch`); the soil, live drops, ground-row T and q, diagnostics, seconds per frame. */
+      const step = (/** @type {number} */ n, /** @type {Record<string, unknown> | null} */ patch = null) => page.evaluate(async ([k, p]) => {
+        const s = /** @type {Slice} */ (window.__wmSlice);
+        if (p) await s.set(/** @type {Record<string, unknown>} */ (p));
+        await s.run(Number(k));
+        const dump = await s.dump();
+        return {
+          soil: await s.soil(), live: (await s.dropStats()).live, d: await s.diagnostics(), frame: s.params.substeps * s.params.dt,
+          tGround: (dump.T ?? []).slice(0, s.params.nx), qGround: (dump.q ?? []).slice(0, s.params.nx),
+        };
+      }, [n, patch]);
+      /** @param {Awaited<ReturnType<typeof step>>} r */
+      const canDry = (r) => r.live === 0 && wetted.every((f) => {
+        const q = r.qGround[f] ?? 0;
+        return q < phys.qSat(r.tGround[f] ?? 0) && q < phys.qSat(r.soil.ts[f] ?? 0);
+      });
+      let start = await step(0, { emitters: [], relax: 0.1 });
+      let waited = 0;
+      while (!canDry(start) && waited < 900) {
+        start = await step(30);
+        waited += 30;
+      }
+      const end = await step(45);
+      const pondBefore = sum(wetted.map((f) => start.soil.pond[f] ?? 0));
+      const pondAfter = sum(wetted.map((f) => end.soil.pond[f] ?? 0));
+      const waterBefore = sum(wetted.map((f) => water(start.soil)[f] ?? 0));
+      const waterAfter = sum(wetted.map((f) => water(end.soil)[f] ?? 0));
+      const air = (/** @type {Awaited<ReturnType<typeof step>>} */ r) => wetted.map((f) =>
+        `q ${(r.qGround[f] ?? 0).toExponential(2)} vs q_sat ${phys.qSat(r.tGround[f] ?? 0).toExponential(2)} (air ${(r.tGround[f] ?? 0).toFixed(1)} °C), ` +
+        `${phys.qSat(r.soil.ts[f] ?? 0).toExponential(2)} (skin ${(r.soil.ts[f] ?? 0).toFixed(1)} °C)`).join('; ');
+      check('slice soil: with the sprinkler off and the air above unsaturated, the surface water goes and nothing is gained',
+        end.d.finite && inRange(end.soil) && canDry(start) && pondAfter < pondBefore && waterAfter <= waterBefore + 1e-5,
+        `${(waited * start.frame).toFixed(2)} s until the air above can take water (${air(start)}), then ${(45 * end.frame).toFixed(2)} s: ` +
+        `surface water ${pondBefore.toFixed(5)} → ${pondAfter.toFixed(5)}, stored ${waterBefore.toFixed(5)} → ${waterAfter.toFixed(5)} kg/m² summed over the wetted slots`);
+      savePng(await page.evaluate(() => /** @type {Slice} */ (window.__wmSlice).snapshot()), join(OUT, 'soil-slice.png'));
+    } finally {
+      await page.close();
+    }
+  }
+
+  if (!flag('no-volume')) {
+    const { page, error } = await open('volume.html?harness&tier=low', '__wmVolume');
+    try {
+      if (error) throw new Error(`volume failed to start: ${error}`);
+      kernelParity('volume', await page.evaluate((cases) => /** @type {Volume} */ (window.__wmVolume).soilKernel(cases), CASES));
+      const r = await page.evaluate(async () => {
+        const v = /** @type {Volume} */ (window.__wmVolume);
+        v.applyPreset('soil-hose');
+        // Aim the hose down at the lawn, so its water lands within the run.
+        const hose = v.params.emitters[0];
+        await v.set({ emitters: hose ? [{ ...hose, y: 0.8, angleDeg: 150, speed: 4 }] : [] });
+        v.reset();
+        const before = await v.soil();
+        await v.run(45);
+        const after = await v.soil();
+        const p = await v.probe();
+        return { before, after, finite: p.finite, time: p.time };
+      });
+      const gained = water(r.after).map((w, f) => w - (water(r.before)[f] ?? 0));
+      const wetted = gained.filter((g) => g > 1e-4).length;
+      check('volume soil: the hose stores water in the lawn, every store in range',
+        r.finite && inRange(r.after) && wetted > 0 && sum(gained) > 0,
+        `t = ${r.time.toFixed(2)} s: ${wetted} floor cells wetted, +${sum(gained).toFixed(4)} kg/m² summed over cells`);
+    } finally {
+      await page.close();
+    }
+  }
 }
 
 /**

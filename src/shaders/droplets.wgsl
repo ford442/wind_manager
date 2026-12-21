@@ -47,6 +47,15 @@ fn deposit_wet(slot: i32, w: f32, amount: f32) {
   atomicAdd(&acc_wet[slot], fixed_pt(w * amount * SCALE_WET));
 }
 
+// With the soil column on: water (kg/m²) reaching floor slot f's soil, which
+// `soil_column` (apply_scatter.wgsl) takes from the slot's skin entry of
+// acc_wet. One deposit is capped at 1 kg/m² so a big volume parcel cannot
+// overflow the fixed-point accumulator.
+fn deposit_rain(f: i32, kg_m2: f32) {
+  if (P.soil_on <= 0.5 || kg_m2 <= 0.0) { return; }
+  atomicAdd(&acc_wet[skin_slot(f)], fixed_pt(min(kg_m2, 1.0) * SCALE_RAIN));
+}
+
 fn corner_fluid(st: Stencil, n: VecNi) -> array<f32, CORNERS> {
   var f : array<f32, CORNERS>;
   for (var c = 0u; c < CORNERS; c++) {
@@ -79,14 +88,17 @@ fn deposit_m_fluid(pos: VecN, dvel: VecN) {
 // --- SPLASH_VAPORIZES = true (the slice) ---------------------------------------
 // A drop that lands turns into vapor at once, with 12 % of its latent heat
 // (GROUND_TEMP), and sheds GROUND_SPLASH of its velocity along the surface.
+// With the soil column on, its water soaks into the ground instead (no vapor,
+// no cooling here): `soil_column` evaporates it later with the skin's energy.
 
 // Ground impact at x: vapor, cooling and splash into the floor row and 40 % of
 // it into the row above, wetness into the ground columns, linear in x. (The
 // splash and wetness carry the column weight twice, as they always have.)
 fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
-  let dq = m_liquid / mcell;
+  let soil = P.soil_on > 0.5;
+  let dq = select(m_liquid / mcell, 0.0, soil);
   var dtemp = 0.0;
-  if (P.latent_on > 0.5) {
+  if (P.latent_on > 0.5 && !soil) {
     dtemp = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
   }
   var splash = VecN(0.0);
@@ -107,6 +119,7 @@ fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f3
     g.y = gr + 1;
     deposit(cell_idx(g, n), w * 0.4, dq * 0.4, dtemp * 0.4, s * 0.4);
     deposit_wet(f, w, wet_amt * w);
+    deposit_rain(f, w * m_liquid / floor_area());
   }
 }
 
@@ -114,7 +127,9 @@ fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f3
 // struck (vapor, a little latent cooling, splash along the face), runs some
 // down to the ground column at the foot of the wall, then dies. `p_from` is
 // the last fluid position, `p_to` where the drop entered solid `id`. The faces
-// are the slice's: left / right walls and roofs (wall wetness slots).
+// are the slice's: left / right walls and roofs (wall wetness slots). With the
+// soil column on, the share that runs down (WALL_DRAIN) soaks into the ground
+// at the foot of the wall instead of vaporizing.
 fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
   if (m_liquid <= 1.0e-15) { return; }
   if (u32(id) >= N_SOLIDS) {
@@ -140,10 +155,12 @@ fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, m
     side_hit = solid_id(across) >= 0 && solid_id(down) < 0;
   }
 
-  let dq = m_liquid / mcell;
+  let drained = select(0.0, WALL_DRAIN, P.soil_on > 0.5);
+  let m_vapor = m_liquid * (1.0 - drained);
+  let dq = m_vapor / mcell;
   var dtemp = 0.0;
   if (P.latent_on > 0.5) {
-    dtemp = -(L_VAP * m_liquid * GROUND_TEMP) / (mcell * CP_AIR);
+    dtemp = -(L_VAP * m_vapor * GROUND_TEMP) / (mcell * CP_AIR);
   }
   var splash = VecN(0.0);
   splash.x = v.x * GROUND_SPLASH;
@@ -162,17 +179,20 @@ fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, m
   }
   deposit_fluid(p_from, dq, dtemp, splash);
   deposit_wet(clamp(fc.x, 0, nx - 1), WALL_DRAIN, wet_amt);
+  deposit_rain(clamp(fc.x, 0, nx - 1), drained * m_liquid / floor_area());
 }
 
 // --- SPLASH_VAPORIZES = false (the volume) -------------------------------------
 // Water only wets the ground; apply_wet_evaporate (apply_scatter.wgsl)
-// evaporates it later, limited by the air's saturation deficit. A volume hose
+// evaporates it later, limited by the air's saturation deficit (with the soil
+// column on, it soaks into the soil and `soil_column` does). A volume hose
 // lands thousands of drops per second on a few cells: vaporizing them on
 // impact cools the ground without bound.
 
-// Splash momentum into the fluid floor cells and wetness on the floor slots,
-// interpolated along the lateral axes.
-fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
+// Splash momentum into the fluid floor cells, wetness on the floor slots and
+// (soil column on) the m_liquid kg of water into their soil, interpolated
+// along the lateral axes.
+fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32, m_liquid: f32) {
   let n = grid_n();
   let st = stencil_at(pos, cell_h(), n);
   for (var c = 0u; c < CORNERS; c++) {
@@ -186,6 +206,7 @@ fn wet_ground(pos: VecN, splash: VecN, wet_amt: f32) {
       deposit(k, w, 0.0, 0.0, splash);
     }
     deposit_wet(floor_slot(g, n), w, wet_amt);
+    deposit_rain(floor_slot(g, n), w * m_liquid / floor_area());
   }
 }
 
@@ -391,7 +412,7 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
       vaporize_on_wall(last_fluid, hit_at, hit, vel_new, m_liquid, mcell, wet_amt);
     } else if (m_liquid > 1.0e-15) {
       // The water runs down the wall and wets the ground at its foot.
-      wet_ground(last_fluid, VecN(0.0), wet_amt);
+      wet_ground(last_fluid, VecN(0.0), wet_amt, m_liquid);
     }
     kill_drop(&d);
     drops[di] = d;
@@ -414,7 +435,7 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
         // into a ground jet).
         var horiz = vel_new;
         horiz.y = 0.0;
-        wet_ground(pos_new, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt);
+        wet_ground(pos_new, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt, m_liquid);
       }
     }
     kill_drop(&d);

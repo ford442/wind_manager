@@ -58,7 +58,7 @@ export const SOLVER_STAGES = {
   droplets: { src: dropletsSrc, entryPoints: ['emit', 'update', 'air_inject'] },
   apply_scatter: {
     src: applyScatterSrc,
-    entryPoints: ['apply', 'apply_wet', 'apply_wet_evaporate', 'canopy_evaporate', 'surface_energy'],
+    entryPoints: ['apply', 'apply_wet', 'apply_wet_evaporate', 'canopy_evaporate', 'surface_energy', 'soil_column'],
   },
   coalesce: { src: coalesceSrc, entryPoints: ['coal_clear', 'coal_pair', 'coal_collide'] },
   advect: { src: advectSrc, entryPoints: ['advect', 'eddy_viscosity'] },

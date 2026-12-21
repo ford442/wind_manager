@@ -1,4 +1,6 @@
 import { PHYS } from './constants';
+import type { PhysicsParams } from './params';
+import { SOIL_FIELDS, SOIL_LAYERS, soilInitColumn } from './soil';
 import { absorbedShortwave, skinEquilibrium } from './surface';
 
 /**
@@ -17,7 +19,18 @@ import { absorbedShortwave, skinEquilibrium } from './surface';
  * Every pre-existing reader of `solid` reads only [0, n).
  *
  * The surface state (`wet` binding) follows the same idea:
- * [surface wetness slots S | canopy water n (kg/m³) | skin temperature F (°C)].
+ *
+ * | Slots (f32)               | Content                                            |
+ * |---------------------------|----------------------------------------------------|
+ * | [0, S)                    | surface wetness (0–1)                              |
+ * | [S, S + n)                | canopy water (kg/m³)                               |
+ * | [S + n, S + n + F)        | skin temperature (°C)                              |
+ * | then SOIL_FIELDS planes of F | soil column: surface water (kg/m²), θ of each layer, T of each layer (°C) |
+ *
+ * Its accumulator (`acc_wet`) stops after the skin planes: [S | n | F], and
+ * its skin slots gather the water reaching each floor slot's soil (kg/m²,
+ * SCALE_RAIN). The soil planes cost SOIL_FIELDS · F floats whether or not the
+ * column is on: 9 / ny of a float per cell.
  */
 export interface CellGrid {
   /** [nx, ny] or [nx, ny, nz]. */
@@ -34,7 +47,15 @@ export const solidBufferWords = (g: CellGrid): number => 2 * cellCountOf(g) + 2 
 
 /** f32 slots of the `wet` buffer, given the variant's surface wetness slots S. */
 export const wetBufferSlots = (g: CellGrid, surfaceSlots: number): number =>
+  surfaceSlots + cellCountOf(g) + (1 + SOIL_FIELDS) * floorSlotsOf(g);
+
+/** i32 slots of the `acc_wet` accumulator: the `wet` layout up to and including the skin plane. */
+export const accWetBufferSlots = (g: CellGrid, surfaceSlots: number): number =>
   surfaceSlots + cellCountOf(g) + floorSlotsOf(g);
+
+/** Byte offset of the skin plane in `wet` (the soil planes follow it). */
+export const skinByteOffset = (g: CellGrid, surfaceSlots: number): number =>
+  (surfaceSlots + cellCountOf(g)) * 4;
 
 /** Cell index: x fastest, then y, then z (grid.wgsl `cell_idx`). */
 export function cellIndex(g: CellGrid, c: readonly number[]): number {
@@ -156,6 +177,50 @@ export function skinInit(sw: Float32Array, tAmb: number): Float32Array<ArrayBuff
     out[f] = t;
   }
   return out;
+}
+
+/**
+ * The skin plane followed by the soil planes (write at {@link skinByteOffset}):
+ * every floor slot's column at its starting state (soilInitColumn,
+ * src/physics/soil.ts) with every layer at θ₀ = θ_s · `moisture` / 100.
+ */
+export function soilColumnInit(sw: Float32Array, tAmb: number, qAmb: number, moisture: number): Float32Array<ArrayBuffer> {
+  const fl = sw.length;
+  const out = new Float32Array((1 + SOIL_FIELDS) * fl);
+  const theta0 = PHYS.SOIL_THETA_S * Math.min(1, Math.max(0, moisture / 100));
+  const memo = new Map<number, ReturnType<typeof soilInitColumn>>();
+  for (let f = 0; f < fl; f++) {
+    const s = sw[f]!;
+    const key = s < 0 ? -1 : s;
+    let c = memo.get(key);
+    if (c === undefined) { c = soilInitColumn(s, tAmb, qAmb, theta0); memo.set(key, c); }
+    out[f] = c.ts;
+    out[fl + f] = c.pond;
+    for (let i = 0; i < SOIL_LAYERS; i++) {
+      out[(2 + i) * fl + f] = c.theta[i]!;
+      out[(2 + SOIL_LAYERS + i) * fl + f] = c.temp[i]!;
+    }
+  }
+  return out;
+}
+
+/**
+ * What the skin and soil planes are set up for: 'off' (no surface energy
+ * balance), 'skin' (the skin alone) or the soil column and its starting
+ * moisture. When the key changes (or the sunlight does) the apps rewrite the
+ * planes with {@link surfaceInit}.
+ */
+export const surfaceStateKey = (p: Pick<PhysicsParams, 'surfaceEnergy' | 'soilColumn' | 'soilMoisture'>): string =>
+  !p.surfaceEnergy ? 'off' : p.soilColumn ? `soil|${p.soilMoisture}` : 'skin';
+
+/**
+ * The planes to write at {@link skinByteOffset}: the skin alone (skinInit),
+ * or, with the soil column on, the skin and the soil (soilColumnInit).
+ */
+export function surfaceInit(
+  sw: Float32Array, p: Pick<PhysicsParams, 'surfaceEnergy' | 'soilColumn' | 'soilMoisture' | 'tAmb'>, qAmb: number,
+): Float32Array<ArrayBuffer> {
+  return p.surfaceEnergy && p.soilColumn ? soilColumnInit(sw, p.tAmb, qAmb, p.soilMoisture) : skinInit(sw, p.tAmb);
 }
 
 /** The cell-data words that follow the mask in the `solid` buffer (write at byte offset n · 4). */

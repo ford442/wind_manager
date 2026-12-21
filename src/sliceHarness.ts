@@ -1,5 +1,9 @@
-import type { Params } from './sim/params';
+import { cellSize, type Params } from './sim/params';
 import { SOLID_WET_SLOTS } from './sim/fields';
+import { SIM_PARAMS_LAYOUT, packSimParams } from './sim/simParamsUniform';
+import { UniformWriter } from './sim/uniformWriter';
+import { readSoil, runSoilKernel, type SoilKernelCase, type SoilKernelResult, type SoilReadout } from './solver/soilKernel';
+import { SLICE_VARIANT } from './solver/variant';
 import { DROPLET_STRIDE } from './sim/droplets';
 import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import type { ApplyStateResult } from './sim/state';
@@ -63,6 +67,17 @@ export interface SliceHarnessApi {
   dropStats: (edgesUm?: number[]) => Promise<{
     live: number; meanR: number; r32: number; edgesUm: number[]; counts: number[]; meanX: number[]; meanY: number[];
   }>;
+  /**
+   * The skin and soil column of every ground column, and its wetness
+   * (README "Soil column"). Not part of `dump`, so parity captures are unchanged.
+   */
+  soil: () => Promise<SoilReadout>;
+  /**
+   * Run the `soil_column` kernel once on synthetic columns at the current
+   * grid, dt and T_amb (src/solver/soilKernel.ts), with the values the CPU
+   * twin needs to repeat the step (f32 as the GPU sees them).
+   */
+  soilKernel: (cases: SoilKernelCase[]) => Promise<{ results: SoilKernelResult[]; dt: number; tAmb: number; dz: number }>;
   diagnostics: () => Promise<{
     minT: number; maxT: number; maxSpeed: number; maxDivergence: number; emitted: number; finite: boolean;
   }>;
@@ -168,6 +183,18 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       }
       const mean = (v: number[]) => v.map((x, b) => ((counts[b] ?? 0) > 0 ? x / (counts[b] ?? 1) : 0));
       return { live, meanR: live ? s1 / live : 0, r32: s2 > 0 ? s3 / s2 : 0, edgesUm, counts, meanX: mean(sx), meanY: mean(sy) };
+    },
+    async soil() {
+      const f = res().sim.getFields();
+      return readSoil(res().device, f.wet, f.surfaceSlots, f.n, f.floorSlots, f.cellData.sw);
+    },
+    async soilKernel(cases) {
+      const w = new UniformWriter(SIM_PARAMS_LAYOUT.BYTE_LENGTH);
+      packSimParams(w, 0, params, 0, 0, 0);
+      const results = await runSoilKernel(res().device, SLICE_VARIANT, w.buffer, {
+        n: [params.nx, params.ny], surfaceSlots: params.nx + SOLID_WET_SLOTS, velStride: 8,
+      }, cases);
+      return { results, dt: Math.fround(params.dt), tAmb: Math.fround(params.tAmb), dz: Math.fround(cellSize(params)) };
     },
     async diagnostics() {
       const r = res();

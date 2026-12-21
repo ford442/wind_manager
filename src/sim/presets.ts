@@ -428,6 +428,28 @@ export const SIM_PRESETS: SimPreset[] = [
       em('water', LAYOUT.emitterLeft, 0.25, { useFrac: true, angleDeg: 4, spreadDeg: 10, speed: 14, rate: 14000, rMinUm: 30, rMaxUm: 500 }),
     ],
   },
+  {
+    id: 'soil-sprinkler',
+    label: 'Sprinkler on dry soil — water soaks in and cools the lawn',
+    hint: 'Sun-heated ground over the soil column, starting dry: the sprinkler’s drops soak into the loam instead of vaporizing where they land, and the wet patch evaporates from the soil, staying cooler than the sunlit lawn. Turn the sprinkler off to watch it dry out and warm up again.',
+    patch: {
+      latentOn: true,
+      surfaceEnergy: true,
+      soilColumn: true,
+      soilMoisture: 30,
+      sunFlux: 850,
+      sunAngleDeg: 35,
+      overlay: 2,
+      tAmb: 32,
+      rhAmb: 20,
+      showTracers: true,
+      showTracerStreaks: true,
+      showArrows: false,
+    },
+    emitters: [
+      em('water', LAYOUT.emitterLeft, 0.3, { useFrac: true, angleDeg: 40, spreadDeg: 14, speed: 8, rate: 14000, rMinUm: 150, rMaxUm: 800 }),
+    ],
+  },
 ];
 
 type ScalarParamKey = {

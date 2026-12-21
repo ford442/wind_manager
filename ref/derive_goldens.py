@@ -58,6 +58,25 @@ SEB_SKIN_C = M("4000.0")
 SEB_ALBEDO = M("0.23")
 SEB_DIFFUSE = M("0.15")
 WET_EVAP_VEL = M("0.005")
+# Soil constants enter as the doubles the C++/TS/WGSL hold (x() is defined below), so that
+# bounds such as theta_s - theta meet exactly at saturation, as they do in every build.
+CP_WATER = float("4180.0")
+SOIL_THETA_S = float("0.45")
+SOIL_THETA_FC = float("0.31")
+SOIL_THETA_WP = float("0.15")
+SOIL_B = float("5.4")
+SOIL_PSI_S = float("0.48")
+SOIL_KSAT = float("7.0e-6")
+SOIL_PSI_F = float("0.09")
+SOIL_POND_RET = float("0.5")
+SOIL_POND_MAX = float("2.0")
+SOIL_DZ_TOP = float("0.01")
+SOIL_DZ_RATIO = float("3.0")
+SOIL_C_DRY = float("1.2e6")
+SOIL_LAMBDA_DRY = float("0.25")
+SOIL_LAMBDA_SAT = float("1.6")
+SOIL_DAY = float("86400.0")
+SOIL_LAYERS = 4
 K0 = M("273.15")
 
 
@@ -65,6 +84,12 @@ def x(v):
     """The exact value of the double the C++ / JS side receives for literal v."""
     return M(float(v))
 
+
+CP_WATER, SOIL_THETA_S, SOIL_THETA_FC, SOIL_THETA_WP, SOIL_B, SOIL_PSI_S, SOIL_KSAT, SOIL_PSI_F = map(
+    x, (CP_WATER, SOIL_THETA_S, SOIL_THETA_FC, SOIL_THETA_WP, SOIL_B, SOIL_PSI_S, SOIL_KSAT, SOIL_PSI_F))
+SOIL_POND_RET, SOIL_POND_MAX, SOIL_DZ_TOP, SOIL_DZ_RATIO, SOIL_C_DRY, SOIL_LAMBDA_DRY, SOIL_LAMBDA_SAT, SOIL_DAY = map(
+    x, (SOIL_POND_RET, SOIL_POND_MAX, SOIL_DZ_TOP, SOIL_DZ_RATIO, SOIL_C_DRY, SOIL_LAMBDA_DRY, SOIL_LAMBDA_SAT,
+        SOIL_DAY))
 
 # --- formulas -------------------------------------------------------------------------
 
@@ -231,6 +256,141 @@ def skin_step(ts, sw, ta, qa, wet, speed, t_amb, dt):
 def skin_equilibrium(sw, t_amb):
     k = SEB_H_FREE + SEB_SOIL_G
     return mp.findroot(lambda t: sw - longwave_net(t, t_amb) - k * (t - t_amb), t_amb)
+
+
+# --- soil column (README "Soil column") ----------------------------------------------
+# Written from the README's statement of the model, not from ref/ or the shaders.
+
+SOIL_DZ = [SOIL_DZ_TOP * SOIL_DZ_RATIO**i for i in range(SOIL_LAYERS)]
+
+
+def soil_depth(i):
+    return mp.fsum(SOIL_DZ[:i]) + SOIL_DZ[i] / 2
+
+
+def soil_conductivity(th):
+    return SOIL_KSAT * (max(M(0), th) / SOIL_THETA_S) ** (2 * SOIL_B + 3)
+
+
+def soil_diffusivity(th):
+    return SOIL_B * SOIL_KSAT * SOIL_PSI_S / SOIL_THETA_S * (max(M(0), th) / SOIL_THETA_S) ** (SOIL_B + 2)
+
+
+def soil_beta(th):
+    return min(M(1), max(M(0), (th - SOIL_THETA_WP) / (SOIL_THETA_FC - SOIL_THETA_WP)))
+
+
+def infiltration_capacity(th):
+    return SOIL_KSAT * (1 + SOIL_PSI_F * (1 - th / SOIL_THETA_S) / (SOIL_DZ[0] / 2))
+
+
+def soil_lambda(th):
+    return SOIL_LAMBDA_DRY + (SOIL_LAMBDA_SAT - SOIL_LAMBDA_DRY) * th / SOIL_THETA_S
+
+
+def soil_cv(th):
+    return SOIL_C_DRY + RHO_W * CP_WATER * th
+
+
+def soil_mix(t, cap, m, t_in):
+    return (cap * t + CP_WATER * m * t_in) / (cap + CP_WATER * m)
+
+
+def soil_step(ts, pond, th, tl, sw, ta, qa, speed, t_amb, rain, dz_air, dt):
+    th, tl, dz = list(th), list(tl), SOIL_DZ
+    # 1. rain mixes into the surface water and the skin at the air temperature
+    cs0 = SEB_SKIN_C + CP_WATER * pond
+    p = pond + rain
+    tsm = soil_mix(ts, cs0, rain, ta)
+    # 2. evaporation: open water first, then beta(theta_1) of the remaining demand; at most what the air takes
+    e_wet = RHO_AIR * WET_EVAP_VEL * max(M(0), q_sat(tsm) - qa)
+    cap_air = RHO_AIR * dz_air * max(M(0), q_sat(ta) - qa)
+    ev_p = min(e_wet * dt, p, cap_air)
+    ev_s = min(soil_beta(th[0]) * (e_wet * dt - ev_p), RHO_W * th[0] * dz[0], cap_air - ev_p)
+    p -= ev_p
+    th[0] -= ev_s / (RHO_W * dz[0])
+    e = (ev_p + ev_s) / dt
+    # 3. infiltration of what the surface holds beyond the retention
+    inf = min(max(M(0), p - SOIL_POND_RET), RHO_W * infiltration_capacity(th[0]) * dt,
+              RHO_W * (SOIL_THETA_S - th[0]) * dz[0])
+    tl[0] = soil_mix(tl[0], soil_cv(th[0]) * dz[0], inf, tsm)
+    th[0] += inf / (RHO_W * dz[0])
+    p -= inf
+    # 4. runoff
+    off = max(M(0), p - SOIL_POND_MAX)
+    p -= off
+    # 5. between layers, top down
+    for i in range(SOIL_LAYERS - 1):
+        a, b = th[i], th[i + 1]
+        dzc = (dz[i] + dz[i + 1]) / 2
+        mg = RHO_W * soil_conductivity(a) * dt
+        md = RHO_W * (a - b) * min(soil_diffusivity((a + b) / 2) * dt / dzc, dz[i] * dz[i + 1] / (dz[i] + dz[i + 1]))
+        down = min(RHO_W * a * dz[i], RHO_W * (SOIL_THETA_S - b) * dz[i + 1])
+        up = min(RHO_W * b * dz[i + 1], RHO_W * (SOIL_THETA_S - a) * dz[i])
+        m = min(down, max(-up, mg + md))
+        if m > 0:
+            tl[i + 1] = soil_mix(tl[i + 1], soil_cv(b) * dz[i + 1], m, tl[i])
+        elif m < 0:
+            tl[i] = soil_mix(tl[i], soil_cv(a) * dz[i], -m, tl[i + 1])
+        th[i] = a - m / (RHO_W * dz[i])
+        th[i + 1] = b + m / (RHO_W * dz[i + 1])
+    # 6. free drainage below
+    j = SOIL_LAYERS - 1
+    dr = min(RHO_W * soil_conductivity(th[j]) * dt, RHO_W * th[j] * dz[j])
+    th[j] -= dr / (RHO_W * dz[j])
+    th = [min(SOIL_THETA_S, max(M(0), v)) for v in th]
+    p = min(SOIL_POND_MAX, max(M(0), p))
+    # 7. backward Euler for [T_s, T_1..T_4], solved as a dense system (not the Thomas algorithm)
+    n = SOIL_LAYERS + 1
+    k = [soil_lambda(th[0]) / (dz[0] / 2)]
+    k += [1 / (dz[i] / (2 * soil_lambda(th[i])) + dz[i + 1] / (2 * soil_lambda(th[i + 1]))) for i in range(SOIL_LAYERS - 1)]
+    k += [M(0)]
+    cap = [SEB_SKIN_C + CP_WATER * p] + [soil_cv(th[i]) * dz[i] for i in range(SOIL_LAYERS)]
+    a_lw = 4 * SEB_EMISSIVITY * SIGMA_SB * (tsm + K0) ** 3
+    hc = heat_transfer_coeff(speed)
+    A = mp.matrix(n, n)
+    rhs = mp.matrix(n, 1)
+    told = [tsm] + tl
+    for r in range(n):
+        A[r, r] = cap[r] / dt
+        rhs[r] = cap[r] / dt * told[r]
+    A[0, 0] += a_lw + hc
+    rhs[0] += sw - longwave_net(tsm, t_amb) + a_lw * tsm + hc * ta - L_VAP * e
+    for r in range(n - 1):
+        A[r, r] += k[r]
+        A[r + 1, r + 1] += k[r]
+        A[r, r + 1] -= k[r]
+        A[r + 1, r] -= k[r]
+    x = mp.lu_solve(A, rhs)
+    ts_new = x[0]
+    temp = [x[i + 1] for i in range(SOIL_LAYERS)]
+    return dict(ts=ts_new, pond=p, th=th, tl=temp, e=e, h=hc * (ts_new - ta), g=k[0] * (ts_new - temp[0]),
+                infiltration=inf, runoff=off, drainage=dr)
+
+
+SOIL_FIELDS = ["ts", "pond", "th0", "th1", "th2", "th3", "t0", "t1", "t2", "t3", "e", "h", "g", "infiltration",
+               "runoff", "drainage"]
+
+
+def soil_field(s, name):
+    if name.startswith("th"):
+        return s["th"][int(name[2])]
+    if name in ("t0", "t1", "t2", "t3"):
+        return s["tl"][int(name[1])]
+    return s[name]
+
+
+def soil_skin_equilibrium(sw, t_amb, q_amb, beta):
+    k = SEB_H_FREE + SEB_SOIL_G
+    ev = L_VAP * RHO_AIR * WET_EVAP_VEL * beta
+    return mp.findroot(lambda t: sw - longwave_net(t, t_amb) - k * (t - t_amb) - ev * max(M(0), q_sat(t) - q_amb), t_amb)
+
+
+def soil_init(sw, t_amb, q_amb, th0):
+    ts = soil_skin_equilibrium(sw, t_amb, q_amb, soil_beta(th0))
+    t1 = ts - SEB_SOIL_G * (ts - t_amb) / (soil_lambda(th0) / (SOIL_DZ[0] / 2))
+    d = mp.sqrt(2 * (soil_lambda(th0) / soil_cv(th0)) / (2 * mp.pi / SOIL_DAY))
+    return [ts] + [t_amb + (t1 - t_amb) * mp.exp(-(soil_depth(i) - soil_depth(0)) / d) for i in range(SOIL_LAYERS)]
 
 
 # --- formatting -------------------------------------------------------------------------
@@ -429,6 +589,54 @@ for tag, wet in (("dry", 0.0), ("wet", 1.0)):
     G(f"skin step {tag}: E", "skin_step_e", s["e"], *args, tol=0.0 if wet == 0 else REL)
 G("skin equilibrium, sunlit", "skin_equilibrium", skin_equilibrium(SWd, T_AMB), SWd, 30.0)
 G("skin equilibrium, night", "skin_equilibrium", skin_equilibrium(M(0), T_AMB), 0.0, 30.0)
+
+# --- soil column ---------------------------------------------------------------------
+
+section("soil column: loam closures")
+for th in (0.0, 0.135, 0.31, 0.45):
+    G(f"K(theta {th:g})", "soil_conductivity", soil_conductivity(x(th)), th, tol=0.0 if th == 0 else REL)
+    G(f"D(theta {th:g})", "soil_diffusivity", soil_diffusivity(x(th)), th, tol=0.0 if th == 0 else REL)
+    G(f"lambda(theta {th:g})", "soil_thermal_conductivity", soil_lambda(x(th)), th)
+    G(f"C_v(theta {th:g})", "soil_heat_capacity", soil_cv(x(th)), th)
+    G(f"f_cap(theta {th:g})", "infiltration_capacity", infiltration_capacity(x(th)), th)
+for th, want in ((0.1, M(0)), (0.15, M(0)), (0.2, None), (0.31, M(1)), (0.4, M(1))):
+    G(f"beta(theta {th:g})", "soil_beta", soil_beta(x(th)) if want is None else want, th,
+      tol=REL if want is None else 0.0)
+
+section("soil column: skin equilibrium and the starting column")
+QA = Q_AMB
+for beta in (0.0, 0.5, 1.0):
+    G(f"skin equilibrium SW {float(SWd):g}, beta {beta:g}", "soil_skin_equilibrium",
+      soil_skin_equilibrium(SWd, T_AMB, QA, x(beta)), SWd, 30.0, QA, beta)
+G("skin equilibrium, night, beta 1", "soil_skin_equilibrium", soil_skin_equilibrium(M(0), T_AMB, QA, M(1)),
+  0.0, 30.0, QA, 1.0)
+for th in (0.135, 0.45):
+    col = soil_init(SWd, T_AMB, QA, x(th))
+    for i, v in enumerate(col):
+        G(f"init theta {th:g}: {'T_s' if i == 0 else f'T_{i}'}", "soil_init", v, float(i), SWd, 30.0, QA, th)
+
+section("soil column: one step (field: 0 T_s, 1 pond, 2-5 theta, 6-9 T, 10 E, 11 H, 12 G, 13-15 infil/runoff/drain)")
+SOIL_CASES = [
+    # label, ts, pond, theta[4], temp[4], sw, ta, qa, speed, rain, dz, dt
+    ("dry sunlit lawn, still air", 53.09, 0.0, (0.135,) * 4, (51.33, 49.0, 41.2, 31.63),
+     float(SWd), 30.0, QA, 0.0, 0.0, float(H), float(DT)),
+    ("hose on a wetted lawn", 44.0, 0.6, (0.2, 0.15, 0.135, 0.135), (50.0, 48.0, 40.0, 31.6),
+     float(SWd), 24.0, 0.009, 1.0, 0.07 * float(DT), float(H), float(DT)),
+    ("saturated, ponded: runoff and drainage", 34.0, 1.99, (0.45,) * 4, (34.0, 33.5, 32.0, 30.5),
+     float(SWd), 29.0, QA, 2.0, 0.05, float(H), float(DT)),
+    ("dry crust over wet soil: capillary rise", 40.0, 0.0, (0.12, 0.35, 0.3, 0.25), (39.0, 35.0, 32.0, 30.0),
+     200.0, 31.0, QA, 0.5, 0.0, 0.25, 1.0),
+    ("one hour step: every bound", 45.0, 1.5, (0.4, 0.44, 0.3, 0.2), (44.0, 40.0, 35.0, 31.0),
+     float(SWd), 30.0, QA, 1.0, 3.0, 0.3125, 3600.0),
+]
+for label, ts, pond, th, tl, sw, ta, qa, speed, rain, dz_air, dt in SOIL_CASES:
+    args = (ts, pond, *th, *tl, sw, ta, qa, speed, 30.0, rain, dz_air, dt)
+    s = soil_step(*[x(v) for v in (ts, pond)], [x(v) for v in th], [x(v) for v in tl], x(sw), x(ta), x(qa),
+                  x(speed), T_AMB, x(rain), x(dz_air), x(dt))
+    for fi, name in enumerate(SOIL_FIELDS):
+        want = soil_field(s, name)
+        # A zero here can be a store emptied by a transfer of all it held: compare it absolutely.
+        G(f"{label}: {name}", "soil_step", want, float(fi), *args, tol=1e-15 if want == 0 else REL)
 
 header = __doc__.strip().splitlines()[0]
 text = "\n".join([

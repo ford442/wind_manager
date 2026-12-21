@@ -156,6 +156,15 @@ export const PHYSICS_SCHEMA = {
     format: (v) => `${trim(v, 0)} W/m²`,
     doc: 'Clear-sky direct irradiance normal to the beam.',
   }),
+  soilColumn: {
+    kind: 'boolean', label: 'Soil column', default: false,
+    doc: 'Under the sun-heated skin: 40 cm of loam in four layers that store water and heat; spray soaks in and evaporates from there.',
+  } satisfies BooleanSpec,
+  soilMoisture: number({
+    label: 'Soil moisture', unit: '% sat.', min: 5, max: 100, step: 5, default: 30,
+    format: (v) => `${trim(v, 0)} % sat.`,
+    doc: 'Starting water content of every layer, as a share of saturation (θ = θ_s · share; loam θ_s = 0.45).',
+  }),
 } as const;
 
 export type PhysicsKey = keyof typeof PHYSICS_SCHEMA;
@@ -172,7 +181,7 @@ export const PHYSICS_KEYS = Object.keys(PHYSICS_SCHEMA) as PhysicsKey[];
 /** The extended-physics keys (README "Extended physics"): every term's toggle and coefficients. */
 export const EXTENDED_PHYSICS_KEYS = [
   'turbulence', 'smagorinskyCs', 'vortConfinement', 'vortEps', 'canopyDrag', 'canopyCd', 'canopyLad',
-  'coalescence', 'coalescenceEff', 'surfaceEnergy', 'sunFlux',
+  'coalescence', 'coalescenceEff', 'surfaceEnergy', 'sunFlux', 'soilColumn', 'soilMoisture',
 ] as const satisfies readonly PhysicsKey[];
 export type ExtendedPhysicsKey = (typeof EXTENDED_PHYSICS_KEYS)[number];
 
@@ -264,7 +273,8 @@ export function ambientHumidity(p: Pick<PhysicsParams, 'tAmb' | 'rhAmb'>): numbe
  * |     72 | canopy_cd  | `canopyDrag ? canopyCd : 0`                     |
  * |     76 | coal_eff   | `coalescence ? coalescenceEff : 0`              |
  * |     80 | seb_on     | `surfaceEnergy ? 1 : 0`                         |
- * |  84–95 | _ext       |                                                 |
+ * |     84 | soil_on    | `surfaceEnergy && soilColumn ? 1 : 0`           |
+ * |  88–95 | _ext       |                                                 |
  */
 export const PHYSICS_EXT_LAYOUT = {
   lesCs: 64,
@@ -272,6 +282,7 @@ export const PHYSICS_EXT_LAYOUT = {
   canopyCd: 72,
   coalEff: 76,
   sebOn: 80,
+  soilOn: 84,
   /** End of the block: both `Params` structs are this long. */
   END: 96,
 } as const;
@@ -289,11 +300,12 @@ export interface PhysicsUniformLayout {
   readonly canopyCd: number;
   readonly coalEff: number;
   readonly sebOn: number;
+  readonly soilOn: number;
 }
 
 /** Each extended term's coefficient as the kernels read it (0: off). */
 export function physicsCoefficients(p: PhysicsParams): {
-  lesCs: number; vortEps: number; canopyCd: number; coalEff: number; sebOn: number;
+  lesCs: number; vortEps: number; canopyCd: number; coalEff: number; sebOn: number; soilOn: number;
 } {
   return {
     lesCs: p.turbulence ? p.smagorinskyCs : 0,
@@ -301,6 +313,8 @@ export function physicsCoefficients(p: PhysicsParams): {
     canopyCd: p.canopyDrag ? p.canopyCd : 0,
     coalEff: p.coalescence ? p.coalescenceEff : 0,
     sebOn: p.surfaceEnergy ? 1 : 0,
+    // The soil column lies under the skin: it needs the surface energy balance.
+    soilOn: p.surfaceEnergy && p.soilColumn ? 1 : 0,
   };
 }
 
@@ -312,8 +326,10 @@ export interface PhysicsPasses {
   readonly coalescence: boolean;
   /** `canopy_evaporate`. */
   readonly canopy: boolean;
-  /** `surface_energy`. */
+  /** `surface_energy` (the skin alone). */
   readonly surfaceEnergy: boolean;
+  /** `soil_column` (the skin over the soil column; replaces `surface_energy`). */
+  readonly soil: boolean;
 }
 
 export function physicsPasses(p: PhysicsParams): PhysicsPasses {
@@ -321,7 +337,8 @@ export function physicsPasses(p: PhysicsParams): PhysicsPasses {
     eddy: p.turbulence || p.vortConfinement,
     coalescence: p.coalescence,
     canopy: p.canopyDrag,
-    surfaceEnergy: p.surfaceEnergy,
+    surfaceEnergy: p.surfaceEnergy && !p.soilColumn,
+    soil: p.surfaceEnergy && p.soilColumn,
   };
 }
 
@@ -339,4 +356,5 @@ export function writePhysicsUniform(w: UniformWriter, base: number, L: PhysicsUn
   w.f32(base + L.canopyCd, c.canopyCd);
   w.f32(base + L.coalEff, c.coalEff);
   w.f32(base + L.sebOn, c.sebOn);
+  w.f32(base + L.soilOn, c.soilOn);
 }

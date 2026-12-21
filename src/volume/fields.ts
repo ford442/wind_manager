@@ -2,8 +2,11 @@ import { volumeGrid, volumeQAmb, volumeSpacing, type VolumeParams } from './para
 import { cellCount, type VolumeGrid, VOL_BYTES } from './grid';
 import { volPressureHierarchy } from './pressure';
 import { countSolid } from './voxelize';
-import { packCellData, solidBufferWords, wetBufferSlots, type CellData } from '../physics/cellData';
-import { volumeCellData, volumeCellDataKey, volumeCellGrid, volumeSkinInit, type VolCrown } from './cellData';
+import {
+  accWetBufferSlots, packCellData, skinByteOffset, solidBufferWords, surfaceInit, surfaceStateKey, wetBufferSlots,
+  type CellData,
+} from '../physics/cellData';
+import { volumeCellData, volumeCellDataKey, volumeCellGrid, type VolCrown } from './cellData';
 
 export interface VolPressureLevel {
   nx: number;
@@ -81,6 +84,7 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
   const floor = grid.nx * grid.nz;
   const cellGrid = volumeCellGrid(grid);
   const wetSlots = wetBufferSlots(cellGrid, floor);
+  const accWetSlots = accWetBufferSlots(cellGrid, floor);
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
   const all: GPUBuffer[] = [];
   const mk = (label: string, size: number) => {
@@ -119,7 +123,7 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     accQT: mk('vol accQT', n * VOL_BYTES.accQT),
     accM: mk('vol accM', n * VOL_BYTES.accM),
     wet: mk('vol wet', wetSlots * 4),
-    accWet: mk('vol accWet', wetSlots * 4),
+    accWet: mk('vol accWet', accWetSlots * 4),
     surfaceSlots: floor,
     floorSlots: floor,
     turb: mk('vol turb', n * VOL_BYTES.turb),
@@ -141,7 +145,7 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
   // The last params the cell data was written for (a mask change rewrites it too).
   let cellParams: VolumeParams = p;
   let writtenCells = '';
-  let skinOn = false;
+  let surfaceKey = 'off';
 
   function writeCellData(queue: GPUQueue, params: VolumeParams): void {
     f.cellData = volumeCellData(params, grid, f.mask, crowns);
@@ -150,8 +154,10 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     writtenCells = volumeCellDataKey(params);
   }
 
-  function writeSkin(queue: GPUQueue, params: VolumeParams): void {
-    queue.writeBuffer(f.wet, (floor + n) * 4, volumeSkinInit(params, f.cellData));
+  /** The ground skin and, with the soil column on, the soil under it (src/physics/cellData.ts). */
+  function writeSurface(queue: GPUQueue, params: VolumeParams): void {
+    queue.writeBuffer(f.wet, skinByteOffset(cellGrid, floor), surfaceInit(f.cellData.sw, params, volumeQAmb(params)));
+    surfaceKey = surfaceStateKey(params);
   }
 
   function setMask(queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload = false): void {
@@ -164,7 +170,7 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     });
     // Crowns and shade follow the new mask.
     writeCellData(queue, cellParams);
-    if (skinOn) writeSkin(queue, cellParams);
+    if (surfaceKey !== 'off') writeSurface(queue, cellParams);
   }
 
   function sync(queue: GPUQueue, params: VolumeParams): void {
@@ -173,8 +179,9 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
       writeCellData(queue, params);
       sunChanged = true;
     }
-    if (params.surfaceEnergy && (!skinOn || sunChanged)) writeSkin(queue, params);
-    skinOn = params.surfaceEnergy;
+    const key = surfaceStateKey(params);
+    if (key !== 'off' && (key !== surfaceKey || sunChanged)) writeSurface(queue, params);
+    surfaceKey = key;
   }
 
   function reset(queue: GPUQueue, params: VolumeParams): void {
@@ -186,11 +193,10 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     queue.writeBuffer(f.accQT, 0, new Int32Array(n * 2));
     queue.writeBuffer(f.accM, 0, new Int32Array(n * 3));
     queue.writeBuffer(f.wet, 0, new Float32Array(wetSlots));
-    queue.writeBuffer(f.accWet, 0, new Int32Array(wetSlots));
+    queue.writeBuffer(f.accWet, 0, new Int32Array(accWetSlots));
     queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
     writeCellData(queue, params);
-    writeSkin(queue, params);
-    skinOn = params.surfaceEnergy;
+    writeSurface(queue, params);
     for (const lv of pressure) {
       const z = new Float32Array(lv.nx * lv.ny * lv.nz);
       queue.writeBuffer(lv.p0, 0, z);

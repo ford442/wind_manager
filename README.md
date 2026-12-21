@@ -68,16 +68,17 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 
 | Job | When | Runs | Artifact |
 |---|---|---|---|
-| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
+| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
 | `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance; about an hour on SwiftShader) | `volume-shots` (the lit-yard shots of each experiment) |
 
 #### GPU checks (`npm run check:gpu`)
 
 `scripts/gpu-check.mjs` starts the Vite dev server and drives both harness pages:
 
-1. **Tiers.** A core adapter starts at *high* (the app as it was). `?gpu=mobile&bench=1` emulates a phone (WebGPU's minimum core limits, no `timestamp-query`): the slice starts at a reduced tier, never a `GpuLimitError`, and the startup benchmark steps it down when it is slow. `?gpu=compat` runs the slice on a compatibility-mode device; `?gpu=compat-min` (compatibility mode at its default limits, no storage buffers in vertex shaders) fails cleanly and names the limit. Every run that starts steps frames with finite fields.
+1. **Tiers.** A core adapter starts at *high* (the app as it was). `?gpu=mobile&bench=1` emulates a phone (WebGPU's minimum core limits, no `timestamp-query`): the slice starts at a reduced tier, never a `GpuLimitError`, and the startup benchmark steps it down when it is slow. `?gpu=compat` runs the slice on a compatibility-mode device; `?gpu=compat-min` (compatibility mode at its default limits, no storage buffers in vertex shaders) fails cleanly and names the limit. Every run that starts steps frames with finite fields (`--no-tiers` skips this section).
 2. **Volume.** The yard starts at `?tier=low`, steps, and its probe is finite (`--no-volume` skips it).
-3. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
+3. **Soil column** (`--no-soil` skips it). The WGSL `soil_column` kernel of each app (the harnesses' `soilKernel`, `src/solver/soilKernel.ts`) runs once on six synthetic columns covering every branch, against the CPU twin (to 3 mK, 2·10⁻⁶ in θ, 10⁻⁵ kg/m²). Then short slice runs at the low tier: dry ground keeps its water and its sunlit equilibrium; saturated ground drains, moistens the air above and stays more than 10 K cooler; the *Sprinkler on dry soil* preset stores water and cools the skin where it lands; and with the sprinkler off and the air relaxed to where it can take water again (relaxation at its maximum, every drop landed), the surface water goes down and nothing is gained; and a volume hose aimed at the lawn stores water in the floor cells it hits. Every store stays in range and the fields finite.
+4. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
 
 #### Shader validation (`npm run check:wgsl`)
 
@@ -331,6 +332,7 @@ These optional terms close the gaps that matter most for the downdraft story: th
 | Canopy | **Canopy drag** (C_d, LAD) | drag in `buoyancy`, interception in `update`, `canopy_evaporate` (`apply_scatter.wgsl`) | *100 ft tree shake*, *Spray into the canopy*; volume: *Hose through the hero crown* |
 | Terrain (slice) | **Terrain** (flat, slope, hill, valley; rise) | solid mask (`src/sim/terrain.ts`, `solids.ts`) | *Katabatic drain* |
 | Surface energy balance | **Sun-heated ground** (S; slice: sun angle, volume: the sun's elevation and azimuth) | `surface_energy` (`apply_scatter.wgsl`), insolation on the CPU (`src/physics/cellData.ts`) | *Sunny afternoon*; volume: *Sunny afternoon: sun-heated lawn vs the hose* |
+| Soil column | **Soil column** under *Sun-heated ground* (starting moisture) | `soil_column` in place of `surface_energy` (`apply_scatter.wgsl`), `deposit_rain` (`droplets.wgsl`), starting column on the CPU (`src/physics/soil.ts`) | *Sprinkler on dry soil*; volume: *Sunny lawn over dry soil: the hose soaks a patch* |
 
 #### Turbulence: Smagorinsky eddy viscosity
 
@@ -421,13 +423,60 @@ E  = ρ v_e w (q_sat(T_s) − q_air)⁺
 
 with α = 0.23, f_dif = 0.15, ε = 0.95, ΔT_sky = 18 K, h_free = 5.7 W/(m²·K), h_forced = 3.8 W/(m²·K) per m/s, λ = 10 W/(m²·K), C = 4000 J/(m²·K) and v_e = 5 mm/s (`SEB_*` in `common.wgsl`). S is the **Direct sun** slider (850 W/m²), i the angle between the sun and the ground's normal (terrain tilts it), e the sun's elevation, w the ground's wetness. The beam's transmittance τ is computed on the CPU while the term is on, whenever the sun, the canopy or the mask changes, by marching from each ground cell toward the sun: 0 behind a house or trunk, `exp(−G ∫ LAD ds)` through foliage. Houses and crowns therefore cast real cold shadows. Terrain shades and tilts the ground by the smooth profile its cells approximate, not by the staircase, so a uniform slope is lit uniformly.
 
-`surface_energy` steps T_s semi-implicitly (LW linearized about T_s; H and G implicit), so it is stable at any dt, and heats the air cell above by `H · dt / (ρ c_p Δy)`. In the volume, the wet ground's evaporation E also moistens that cell, in place of the wet-ground rule (which takes the same 5 mm/s transfer at the air's temperature and cools the air instead of the skin); in the slice, drops already vaporize on impact, so wet ground only cools the skin. The skin starts in equilibrium with its sunlight (the afternoon has been going for hours): with the sun 35° from the zenith, an open dry lawn on a 30 °C day sits near 53 °C while full shade sits just below the air (29 °C), so the sunlit lawn drives thermals the cold outflow has to push through. Not modelled: transpiration (the lawn is dry; a watered lawn would stay much cooler), heat conduction below one skin layer, clouds.
+`surface_energy` steps T_s semi-implicitly (LW linearized about T_s; H and G implicit), so it is stable at any dt, and heats the air cell above by `H · dt / (ρ c_p Δy)`. In the volume, the wet ground's evaporation E also moistens that cell, in place of the wet-ground rule (which takes the same 5 mm/s transfer at the air's temperature and cools the air instead of the skin); in the slice, drops already vaporize on impact, so wet ground only cools the skin. The skin starts in equilibrium with its sunlight (the afternoon has been going for hours): with the sun 35° from the zenith, an open dry lawn on a 30 °C day sits near 53 °C while full shade sits just below the air (29 °C), so the sunlit lawn drives thermals the cold outflow has to push through. Not modelled by the skin alone: water stored in the ground (the wetness is a visual 0–1 that decays in seconds) and heat conduction below one skin layer; the [soil column](#soil-column-water-and-heat-under-the-skin) adds both. Not modelled at all: transpiration, clouds.
+
+#### Soil column (water and heat under the skin)
+
+With **Soil column** on (under *Sun-heated ground*, which it needs), every floor column (slice) or floor cell (volume) gets a one-dimensional column of loam under its skin: a store of **surface water** P (kg/m², the grass film and puddles) and **4 layers** 1, 3, 9 and 27 cm thick (40 cm in all; Δz_i = 1 cm · 3^i), each with a volumetric water content θ_i (m³/m³) and a temperature T_i. Drops that land soak in instead of vaporizing (slice) or only wetting a 0–1 heuristic (volume), and the ground evaporates the water later with the skin's energy, so wet ground cools by evaporation, dries out and warms back up on the time scales of real soil. Off by default: existing states, links and presets run as before. The **Soil moisture** slider sets the starting θ of every layer as a share of saturation (30 %: θ = 0.135, below the wilting point, so dry ground does not evaporate).
+
+Closures (loam: Clapp & Hornberger 1978; Green–Ampt suction from Rawls et al. 1983; `SOIL_*` in `common.wgsl`):
+
+```
+K(θ) = K_s (θ/θ_s)^(2b+3)                    hydraulic conductivity
+D(θ) = b K_s ψ_s / θ_s · (θ/θ_s)^(b+2)        hydraulic diffusivity
+β(θ) = clamp((θ − θ_wp) / (θ_fc − θ_wp), 0, 1) evaporation efficiency of the top layer
+f(θ₁) = K_s (1 + ψ_f (1 − θ₁/θ_s) / (Δz₁/2))   infiltration capacity
+λ(θ) = λ_dry + (λ_sat − λ_dry) θ/θ_s          thermal conductivity
+C_v(θ) = C_dry + ρ_w c_w θ                    volumetric heat capacity
+```
+
+with θ_s = 0.45, θ_fc = 0.31, θ_wp = 0.15, b = 5.4, ψ_s = 0.48 m, K_s = 7 µm/s, ψ_f = 9 cm, λ_dry = 0.25 and λ_sat = 1.6 W/(m·K), C_dry = 1.2 MJ/(m³·K), c_w = 4180 J/(kg·K); grass holds P_ret = 0.5 kg/m² before any infiltrates, and P_max = 2 kg/m² before the rest runs off.
+
+One step of `soil_column` per floor slot and substep, in this order (CPU twin `soilStep` in `src/physics/soil.ts`, reference `soil_step` in `ref/wind_ref.cpp`):
+
+1. **Rain.** The water `deposit_rain` gathered for the slot this substep (fixed point, `SCALE_RAIN`) joins P and mixes into the skin at the air cell's temperature: T_s ← (C_s T_s + c_w R T_air) / (C_s + c_w R), C_s = C + c_w P.
+2. **Evaporation**, at the mixed skin temperature: open water first, then β(θ₁) of the remaining demand from the top layer, never more than the air cell can take:
+   `E_pot = ρ v_e (q_sat(T_s) − q_air)⁺`, `cap = ρ Δy (q_sat(T_air) − q_air)⁺`, `E_P = min(E_pot dt, P, cap)`, `E_θ = min(β(θ₁)(E_pot dt − E_P), ρ_w θ₁ Δz₁, cap − E_P)`.
+3. **Infiltration** of the surface water beyond P_ret into the top layer: `I = min((P − P_ret)⁺, ρ_w f(θ₁) dt, ρ_w (θ_s − θ₁) Δz₁)`.
+4. **Runoff** of the surface water beyond P_max (it leaves the domain; there is no lateral routing).
+5. **Between layers**, top down: gravity drainage ρ_w K(θ_upper) dt plus capillary diffusion ρ_w (θ_upper − θ_lower) · min(D dt / Δz_c, Δz_u Δz_l / (Δz_u + Δz_l)) (the second bound stops it at equal θ), limited by what the source holds and the room in the destination: `m = min(down, max(−up, gravity + diffusion))`.
+6. **Free drainage** out of the bottom layer, min(ρ_w K(θ₄) dt, what it holds), lost to deeper ground.
+7. **Heat**: one backward-Euler step for T_s and T_1 … T_4 together (tridiagonal, Thomas algorithm, solved for the increments so f32 keeps them):
+   `C_s dT_s/dt = SW − LW − H − G₀₁ − L_v E` (LW linearized about the mixed T_s; H, G implicit) and `C_v,i Δz_i dT_i/dt = G_{i−1,i} − G_{i,i+1}`, `G₀₁ = λ(θ₁)/(Δz₁/2) · (T_s − T₁)`, `G_{i,i+1} = (T_i − T_{i+1}) / (Δz_i/2λ_i + Δz_{i+1}/2λ_{i+1})`; no flux through the bottom.
+
+Every transfer is bounded by its source and its destination, so θ stays in [0, θ_s] and P in [0, P_max] at any dt, and water carries its sensible heat c_w T wherever it moves. The water budget closes exactly (ΔP + Σ ρ_w Δθ_i Δz_i = R − E dt − runoff − drainage) and so does the energy budget (the change of (C + c_w P) T_s + Σ C_v,i Δz_i T_i equals the heat the water carried in and out plus dt (SW − LW − H − L_v E)); `test/physics/soil.test.ts` checks both on random columns at dt from 1/480 s to an hour. The air cell above receives H (`H dt / (ρ c_p Δy)`) and the evaporated water (`E dt / (ρ Δy)`, never past saturation); the latent heat is taken from the skin. In both apps the drops' water now enters the soil: the slice's ground impact keeps its splash and wetness but deposits no vapor or cooling; a wall strike sends the share that runs down (`WALL_DRAIN`) to the soil at the foot of the wall and vaporizes the rest on the wall as before; the volume's ground and wall run-down wetting deposit the drop's mass. The ground's wetness slot shows `max(P / P_ret, (θ₁ − θ_fc)/(θ_s − θ_fc))`, clamped to 1.
+
+The column starts at rest: every layer at the starting θ, no surface water, the skin in equilibrium with its sunlight at β(θ₁) (`SW − LW − (h_free + λ)(T_s − T_amb) − L_v ρ v_e β (q_sat(T_s) − q_amb)⁺ = 0`), the top layer taking the heat the skin-only model sends into the ground, and deeper layers relaxing to T_amb with the damping depth √(2κ/ω) of the daily wave, so the skin's first steps do not move it. In *Sprinkler on dry soil* (32 °C air, 20 % RH), the sunlit ground starts near 54 °C dry (30 % sat.) and 35 °C saturated.
+
+Storage: 9 more f32 per floor slot in `wet` (the planes after the skin; `acc_wet` is unchanged and its skin slots gather the water reaching each column). That is 9/ny of a float per cell, 162 KiB on the volume's default grid, allocated whether or not the column is on.
+
+Assumptions and limits:
+
+- One soil, loam, everywhere: no texture map, no roots or transpiration, no organic layer, no frozen ground.
+- One-dimensional columns: no lateral flow below ground and no runoff routing on the surface; runoff and drainage below 40 cm leave the model. The bottom of the column is insulated.
+- Rain arrives at the air cell's temperature; the drop's own temperature is not tracked. Water that lands on roofs and trunks is lost (no gutters), as before.
+- The starting column is not a spun-up profile: changing the sun, **Soil moisture** or toggling the column rewrites it from the starting state (stored water included), like the skin.
+- dt: every bound holds at any dt, but explicit gravity drainage is only accurate while K dt is small against a layer: at dt of minutes, a wet top layer can drain into the next in one step.
+- f32: the heat step is solved for the increments, but adding an increment smaller than half of f32's resolution of the temperature itself (1–2·10⁻⁶ K between 20 and 60 °C) still rounds it away, every substep. At the default dt the deepest layer (27 cm, a time scale of days) changes by 2·10⁻⁷–10⁻⁶ K per substep, so on the GPU it mostly holds its starting temperature, and the 9 cm layer (10⁻⁶–10⁻⁵ K) resolves its faster changes only; the skin and the two upper layers carry the response over the minutes a run lasts. The water stores keep f32's 10⁻⁷ relative.
+- The air reservoir is what the solver gives: the skin's evaporation is limited by the one cell above it, so a still, saturated surface layer stops evaporation until wind or relaxation renews it. The ground takes no dew: a skin below the dew point of the air above neither evaporates nor gains water. The slice has no condensation, so its spray plume can leave the ground layer supersaturated for seconds; the soil under it then stops drying until the plume relaxes.
+
+Checks: the closures, the starting column and five steps through every branch are golden values (`ref/derive_goldens.py`, `ref/goldens.inc`) for the C++ reference, its WebAssembly build and the TypeScript twin; `test/physics/soil.test.ts` covers bounds, budgets, the starting state and the trends (dry ground never evaporates and stays hot; saturated ground drains, evaporates and stays more than 8 K cooler; a minute of hose soaks dry ground, cools it more than 10 K, and over the next hours the surface water evaporates, the top layer dries and the skin warms back up); `npm run check:gpu` runs the WGSL kernel against the twin in both apps, then the short slice runs (dry, saturated, sprinkler, recovery) and the volume hose run described under [GPU checks](#gpu-checks-npm-run-checkgpu).
 
 ### What is *not* modeled
 
 - Clouds and the microphysics beyond collision–coalescence: condensational growth, breakup, ice; a size-dependent collision efficiency
 - RANS closures, wall-damped or dynamic Smagorinsky, backscatter
-- Transpiration, soil moisture and heat below one skin layer, cloud shading (the sky is always clear)
+- Transpiration and roots, lateral water flow below ground and runoff routing (the soil column is one-dimensional, one loam everywhere), cloud shading (the sky is always clear)
 - Terrain in the yard volume, sloping (cut) cells instead of a staircase, moving obstacles
 - Coriolis, large-scale weather forcing
 
@@ -456,11 +505,11 @@ The budget is about 10⁵ cells over 32 m × 8 m × 16 m (x along the yard, y up
 
 | Grid | Cells | Spacing | All buffers | Largest storage buffer |
 |---|---:|---|---:|---|
-| **96 × 24 × 48** (default) | 110,592 | ⅓ m cubes | 31.5 MiB | droplets 6.10 MiB |
-| 128 × 32 × 64 | 262,144 | ¼ m cubes | 56.7 MiB | pressure graph 8.00 MiB |
+| **96 × 24 × 48** (default) | 110,592 | ⅓ m cubes | 31.6 MiB | droplets 6.10 MiB |
+| 128 × 32 × 64 | 262,144 | ¼ m cubes | 57.0 MiB | pressure graph 8.00 MiB |
 | 256 × 48 × 8 | 98,304 | 125 × 167 × 2000 mm | 29.4 MiB | droplets 6.10 MiB |
 
-`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q 4 B each, the solid mask and leaf area density 4 B each (plus sunlight and ground row per floor cell), canopy water 4 B in `wet` and `accWet` each, eddy viscosity and |ω| 8 B, a coalescence slot 8 B, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each, plus a 4 B coalescence partner). The extended-physics buffers cost 3.8 MiB on the default grid and are allocated whether or not a term is on, so toggling one never reallocates.
+`volumeBufferTable` (`src/volume/grid.ts`) lists the byte size of every buffer for a grid. `main.ts` checks it against the adapter's `maxStorageBufferBindingSize` and `maxBufferSize` **before** creating the device or any buffer, requests exactly the limits it uses (8 storage buffers per stage, as the slice), and re-checks it on every grid change. The panel shows the table under *GPU buffers*. Per cell: velocity 16 B (`vec4f`), T, q 4 B each, the solid mask and leaf area density 4 B each (plus sunlight and ground row per floor cell), canopy water 4 B in `wet` and `accWet` each (plus, per floor cell, wetness and the skin in both and the soil column's 9 values in `wet`), eddy viscosity and |ω| 8 B, a coalescence slot 8 B, scatter accumulators 8 + 12 B, pressure graph 32 B. The droplet cap stays at 200,000 (32 B each, plus a 4 B coalescence partner). The extended-physics buffers cost 3.9 MiB on the default grid and are allocated whether or not a term is on, so toggling one never reallocates.
 
 ### Where the volume differs from the slice, and why
 
@@ -474,7 +523,7 @@ Each item below was found by running the volume; the slice kept its behaviour. B
 | T/q relaxation | In `buoyancy` | In `advect` | `relaxInAdvect` → `RELAX_IN_ADVECT` | The y-spread buoyancy reads its neighbours' T/q, so nothing may write them in that pass. |
 | Advected T/q | Renormalized fluid weights (even split when only ~zero-weight corners are fluid) | Weighted mean of the fluid corners | `advectFluidMean` → `ADVECT_FLUID_MEAN` | Each app keeps the rule it was tuned with; neither reads T/q out of a solid. |
 | Open edges | Side cells copy the next cell in along their axis; the top copies the row below | Copy the nearest cell on no edge | `edgeNearestInterior` → `EDGE_NEAREST_INTERIOR` | The copy source must be a cell no thread rewrites in the same pass. In 3D the next cell in from an x side can still be on a z side; the nearest cell on no edge never is. |
-| Ground / wall impact | Whole drop to vapor + 12 % of its latent heat, splash `0.22 v` per drop | Impact only wets the ground (splash scaled by drop mass / cell air mass); wet ground evaporates at 5 mm/s × wetness × saturation deficit | `splashVaporizes` → `SPLASH_VAPORIZES` (`apply_wet` / `apply_wet_evaporate`) | A volume hose lands thousands of drops per second on a few cells: the slice's rule cooled the ground 24 K (below wet-bulb) and the unscaled splash fed a 40 m/s ground jet. |
+| Ground / wall impact | Whole drop to vapor + 12 % of its latent heat, splash `0.22 v` per drop | Impact only wets the ground (splash scaled by drop mass / cell air mass); wet ground evaporates at 5 mm/s × wetness × saturation deficit | `splashVaporizes` → `SPLASH_VAPORIZES` (`apply_wet` / `apply_wet_evaporate`) | A volume hose lands thousands of drops per second on a few cells: the slice's rule cooled the ground 24 K (below wet-bulb) and the unscaled splash fed a 40 m/s ground jet. With the [soil column](#soil-column-water-and-heat-under-the-skin) on, both apps send the water into the soil instead, and it evaporates from there. |
 | Water flow | Drops per second per metre of depth | Parcels: each computational drop carries `dropsPerParcel` real drops | `drop_mult` in `dim2.wgsl` (1) / `dim3.wgsl` | A point source spreads its outflow over a circle; it needs ~220 g/s (13 L/min, a hose on full) for a gust the slice gets from a line source. Parcels give that flow inside the same 200,000-drop cap. |
 
 ### Checking it

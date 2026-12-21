@@ -1,7 +1,12 @@
 import { readBufferOnce } from '../gpu/readback';
 import type { GpuApp, TierInfo } from '../gpu/app';
 import { volumeBufferTable, type BufferRow } from './grid';
-import type { VolumeParams } from './params';
+import { volumeGrid, volumeSpacing, type VolumeParams } from './params';
+import { packVolParams, VOL_PARAMS_LAYOUT } from './uniforms';
+import { UniformWriter } from '../sim/uniformWriter';
+import { readSoil, runSoilKernel, type SoilKernelCase, type SoilKernelResult, type SoilReadout } from '../solver/soilKernel';
+import { VOLUME_VARIANT } from '../solver/variant';
+import { VOL_BYTES } from './grid';
 import { probeVolume, type VolumeProbe } from './probe';
 import type { VolumeGpu } from './main';
 import type { YardCamera } from './camera';
@@ -42,6 +47,14 @@ export interface VolumeHarnessApi {
   adapter: () => string;
   /** Raw readback of the current fields, for parity captures and debugging. */
   dump: () => Promise<Record<string, number[]>>;
+  /** The skin and soil column of every floor cell, and its wetness (README "Soil column"); not part of `dump`. */
+  soil: () => Promise<SoilReadout>;
+  /**
+   * Run the `soil_column` kernel once on synthetic columns at the current
+   * grid, dt and T_amb (src/solver/soilKernel.ts), with the values the CPU
+   * twin needs to repeat the step (f32 as the GPU sees them).
+   */
+  soilKernel: (cases: SoilKernelCase[]) => Promise<{ results: SoilKernelResult[]; dt: number; tAmb: number; dz: number }>;
   /** Destroy the device as a driver reset would; resolves once the app has rebuilt. */
   loseDevice: () => Promise<void>;
   /** GpuApp state and device generation (1 after start, +1 per recovery). */
@@ -160,6 +173,21 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
         emitted: await read(fields.dropCounter, 4, true),
         rhs: await read(lv.rhs, fields.n * 4),
         solid: await read(fields.solid, fields.n * 4, true),
+      };
+    },
+    async soil() {
+      const { fields, device } = res();
+      return readSoil(device, fields.wet, fields.surfaceSlots, fields.n, fields.floorSlots, fields.cellData.sw);
+    },
+    async soilKernel(cases) {
+      const w = new UniformWriter(VOL_PARAMS_LAYOUT.BYTE_LENGTH);
+      packVolParams(w, 0, params, 0, 0, 0);
+      const g = volumeGrid(params);
+      const results = await runSoilKernel(res().device, VOLUME_VARIANT, w.buffer, {
+        n: [g.nx, g.ny, g.nz], surfaceSlots: g.nx * g.nz, velStride: VOL_BYTES.vel,
+      }, cases);
+      return {
+        results, dt: Math.fround(params.dt), tAmb: Math.fround(params.tAmb), dz: Math.fround(volumeSpacing(params)[1]),
       };
     },
     async loseDevice() {

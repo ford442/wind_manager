@@ -1,8 +1,11 @@
 import { cellSize, qAmb, type Params } from './params';
 import { N_SOLIDS, N_SOLID_FACES, rasterizeSolids, type SolidLayout } from './solids';
 import { pressureHierarchy } from './pressure';
-import { packCellData, solidBufferWords, wetBufferSlots, type CellData } from '../physics/cellData';
-import { cellDataKey, sliceCellData, sliceGrid, sliceSkinInit } from './cellData';
+import {
+  accWetBufferSlots, packCellData, skinByteOffset, solidBufferWords, surfaceInit, surfaceStateKey, wetBufferSlots,
+  type CellData,
+} from '../physics/cellData';
+import { cellDataKey, sliceCellData, sliceGrid } from './cellData';
 
 export interface PressureLevel {
   nx: number;
@@ -88,6 +91,7 @@ export function createFields(device: GPUDevice, p: Params): Fields {
   const wetLen = p.nx + SOLID_WET_SLOTS;
   const grid = sliceGrid(p);
   const wetSlots = wetBufferSlots(grid, wetLen);
+  const accWetSlots = accWetBufferSlots(grid, wetLen);
   const solids = rasterizeSolids(p);
   const pressure = pressureHierarchy(p.nx, p.ny, solids.mask).map((level): PressureLevel => {
     const count = level.nx * level.ny;
@@ -119,7 +123,7 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     accQT: mk(n * 8),
     accM: mk(n * 8),
     wet: mk(wetSlots * 4),
-    accWet: mk(wetSlots * 4),
+    accWet: mk(accWetSlots * 4),
     surfaceSlots: wetLen,
     floorSlots: p.nx,
     turb: mk(n * 8),
@@ -137,7 +141,7 @@ export function createFields(device: GPUDevice, p: Params): Fields {
 
   let writtenMask = '';
   let writtenCells = '';
-  let skinOn = false;
+  let surfaceKey = 'off';
 
   function writeCellData(queue: GPUQueue, params: Params): void {
     fields.cellData = sliceCellData(params, fields.solids);
@@ -158,9 +162,13 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     writeCellData(queue, params);
   }
 
-  /** Ground skin at equilibrium with the current sunlight (`wet` skin slots). */
-  function writeSkin(queue: GPUQueue, params: Params): void {
-    queue.writeBuffer(fields.wet, (wetLen + n) * 4, sliceSkinInit(params, fields.cellData));
+  /**
+   * Ground skin at equilibrium with the current sunlight (`wet` skin slots)
+   * and, with the soil column on, the soil under it at its starting state.
+   */
+  function writeSurface(queue: GPUQueue, params: Params): void {
+    queue.writeBuffer(fields.wet, skinByteOffset(grid, wetLen), surfaceInit(fields.cellData.sw, params, qAmb(params)));
+    surfaceKey = surfaceStateKey(params);
   }
 
   function sync(queue: GPUQueue, params: Params): void {
@@ -172,8 +180,9 @@ export function createFields(device: GPUDevice, p: Params): Fields {
       writeCellData(queue, params);
       sunChanged = true;
     }
-    if (params.surfaceEnergy && (!skinOn || sunChanged)) writeSkin(queue, params);
-    skinOn = params.surfaceEnergy;
+    const key = surfaceStateKey(params);
+    if (key !== 'off' && (key !== surfaceKey || sunChanged)) writeSurface(queue, params);
+    surfaceKey = key;
   }
 
   function reset(queue: GPUQueue, params: Params): void {
@@ -194,14 +203,13 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     queue.writeBuffer(f.accQT, 0, new Int32Array(n * 2));
     queue.writeBuffer(f.accM, 0, new Int32Array(n * 2));
     queue.writeBuffer(f.wet, 0, new Float32Array(wetSlots));
-    queue.writeBuffer(f.accWet, 0, new Int32Array(wetSlots));
+    queue.writeBuffer(f.accWet, 0, new Int32Array(accWetSlots));
     queue.writeBuffer(f.qDep, 0, new Float32Array(params.nx));
     queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
     // Domain size, the obstacle toggle, terrain and sun can change without a
     // grid rebuild.
     writeSolids(queue, params);
-    writeSkin(queue, params);
-    skinOn = params.surfaceEnergy;
+    writeSurface(queue, params);
   }
 
   function destroy(): void {

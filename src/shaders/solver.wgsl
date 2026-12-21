@@ -120,3 +120,16 @@ fn canopy_slot(k: i32) -> i32 {
 fn skin_slot(f: i32) -> i32 {
   return i32(surface_slots(P) + cell_count()) + f;
 }
+
+// Soil column of floor slot f (src/physics/soil.ts SOIL_FIELDS): field 0 is
+// the surface water (kg/m²), 1 + i the water content θ of layer i, 1 +
+// SOIL_LAYERS + i its temperature (°C). In `acc_wet`, skin_slot(f) gathers the
+// water that reached the ground there (SCALE_RAIN, kg/m²).
+fn soil_slot(f: i32, field: u32) -> i32 {
+  return skin_slot(f) + i32(floor_slot_count() * (1u + field));
+}
+
+// Ground area (m², per metre of depth in the slice) under one floor slot.
+fn floor_area() -> f32 {
+  return cell_volume() / cell_h().y;
+}

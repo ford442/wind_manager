@@ -39,7 +39,7 @@ struct Params {
   canopy_cd    : f32, // canopy drag coefficient C_d
   coal_eff     : f32, // collision–coalescence efficiency E
   seb_on       : f32, // surface energy balance
-  _ext0        : f32,
+  soil_on      : f32, // soil column under the skin (with seb_on)
   _ext1        : f32,
   _ext2        : f32,
 };
