@@ -106,6 +106,8 @@ export function volumeBufferTable(g: VolumeGrid, maxDroplets = VOLUME_MAX_DROPLE
     row('solid mask + cell data', 2 * n + 2 * floor, VOL_BYTES.scalar),
     // Wetness per floor cell, then canopy water per cell and skin temperature per floor cell.
     row('wet, accWet (each)', 2 * floor + n, VOL_BYTES.scalar),
+    // Ground height per column (src/volume/terrain.ts): voxelizer and renderer.
+    row('ground heights', floor, VOL_BYTES.scalar),
     row('turb (eddy viscosity)', n, VOL_BYTES.turb),
     row('coalescence cells', n, VOL_BYTES.coalCell),
     row('droplets', maxDroplets, VOL_BYTES.droplet),

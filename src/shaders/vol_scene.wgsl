@@ -59,13 +59,34 @@ struct GroundOut {
 
 const GROUND_MARGIN : f32 = 220.0;
 
+// Node a of the terrain grid along one axis: the margin, the yard's edge, the
+// n solver column centres, the far edge, the far margin (n + 4 nodes).
+fn ground_node(a: u32, n: u32, h: f32, extent: f32) -> f32 {
+  if (a == 0u) { return -GROUND_MARGIN; }
+  if (a == 1u) { return 0.0; }
+  if (a == n + 2u) { return extent; }
+  if (a > n + 2u) { return extent + GROUND_MARGIN; }
+  return (f32(a) - 1.5) * h;
+}
+
+// Flat ground: one quad, 6 vertices. Terrain (F_TERRAIN): (nx + 3)(nz + 3)
+// quads on the node grid above, each node at ground_at, so the drawn surface
+// is the terrain's piecewise-linear surface exactly (scene.ts `groundVertices`).
 @vertex
 fn vs_ground(@builtin(vertex_index) vi: u32) -> GroundOut {
   var c = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0),
                           vec2f(0.0, 1.0), vec2f(1.0, 1.0), vec2f(1.0, 0.0));
-  let xz = -vec2f(GROUND_MARGIN) + c[vi] * (U.domain.xz + 2.0 * GROUND_MARGIN);
   var o : GroundOut;
-  o.world = vec3f(xz.x, 0.0, xz.y);
+  if (has(F_TERRAIN)) {
+    let quads_x = U.n.x + 3u;
+    let q = vi / 6u;
+    let a = vec2u(q % quads_x, q / quads_x) + vec2u(c[vi % 6u]);
+    let xz = vec2f(ground_node(a.x, U.n.x, U.h.x, U.domain.x), ground_node(a.y, U.n.z, U.h.z, U.domain.z));
+    o.world = vec3f(xz.x, ground_at(xz), xz.y);
+  } else {
+    let xz = -vec2f(GROUND_MARGIN) + c[vi] * (U.domain.xz + 2.0 * GROUND_MARGIN);
+    o.world = vec3f(xz.x, 0.0, xz.y);
+  }
   o.pos = U.view_proj * vec4f(o.world, 1.0);
   return o;
 }
@@ -123,7 +144,7 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4f {
   let to_eye = U.cam_pos - p;
   let dist = length(to_eye);
   let v = to_eye / dist;
-  let n = vec3f(0.0, 1.0, 0.0);
+  let n = ground_normal(xz);
   let wet = clamp(wet_at(xz), 0.0, 1.0);
   var albedo = lawn_albedo(xz) * mix(1.0, 0.45, wet);
   // Wind on the lawn at a distance: bent grass shows its paler underside.
@@ -211,7 +232,7 @@ fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
   let ts = sun_at(p + n * 0.45 + U.sun_dir * 0.15);
   var col = shade_lambert(albedo, n, ts) + sun_specular(n, v, rough, 0.04, ts);
   // Contact darkening where walls meet the ground.
-  col *= 0.6 + 0.4 * smoothstep(0.0, 0.6, p.y);
+  col *= 0.6 + 0.4 * smoothstep(0.0, 0.6, p.y - ground_at(p.xz));
   return vec4f(apply_fog(col, dist, -v), 1.0);
 }
 
@@ -418,8 +439,9 @@ fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
   if (cell_hash(cell, 3u) > density) { return o; }
   let outside = length(max(max(-base_xz, base_xz - U.domain.xz), vec2f(0.0)));
   if (outside > 6.0) { return o; }
-  let base = vec3f(base_xz.x, 0.0, base_xz.y);
-  if (solid_at(vec3f(base_xz.x, 0.5 * U.h.y, base_xz.y)) > 0.3) { return o; }
+  let gy = ground_at(base_xz);
+  let base = vec3f(base_xz.x, gy, base_xz.y);
+  if (obstacle_at(vec3f(base_xz.x, gy + 0.5 * U.h.y, base_xz.y)) > 0.3) { return o; }
 
   let height = (0.14 + 0.26 * cell_hash(cell, 4u)) * (1.0 - 0.3 * clamp(outside / 6.0, 0.0, 1.0));
   let width = (0.011 + 0.009 * cell_hash(cell, 5u)) / sqrt(density);
@@ -456,7 +478,7 @@ fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
   let albedo = mix(U.ground_color * 0.55, U.ground_color * mix(vec3f(1.5, 1.6, 0.9), vec3f(1.9, 1.7, 0.8), tone), t)
     * mix(1.0, 0.6, wet);
   var nrm = normalize(vec3f(facing.x, 0.0, facing.y) * 0.45 + vec3f(0.0, 1.0, 0.0) - vec3f(lean.x, 0.0, lean.y) * 0.5);
-  let ts = sun_at(vec3f(p.x, max(p.y, 0.12), p.z));
+  let ts = sun_at(vec3f(p.x, max(p.y, gy + 0.12), p.z));
   let ndl = dot(nrm, U.sun_dir);
   let through = max(-dot(vec3f(facing.x, 0.0, facing.y), U.sun_dir), 0.0) * 0.35;
   let occl = 0.35 + 0.65 * t;

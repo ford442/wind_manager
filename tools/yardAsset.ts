@@ -197,12 +197,13 @@ export function yardDocument(): WriterDocument {
 
   // Back fence: 1.8 m boards along z = 1.2 m, thinner than a cell (surface
   // voxelization keeps it one cell thick), and posts that are only drawn.
+  // On terrain both are draped over the ground (src/volume/terrain.ts).
   const fz = 1.2;
   const fx0 = 1.4;
   const fx1 = W - 1.4;
   const boards = new MeshBuilder().box([fx0, 0, fz - 0.025], [fx1, 1.8, fz + 0.025]);
   add(
-    { name: 'fence_back', extras: { wind: { kind: 'fence', solid: 'surface' } } },
+    { name: 'fence_back', extras: { wind: { kind: 'fence', solid: 'surface', ground: 'follow' } } },
     { name: 'fence_back', primitives: [boards.prim(M.fence)] },
   );
   const posts = new MeshBuilder();
@@ -213,7 +214,7 @@ export function yardDocument(): WriterDocument {
   }
   posts.box([fx0, 1.45, fz + 0.025], [fx1, 1.53, fz + 0.085]); // rail
   posts.box([fx0, 0.25, fz + 0.025], [fx1, 0.33, fz + 0.085]); // rail
-  add({ name: 'fence_back_posts', extras: { wind: { kind: 'post' } } }, { name: 'fence_back_posts', primitives: [posts.prim(M.fence)] });
+  add({ name: 'fence_back_posts', extras: { wind: { kind: 'post', ground: 'follow' } } }, { name: 'fence_back_posts', primitives: [posts.prim(M.fence)] });
 
   return { generator: 'wind_manager tools/yardAsset.ts', materials, meshes, nodes, roots };
 }

@@ -4,6 +4,7 @@ import { volPressureHierarchy } from './pressure';
 import { countSolid } from './voxelize';
 import { packCellData, solidBufferWords, wetBufferSlots, type CellData } from '../physics/cellData';
 import { volumeCellData, volumeCellDataKey, volumeCellGrid, volumeSkinInit, type VolCrown } from './cellData';
+import { volumeGround, type VolumeGround } from './terrain';
 
 export interface VolPressureLevel {
   nx: number;
@@ -47,10 +48,14 @@ export interface VolumeFields {
   coalCells: GPUBuffer;
   partner: GPUBuffer;
   /**
-   * Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside collider `id`
-   * (src/volume/voxelize.ts), then the static cell data (src/physics/cellData.ts).
+   * Solid mask, one `u32` per cell: 0 fluid, `id + 1` inside collider `id`,
+   * VOL_TERRAIN_MASK in the ground (src/volume/voxelize.ts), then the static
+   * cell data (src/physics/cellData.ts).
    */
   solid: GPUBuffer;
+  /** The ground on this grid (src/volume/terrain.ts) and its height table on the GPU (one f32 per column). */
+  ground: VolumeGround;
+  groundHeights: GPUBuffer;
   /** CPU copy of the cell data after the mask. */
   cellData: CellData;
   /** CPU copy of `solid` (the pressure graphs, the probe and walk collision read it). */
@@ -75,8 +80,12 @@ export interface VolumeFields {
   destroy: () => void;
 }
 
-export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: readonly VolCrown[] = []): VolumeFields {
+export function createVolumeFields(
+  device: GPUDevice, p: VolumeParams, crowns: readonly VolCrown[] = [], groundIn: VolumeGround | null = null,
+): VolumeFields {
   const grid = volumeGrid(p);
+  const ground = groundIn ?? volumeGround(p.terrain, p.terrainRise, grid);
+  if (ground.nx !== grid.nx || ground.ny !== grid.ny || ground.nz !== grid.nz) throw new Error('createVolumeFields: ground is for another grid');
   const n = cellCount(grid);
   const floor = grid.nx * grid.nz;
   const cellGrid = volumeCellGrid(grid);
@@ -126,7 +135,9 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     coalCells: mk('vol coal cells', n * VOL_BYTES.coalCell),
     partner: mk('vol coal partner', p.maxDroplets * 4),
     solid: mk('vol solid', solidBufferWords(cellGrid) * 4),
-    cellData: volumeCellData(p, grid, empty, crowns),
+    ground,
+    groundHeights: mk('vol ground heights', ground.heights.byteLength),
+    cellData: volumeCellData(p, grid, empty, crowns, ground),
     mask: empty,
     solidCells: 0,
     pressure,
@@ -138,13 +149,15 @@ export function createVolumeFields(device: GPUDevice, p: VolumeParams, crowns: r
     destroy: () => { for (const b of all) b.destroy(); },
   };
 
+  device.queue.writeBuffer(f.groundHeights, 0, ground.heights);
+
   // The last params the cell data was written for (a mask change rewrites it too).
   let cellParams: VolumeParams = p;
   let writtenCells = '';
   let skinOn = false;
 
   function writeCellData(queue: GPUQueue, params: VolumeParams): void {
-    f.cellData = volumeCellData(params, grid, f.mask, crowns);
+    f.cellData = volumeCellData(params, grid, f.mask, crowns, ground);
     queue.writeBuffer(f.solid, n * 4, packCellData(cellGrid, f.cellData));
     cellParams = params;
     writtenCells = volumeCellDataKey(params);

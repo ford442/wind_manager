@@ -24,6 +24,7 @@ export const YARD_LAYOUT = {
 /** `YardU.flags` (yard_common.wgsl). */
 export const YARD_FLAGS = {
   volume: 1, drops: 2, grass: 4, leaves: 8, thermal: 16, tracers: 32, dust: 64, shadow: 128, history: 256, cvd: 512,
+  terrain: 1024,
 } as const;
 
 export type Quality = 'low' | 'medium' | 'high';

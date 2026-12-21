@@ -237,6 +237,8 @@
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
           <label class="row">Ambient RH <input type="range" id="rh"><span class="val" id="rh-v"></span></label>
           <label class="row">Grid <select id="grid"></select></label>
+          <label class="row" title="The slice's ground profiles across the yard (along x, the same at every z), voxelized as whole cells. A change re-voxelizes and restarts the run.">Terrain <select id="terrain"></select></label>
+          <label class="row">Terrain rise <input type="range" id="terrain-rise" min="0.25" max="3" step="0.25"><span class="val" id="terrain-rise-v"></span></label>
           <label class="row" title="Grids, droplet pool and render quality for this GPU. Auto picks from the GPU's limits and a short benchmark at start.">Quality tier <select id="tier-select"></select></label>
           <div class="hint" id="tier-status">—</div>
         </div>

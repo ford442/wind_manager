@@ -6,6 +6,7 @@ import { VOLUME_VARIANT } from '../solver/variant';
 import { dispatchSeedBase } from '../sim/seed';
 import type { VolumeFields } from './fields';
 import type { VolumeParams } from './params';
+import { emitterWorldY } from './terrain';
 import {
   VOL_EMITTER_ARRAY_BYTES,
   VOL_PARAMS_LAYOUT,
@@ -72,6 +73,7 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields, b
       list.push({
         emitter: em, count, seed: seed++, slot: water ? emitted % p.maxDroplets : 0,
         mult: water ? em.dropsPerParcel / scale : 1,
+        y: emitterWorldY(fields.ground, em),
       });
       if (water) {
         emitted += count;

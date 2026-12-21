@@ -7,7 +7,7 @@
 @group(0) @binding(0) var<uniform> U : YardU;
 @group(0) @binding(1) var samp : sampler;                 // linear, clamp to edge
 @group(0) @binding(2) var vel_tex : texture_3d<f32>;      // solver grid: velocity (m/s), w = T − T_amb (K)
-@group(0) @binding(3) var aux_tex : texture_3d<f32>;      // solver grid: RH (0–1), solid (0/1), ground wetness (j = 0), 0
+@group(0) @binding(3) var aux_tex : texture_3d<f32>;      // solver grid: RH (0–1), solid (0/1), ground wetness (j = 0), ground cell (0/1)
 @group(0) @binding(4) var mist_tex : texture_3d<f32>;     // mist grid: σ drops, σ haze, σ dust (1/m)
 @group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky
 @group(0) @binding(6) var noise_tex : texture_2d<f32>;    // 64 × 64 blue noise ranks (r)
@@ -23,6 +23,8 @@
 @group(0) @binding(16) var<storage, read> particles : array<Particle>;
 @group(0) @binding(17) var<storage, read> drops : array<Droplet>;
 @group(0) @binding(18) var<storage, read> mesh_rows : array<vec4f>;
+// Ground height (m) at each solver column centre, k * nx + i (src/volume/terrain.ts); read only under F_TERRAIN.
+@group(0) @binding(19) var<storage, read> ground_h : array<f32>;
 
 @group(0) @binding(20) var vel_out : texture_storage_3d<rgba16float, write>;
 @group(0) @binding(21) var aux_out : texture_storage_3d<rgba16float, write>;
@@ -64,7 +66,52 @@ fn solid_at(p: vec3f) -> f32 {
   return textureSampleLevel(aux_tex, samp, uvw(p), 0.0).y;
 }
 
-// Ground wetness at (x, z): the j = 0 layer, sampled at its centre height.
+// --- Ground (src/volume/terrain.ts) -----------------------------------------------
+// The drawn ground: bilinear between the solver's column centres, level beyond
+// the outermost ones; y = 0 without F_TERRAIN. Its staircase of ground cells
+// (aux.w) is what the solver sees; surfaces, shadows and particles use this.
+
+// Ground height (m) at (x, z) (uses ground_h, U). Twin of terrain.ts `groundAt`.
+fn ground_at(xz: vec2f) -> f32 {
+  if (!has(F_TERRAIN)) { return 0.0; }
+  let n = vec2i(U.n.xz);
+  let g = clamp(xz / U.h.xz - 0.5, vec2f(0.0), vec2f(n - 1));
+  let i0 = vec2i(floor(g));
+  let i1 = min(i0 + 1, n - 1);
+  let f = g - vec2f(i0);
+  let a = mix(ground_h[i0.y * n.x + i0.x], ground_h[i0.y * n.x + i1.x], f.x);
+  let b = mix(ground_h[i1.y * n.x + i0.x], ground_h[i1.y * n.x + i1.x], f.x);
+  return mix(a, b, f.y);
+}
+
+// Unit normal of the drawn ground at (x, z), over half a cell each way.
+fn ground_normal(xz: vec2f) -> vec3f {
+  if (!has(F_TERRAIN)) { return vec3f(0.0, 1.0, 0.0); }
+  let e = 0.5 * U.h.xz;
+  let dx = (ground_at(xz + vec2f(e.x, 0.0)) - ground_at(xz - vec2f(e.x, 0.0))) / (2.0 * e.x);
+  let dz = (ground_at(xz + vec2f(0.0, e.y)) - ground_at(xz - vec2f(0.0, e.y))) / (2.0 * e.y);
+  return normalize(vec3f(-dx, 1.0, -dz));
+}
+
+// A point `above` metres over the ground at (x, z), and at least at the centre
+// of the first cell above its staircase (ground cells read zero wind). Flat
+// ground: (x, above, z).
+fn over_ground(xz: vec2f, above: f32) -> vec3f {
+  if (!has(F_TERRAIN)) { return vec3f(xz.x, above, xz.y); }
+  let g = ground_at(xz);
+  let air = (floor(g / U.h.y + 0.5) + 0.5) * U.h.y;
+  return vec3f(xz.x, max(g + above, air), xz.y);
+}
+
+// Solid fraction at p of everything but the ground's cells (uses aux_tex, samp).
+fn obstacle_at(p: vec3f) -> f32 {
+  if (!in_domain(p)) { return 0.0; }
+  let a = textureSampleLevel(aux_tex, samp, uvw(p), 0.0);
+  return a.y - a.w;
+}
+
+// Ground wetness at (x, z): the j = 0 layer, sampled at its centre height (it
+// holds each column's wetness whatever the terrain).
 fn wet_at(xz: vec2f) -> f32 {
   if (any(xz < vec2f(0.0)) || any(xz > U.domain.xz)) { return 0.0; }
   return textureSampleLevel(aux_tex, samp, uvw(vec3f(xz.x, 0.5 * U.h.y, xz.y)), 0.0).z;

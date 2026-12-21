@@ -1,5 +1,5 @@
 import { GltfError, loadGltf, type GltfPrimitive, type GltfScene } from '../gltf/gltf';
-import type { ColliderObject, SolidMode } from './voxelize';
+import { MAX_COLLIDERS, type ColliderObject, type SolidMode } from './voxelize';
 
 /**
  * The yard as the asset describes it (`public/models/yard.glb`, built by
@@ -12,6 +12,8 @@ import type { ColliderObject, SolidMode } from './voxelize';
  *     "kind": "house" | "fence" | "trunk" | "post" | "collider" | …,   (free text, for the HUD)
  *     "solid": "volume" | "surface",   voxelized into the solver's mask (see voxelize.ts)
  *     "visible": false,                not drawn (an invisible collider); default true
+ *     "ground": "follow",              on terrain, draped over the ground (a fence) instead of
+ *                                     raised whole to the lowest ground under it (src/volume/terrain.ts)
  *     "sway": { "tree": "tree_4", "from": 2.6, "to": 3.74 },
  *                                     vertices between heights `from` and `to` follow that tree's sway
  *     "tree": { "height": 5.2, "depth": 1, "crownRadius": 1.14, "trunkTau": 2.6,
@@ -31,6 +33,8 @@ export interface YardObject {
   primitives: GltfPrimitive[];
   /** Index into `trees` and the height band that sways with it. */
   sway: { tree: number; from: number; to: number } | null;
+  /** On terrain: raised whole ('rigid') or draped over the ground ('follow'). */
+  ground: 'rigid' | 'follow';
 }
 
 export interface YardTree {
@@ -45,6 +49,8 @@ export interface YardTree {
   windAmp: number;
   phase: number;
   trunkRadius: number;
+  /** Height (m) the tree was raised to stand on terrain (src/volume/terrain.ts `placeYard`); 0 as authored. */
+  base: number;
 }
 
 export interface YardScene {
@@ -112,6 +118,7 @@ export function interpretYard(scene: GltfScene): YardScene {
       windAmp: num(t, 'windAmp', where, 1),
       phase: num(t, 'phase', where, 0),
       trunkRadius: num(t, 'trunkRadius', where, 0.1),
+      base: 0,
     });
   }
 
@@ -133,6 +140,9 @@ export function interpretYard(scene: GltfScene): YardScene {
       if (ti === undefined) throw new GltfError(`${n.name}: sway refers to unknown tree "${wind.sway.tree}"`);
       sway = { tree: ti, from: num(wind.sway, 'from', n.name), to: num(wind.sway, 'to', n.name) };
     }
+    if (wind.ground !== undefined && wind.ground !== 'follow' && wind.ground !== 'rigid') {
+      throw new GltfError(`${n.name}: extras.wind.ground must be "follow" or "rigid"`);
+    }
     const obj: YardObject = {
       name: n.name,
       kind: typeof wind.kind === 'string' ? wind.kind : 'prop',
@@ -140,10 +150,12 @@ export function interpretYard(scene: GltfScene): YardScene {
       solid: (solid as SolidMode | undefined) ?? null,
       primitives: n.primitives,
       sway,
+      ground: wind.ground === 'follow' ? 'follow' : 'rigid',
     };
     objects.push(obj);
     if (obj.solid) colliders.push({ name: n.name, mode: obj.solid, triangles: primitiveTriangles(n.primitives) });
   }
+  if (colliders.length > MAX_COLLIDERS) throw new GltfError(`more than ${MAX_COLLIDERS} solid nodes`);
   return { objects, trees, colliders, warnings: [...scene.warnings] };
 }
 

@@ -19,6 +19,7 @@ const F_DUST    : u32 = 64u;
 const F_SHADOW  : u32 = 128u;  // sun_tex holds this frame's transmittance
 const F_HISTORY : u32 = 256u;  // the mist history is valid (else the march starts over)
 const F_CVD     : u32 = 512u;  // colour-vision-deficiency-safe palette (palette.wgsl)
+const F_TERRAIN : u32 = 1024u; // the ground is terrain (ground_h, yard_bind.wgsl); else flat at y = 0
 
 struct YardU {
   view_proj      : mat4x4f,
@@ -61,7 +62,7 @@ struct YardU {
 struct YTree {
   a : vec4f, // crown x, y, z, crown radius
   b : vec4f, // trunkTau, foliageTau, windAmp, phase
-  c : vec4f, // height, depth, trunk radius, 0
+  c : vec4f, // height, depth, trunk radius, base height (m: raised onto terrain; 0 on flat ground)
 };
 
 const MAX_TREES : u32 = 16u;

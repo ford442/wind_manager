@@ -7,8 +7,13 @@
 //                     crosses; odd = the cell centre is inside.
 //   voxelize_surface  one thread per triangle of a thin collider; every cell its
 //                     box touches (separating-axis test) becomes solid.
+//   voxelize_terrain  one thread per (i, k) column; the cells whose centre is at
+//                     or below the ground's height there (src/volume/terrain.ts,
+//                     CPU twin voxelizeGroundCpu) become ground. Out to the open
+//                     sides; the top rows stay clear.
 //
-// Mask value: 0 fluid, id + 1 inside collider id (atomicMax: the larger id wins).
+// Mask value: 0 fluid, id + 1 inside collider id (atomicMax: the larger id wins),
+// VOL_TERRAIN_ID + 1 (dim3.wgsl) in the ground.
 // Assembled as: generated prelude + common + dim3 + grid + this file.
 
 struct VoxU {
@@ -28,6 +33,8 @@ struct VoxU {
 // Per collider: first triangle, triangle count, mode (0 volume, 1 surface), 0.
 @group(0) @binding(2) var<storage, read> objects : array<vec4u>;
 @group(0) @binding(3) var<storage, read_write> mask : array<atomic<u32>>;
+// Ground height (m) at each column centre, index k * nx + i.
+@group(0) @binding(4) var<storage, read> ground : array<f32>;
 
 const ROW_WORDS : u32 = 4u; // 128 rows (MAX_VOXEL_ROWS)
 
@@ -168,5 +175,20 @@ fn voxelize_surface(@builtin(global_invocation_id) gid: vec3u) {
         if (triangle_touches_box(a, b, c, center, half)) { mark(cell, id); }
       }
     }
+  }
+}
+
+@compute @workgroup_size(8, 8)
+fn voxelize_terrain(@builtin(global_invocation_id) gid: vec3u) {
+  let n = vec3i(V.n);
+  let i = i32(gid.x);
+  let k = i32(gid.y);
+  if (i >= n.x || k >= n.z) { return; }
+  let top = ground[k * n.x + i];
+  // One correctly rounded product and a compare: the CPU twin gets the same cells.
+  let rows = n.y - i32(V.edge_clear) - 1;
+  for (var j = 0; j < rows; j++) {
+    if ((f32(j) + 0.5) * V.h.y > top) { break; }
+    atomicMax(&mask[cell_idx(vec3i(i, j, k), n)], VOL_TERRAIN_ID + 1u);
   }
 }
