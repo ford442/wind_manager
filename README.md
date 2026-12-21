@@ -414,7 +414,7 @@ The profile (rise H up to 3 m) is voxelized into the solid mask as whole cells (
 - **The yard on the ground**: houses, trunks and their colliders are raised whole to the lowest ground under them, snapped down to a whole row of the default grid, so a house's uphill side is dug into the slope; a tree's trunk, collider, crown and sway band move together. Nodes tagged `extras.wind.ground: "follow"` (the back fence and its posts) are cut at the column-centre planes and draped, each vertex raised by the ground under it.
 - **Emitters and camera**: an emitter's height is measured from the drawn ground (and kept 5 cm above its column's ground cells). The walker's eye stays 1.7 m above the drawn surface and its body collides with houses and trunks only, at knee and chest height above the ground; the orbit eye stays 0.3 m above it; double-clicking the yard moves the source to where the view ray meets the surface.
 
-Limits: the ground is a staircase of whole cells, ⅓ m steps on the default grid (no cut cells), which adds form drag to a drainage flow; profiles vary along x only; changing the profile or rise re-places the yard and restarts the run.
+Limits: the ground is a staircase of whole cells, ⅓ m steps on the default grid (no cut cells), which adds form drag to a drainage flow; profiles vary along x only; changing the profile or rise re-places the yard and restarts the run. Spray that lands on steep steps can cool the air below the wet-bulb temperature. The hose aimed at the house on the hill peaks at 18.9 K below ambient (16.6 K at 20 s), against about 15 K for the wet-bulb limit, which the vertical hose on flat ground reaches. The same spray on flat ground peaks at 15.9 K. Not yet explained. A likely cause: buried ground cells hold ambient T and q (they have no fluid neighbour to copy from), and drops next to a step sample them, so they keep evaporating.
 
 #### Surface energy balance (sun-heated ground)
 
@@ -494,11 +494,12 @@ Each item below was found by running the volume; the slice kept its behaviour. B
 npm test                           # CPU: operator = −D_f G_f, Galerkin levels, V-cycle settings, voxelizer, terrain, glTF, camera, uniform layout (runs in CI)
 npm run check:volume -- --shots shots                 # headless Chromium + WebGPU acceptance run (local)
 npm run check:volume -- --shots shots --before main   # …plus before | after images against another revision
+npm run check:volume -- --only terrain                # only the terrain checks (or --only flat)
 ```
 
-`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), checks that the glTF colliders are in the mask and that the GPU voxelization equals the CPU reference, runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. The physics runs draw only the side view; the shots render the full lit yard, paused, at the end of each experiment (orbit view), plus a first-person shot from beside the hose toward the sun and a wind shot (tracers and dust, no mist). `--before REV` checks out `REV` in a temporary git worktree, serves it on its own Vite server, runs the same presets for the same sim time with that revision's harness, and writes `compare-<shot>.png` (before | after). `--quality low|medium|high` picks the render tier for the shots. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
+`check:volume` starts a Vite server, opens `volume.html?harness` (offscreen rendering, no frame loop, `window.__wmVolume` API), checks that the glTF colliders are in the mask and that the GPU voxelization equals the CPU reference, runs each experiment for 20 s of sim time, and probes the GPU fields every 2 s. The terrain group (below) adds the geometry checks of every profile and two experiments on non-flat ground. The physics runs draw only the side view; the shots render the full lit yard, paused, at the end of each experiment (orbit view), plus a first-person shot from beside the hose toward the sun and a wind shot (tracers and dust, no mist). `--before REV` checks out `REV` in a temporary git worktree, serves it on its own Vite server, runs the same presets for the same sim time with that revision's harness, and writes `compare-<shot>.png` (before | after). `--quality low|medium|high` picks the render tier for the shots. On a machine without a GPU it uses SwiftShader (`--use-webgpu-adapter=swiftshader`). Set `PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs` if Playwright is installed globally. `--dt 0.0167` doubles the substep for a faster software run.
 
-Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before 248b224`): **17 / 17 checks pass.** The solver itself is unchanged; its numbers moved slightly from the first volume's (−z front 6.3 m instead of 6.7 m, crown sway 3.5 cm instead of 2.7 cm) because the solids now come from the asset: the back fence is new and the trunks are voxelized from meshes.
+Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before 248b224`): **17 / 17 checks pass.** The solver itself is unchanged; its numbers moved slightly from the first volume's (−z front 6.3 m instead of 6.7 m, crown sway 3.5 cm instead of 2.7 cm) because the solids now come from the asset: the back fence is new and the trunks are voxelized from meshes. Re-run with `--only flat` after terrain was added: the same 17 checks pass with the same numbers.
 
 | Done when | Measured |
 |---|---|
@@ -514,6 +515,21 @@ Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots a
 | ![Yard volume, latent heat on: lit spray, tracer streaks spreading along the lawn to the hero tree](public/gallery/volume-latent-on.jpg) | ![Yard volume, latent heat off: the same spray, tracers only in a column over the hose](public/gallery/volume-latent-off.jpg) |
 | **First person, beside the hose, toward the sun** | **Wind only: tracers and dust** |
 | ![First person: the spray column, the sun with bloom, outflow streaks across the lawn](public/gallery/volume-first-person.jpg) | ![Tracers spreading from the hose and a dust veil lifted from the dry lawn past the wet patch](public/gallery/volume-wind.jpg) |
+
+**Terrain** (`--only terrain`, SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment): **35 / 35 checks pass** (32 terrain checks plus the 3 shared mask and buffer checks).
+
+| Done when | Measured |
+|---|---|
+| CPU and GPU voxelization match cell for cell on representative grids and slopes | 24 cases: the yard, coarse, fine and slab grids × slope 2 m / 3 m, hill 2.5 m / 0.75 m, valley 1.5 m / 3 m, with the yard placed on each: 0 of 3,022,848 cells differ. Every column's top ground cell is within half a cell of its height (worst 0.167 m on the default grid, whose half cell is 0.167 m) |
+| Rendered ground, mask, solver and table agree | Slope, hill and valley on the default grid: the live mask equals the placed colliders plus the CPU ground (0 cells differ); the solver's first air row matches the staircase in all 4,608 columns; the drawn surface, read back from the depth buffer at 384 points (380–381 visible from above), is within 0.38–0.52 cm of the height table |
+| Camera collision | The walker crosses the slope, hill and valley along a clear lane with its eye 1.7000 m above the drawn ground; walking uphill into the house on the hill stops at x = 8.08 m, against its wall (centre 8.96 m) |
+| Flow on non-flat ground | Hose halfway up the 2 m slope: the cold outflow reaches 6.3 m downhill and 4.3 m uphill by t = 20 s (±z 6.3 / 5.7 m), with the ground 14.8 K below ambient. Hose aimed at the house on the hill: 16.6 K below ambient at 20 s (peak 18.9 K), below the wet-bulb limit (see the limits under [Terrain](#terrain)) |
+| Solids and the ground | In both runs (the slope hose, and a hose aimed at the house on the hill): |u| = 0 in every solid cell (13,824 / 12,000 of them ground) and 0 into every ground or solid face; face divergence ≤ 0.21 /s |
+| Spray on non-flat ground | No live parcel inside the ground or a solid (of up to 125,130 / 73,715); the spray wets 221 / 159 ground columns, the farthest 2.9 / 4.7 m from the source |
+
+| Slope: hose halfway up (the side view: the cold pool drains downhill, left) |
+|---|
+| ![The yard on a 2 m slope: the spray, wet lawn, and in the side view the cold outflow running farther down the staircase than up it](public/gallery/volume-slope-hose.jpg) |
 
 Before | after (`check:volume --before 248b224`, same preset, same sim time):
 
