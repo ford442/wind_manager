@@ -203,6 +203,7 @@ double coalesced_radius(double r_a, double r_b, double g) {
 
 namespace {
 constexpr double K0 = 273.15;
+constexpr double PI_EXACT = 3.14159265358979323846;  // soil_init only (CPU-side, like soil.ts)
 }
 
 double longwave_net(double ts_c, double t_amb_c) {
@@ -245,6 +246,188 @@ double skin_equilibrium(double sw, double t_amb) {
     if (std::fabs(step) < 1e-12) break;
   }
   return t;
+}
+
+// --- Soil column -----------------------------------------------------------------
+
+double soil_dz(int i) { return SOIL_DZ_TOP * std::pow(SOIL_DZ_RATIO, i); }
+
+double soil_depth(int i) {
+  double z = 0.0;
+  for (int j = 0; j < i; ++j) z += soil_dz(j);
+  return z + 0.5 * soil_dz(i);
+}
+
+double soil_conductivity(double theta) {
+  return SOIL_KSAT * std::pow(std::max(0.0, theta) / SOIL_THETA_S, 2.0 * SOIL_B + 3.0);
+}
+
+double soil_diffusivity(double theta) {
+  return SOIL_B * SOIL_KSAT * SOIL_PSI_S / SOIL_THETA_S *
+         std::pow(std::max(0.0, theta) / SOIL_THETA_S, SOIL_B + 2.0);
+}
+
+double soil_beta(double theta) {
+  return std::min(1.0, std::max(0.0, (theta - SOIL_THETA_WP) / (SOIL_THETA_FC - SOIL_THETA_WP)));
+}
+
+double infiltration_capacity(double theta) {
+  return SOIL_KSAT * (1.0 + SOIL_PSI_F * (1.0 - theta / SOIL_THETA_S) / (0.5 * soil_dz(0)));
+}
+
+double soil_thermal_conductivity(double theta) {
+  return SOIL_LAMBDA_DRY + (SOIL_LAMBDA_SAT - SOIL_LAMBDA_DRY) * theta / SOIL_THETA_S;
+}
+
+double soil_heat_capacity(double theta) { return SOIL_C_DRY + RHO_W * CP_WATER * theta; }
+
+namespace {
+double mix_water(double t, double cap, double m, double t_in) {
+  return (cap * t + CP_WATER * m * t_in) / (cap + CP_WATER * m);
+}
+}  // namespace
+
+SoilStep soil_step(const SoilColumn& c, double sw, double ta, double qa, double speed, double t_amb,
+                   double rain_in, double dz_air, double dt) {
+  double dz[SOIL_LAYERS], th[SOIL_LAYERS], tl[SOIL_LAYERS];
+  for (int i = 0; i < SOIL_LAYERS; ++i) {
+    dz[i] = soil_dz(i);
+    th[i] = c.theta[i];
+    tl[i] = c.temp[i];
+  }
+  // 1. rain
+  const double rain = std::max(0.0, rain_in);
+  const double cs0 = SEB_SKIN_C + CP_WATER * c.pond;
+  double pond = c.pond + rain;
+  const double ts_mix = mix_water(c.ts, cs0, rain, ta);
+  // 2. evaporation
+  const double e_wet = RHO_AIR * WET_EVAP_VEL * std::max(0.0, q_sat(ts_mix) - qa);
+  const double air_cap = RHO_AIR * dz_air * std::max(0.0, q_sat(ta) - qa);
+  const double ev_pond = std::min(std::min(e_wet * dt, pond), air_cap);
+  const double ev_soil =
+      std::min(std::min(soil_beta(th[0]) * (e_wet * dt - ev_pond), RHO_W * th[0] * dz[0]), air_cap - ev_pond);
+  pond -= ev_pond;
+  th[0] -= ev_soil / (RHO_W * dz[0]);
+  const double e = (ev_pond + ev_soil) / dt;
+  // 3. infiltration
+  const double infil = std::min(std::min(std::max(0.0, pond - SOIL_POND_RET),
+                                         RHO_W * infiltration_capacity(th[0]) * dt),
+                                RHO_W * (SOIL_THETA_S - th[0]) * dz[0]);
+  tl[0] = mix_water(tl[0], soil_heat_capacity(th[0]) * dz[0], infil, ts_mix);
+  th[0] += infil / (RHO_W * dz[0]);
+  pond -= infil;
+  // 4. runoff
+  const double runoff = std::max(0.0, pond - SOIL_POND_MAX);
+  pond -= runoff;
+  // 5. between layers
+  for (int i = 0; i + 1 < SOIL_LAYERS; ++i) {
+    const double a = th[i], b = th[i + 1];
+    const double dzc = 0.5 * (dz[i] + dz[i + 1]);
+    const double mg = RHO_W * soil_conductivity(a) * dt;
+    const double md = RHO_W * (a - b) *
+                      std::min(soil_diffusivity(0.5 * (a + b)) * dt / dzc, dz[i] * dz[i + 1] / (dz[i] + dz[i + 1]));
+    const double down = std::min(RHO_W * a * dz[i], RHO_W * (SOIL_THETA_S - b) * dz[i + 1]);
+    const double up = std::min(RHO_W * b * dz[i + 1], RHO_W * (SOIL_THETA_S - a) * dz[i]);
+    const double m = std::min(down, std::max(-up, mg + md));
+    if (m > 0.0) {
+      tl[i + 1] = mix_water(tl[i + 1], soil_heat_capacity(b) * dz[i + 1], m, tl[i]);
+    } else if (m < 0.0) {
+      tl[i] = mix_water(tl[i], soil_heat_capacity(a) * dz[i], -m, tl[i + 1]);
+    }
+    th[i] = a - m / (RHO_W * dz[i]);
+    th[i + 1] = b + m / (RHO_W * dz[i + 1]);
+  }
+  // 6. free drainage
+  constexpr int last = SOIL_LAYERS - 1;
+  const double drain = std::min(RHO_W * soil_conductivity(th[last]) * dt, RHO_W * th[last] * dz[last]);
+  th[last] -= drain / (RHO_W * dz[last]);
+  for (double& v : th) v = std::min(SOIL_THETA_S, std::max(0.0, v));
+  pond = std::min(SOIL_POND_MAX, std::max(0.0, pond));
+  // 7. heat: backward Euler on the increments of [T_s, T_1..T_n]
+  constexpr int n = SOIL_LAYERS + 1;
+  double t[n], k[n], sub[n] = {}, diag[n] = {}, sup[n] = {}, rhs[n] = {};
+  t[0] = ts_mix;
+  for (int i = 0; i < SOIL_LAYERS; ++i) t[i + 1] = tl[i];
+  k[0] = soil_thermal_conductivity(th[0]) / (0.5 * dz[0]);
+  for (int i = 0; i + 1 < SOIL_LAYERS; ++i) {
+    k[i + 1] = 1.0 / (0.5 * dz[i] / soil_thermal_conductivity(th[i]) +
+                      0.5 * dz[i + 1] / soil_thermal_conductivity(th[i + 1]));
+  }
+  k[n - 1] = 0.0;
+  const double tk = ts_mix + K0;
+  const double lw_a = 4.0 * SEB_EMISSIVITY * SIGMA_SB * tk * tk * tk;
+  const double hc = heat_transfer_coeff(speed);
+  const double cs = SEB_SKIN_C + CP_WATER * pond;
+  diag[0] = cs / dt + lw_a + hc + k[0];
+  sup[0] = -k[0];
+  rhs[0] = sw - longwave_net(ts_mix, t_amb) - hc * (ts_mix - ta) - k[0] * (ts_mix - t[1]) - L_VAP * e;
+  for (int i = 1; i < n; ++i) {
+    const double cap = soil_heat_capacity(th[i - 1]) * dz[i - 1];
+    sub[i] = -k[i - 1];
+    diag[i] = cap / dt + k[i - 1] + k[i];
+    sup[i] = -k[i];
+    rhs[i] = k[i - 1] * (t[i - 1] - t[i]) + (i + 1 < n ? k[i] * (t[i + 1] - t[i]) : 0.0);
+  }
+  for (int i = 1; i < n; ++i) {
+    const double w = sub[i] / diag[i - 1];
+    diag[i] -= w * sup[i - 1];
+    rhs[i] -= w * rhs[i - 1];
+  }
+  double xs[n];
+  xs[n - 1] = rhs[n - 1] / diag[n - 1];
+  for (int i = n - 2; i >= 0; --i) xs[i] = (rhs[i] - sup[i] * xs[i + 1]) / diag[i];
+
+  SoilStep out{};
+  out.col.ts = ts_mix + xs[0];
+  out.col.pond = pond;
+  for (int i = 0; i < SOIL_LAYERS; ++i) {
+    out.col.theta[i] = th[i];
+    out.col.temp[i] = tl[i] + xs[i + 1];
+  }
+  out.e = e;
+  out.h = hc * (out.col.ts - ta);
+  out.g = k[0] * (out.col.ts - out.col.temp[0]);
+  out.infiltration = infil;
+  out.runoff = runoff;
+  out.drainage = drain;
+  return out;
+}
+
+double soil_skin_equilibrium(double sw, double t_amb, double q_amb, double beta) {
+  const double k = SEB_H_FREE + SEB_SOIL_G;
+  const double ev = L_VAP * RHO_AIR * WET_EVAP_VEL * beta;
+  double t = t_amb;
+  for (int i = 0; i < 60; ++i) {
+    const double tk = t + K0;
+    const double qs = q_sat(t);
+    const double wet = qs > q_amb ? 1.0 : 0.0;
+    const double es = 610.94 * std::exp(17.625 * t / (t + 243.04));
+    const double des = es * 17.625 * 243.04 / ((t + 243.04) * (t + 243.04));
+    const double dqs = 0.622 * 101325.0 * des / ((101325.0 - 0.378 * es) * (101325.0 - 0.378 * es));
+    const double f = sw - longwave_net(t, t_amb) - k * (t - t_amb) - ev * wet * (qs - q_amb);
+    const double df = -4.0 * SEB_EMISSIVITY * SIGMA_SB * tk * tk * tk - k - ev * wet * dqs;
+    const double step = f / df;
+    t -= step;
+    if (std::fabs(step) < 1e-12) break;
+  }
+  return t;
+}
+
+SoilColumn soil_init(double sw, double t_amb, double q_amb, double theta0) {
+  SoilColumn c{};
+  c.pond = 0.0;
+  for (int i = 0; i < SOIL_LAYERS; ++i) c.theta[i] = theta0;
+  if (sw < 0.0) {
+    c.ts = t_amb;
+    for (double& v : c.temp) v = t_amb;
+    return c;
+  }
+  c.ts = soil_skin_equilibrium(sw, t_amb, q_amb, soil_beta(theta0));
+  const double t1 = c.ts - SEB_SOIL_G * (c.ts - t_amb) / (soil_thermal_conductivity(theta0) / (0.5 * soil_dz(0)));
+  const double kappa = soil_thermal_conductivity(theta0) / soil_heat_capacity(theta0);
+  const double d = std::sqrt(2.0 * kappa / (2.0 * PI_EXACT / SOIL_DAY));
+  for (int i = 0; i < SOIL_LAYERS; ++i) c.temp[i] = t_amb + (t1 - t_amb) * std::exp(-(soil_depth(i) - soil_depth(0)) / d);
+  return c;
 }
 
 }  // namespace wind_ref

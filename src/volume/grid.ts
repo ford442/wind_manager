@@ -95,6 +95,9 @@ export function levelDims(g: VolumeGrid, levels = 4): [number, number, number][]
 export function volumeBufferTable(g: VolumeGrid, maxDroplets = VOLUME_MAX_DROPLETS): BufferRow[] {
   const n = cellCount(g);
   const floor = g.nx * g.nz;
+  // SOIL_FIELDS (src/physics/soil.ts), restated: this file has no imports.
+  // test/volume/grid.test.ts ties both rows to src/physics/cellData.ts.
+  const soilPlanes = 9;
   const row = (name: string, count: number, stride: number, storage = true): BufferRow =>
     ({ name, count, stride, bytes: count * stride, storage });
   const rows: BufferRow[] = [
@@ -104,9 +107,11 @@ export function volumeBufferTable(g: VolumeGrid, maxDroplets = VOLUME_MAX_DROPLE
     row('accM', n, VOL_BYTES.accM),
     // Mask, then leaf area density per cell, sunlight and ground row per floor cell.
     row('solid mask + cell data', 2 * n + 2 * floor, VOL_BYTES.scalar),
-    // Wetness per floor cell, then canopy water per cell and skin temperature per floor cell.
-    row('wet, accWet (each)', 2 * floor + n, VOL_BYTES.scalar),
-    // Ground height per column (src/volume/terrain.ts): voxelizer and renderer.
+    // Wetness per floor cell, canopy water per cell, skin temperature per floor
+    // cell, then the soil column per floor cell (SOIL_FIELDS planes).
+    row('wet', floor + n + (1 + soilPlanes) * floor, VOL_BYTES.scalar),
+    // The same up to the skin plane, whose slots gather the water reaching the soil.
+    row('accWet', floor + n + floor, VOL_BYTES.scalar),
     row('ground heights', floor, VOL_BYTES.scalar),
     row('turb (eddy viscosity)', n, VOL_BYTES.turb),
     row('coalescence cells', n, VOL_BYTES.coalCell),

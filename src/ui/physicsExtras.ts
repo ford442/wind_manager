@@ -15,6 +15,8 @@ export interface ExtraGroup {
   readonly sliders: readonly NumericPhysicsKey[];
   /** One line under the toggle (formula / caveat). */
   readonly note: string;
+  /** Shown inside this term's body (an earlier group): it only runs with that term on. */
+  readonly requires?: BooleanPhysicsKey;
 }
 
 export const EXTRA_GROUPS: readonly ExtraGroup[] = [
@@ -37,6 +39,10 @@ export const EXTRA_GROUPS: readonly ExtraGroup[] = [
   {
     toggle: 'surfaceEnergy', sliders: ['sunFlux'],
     note: 'Sun-heated ground skin: C dT_s/dt = SW − LW − H − G − LE.',
+  },
+  {
+    toggle: 'soilColumn', sliders: ['soilMoisture'], requires: 'surfaceEnergy',
+    note: '40 cm of loam in 4 layers under the skin store water and heat: spray soaks in, drains and evaporates later.',
   },
 ];
 
@@ -140,10 +146,12 @@ export function buildPhysicsExtras(
   onChange: () => void = () => {},
 ): () => void {
   const syncers: (() => void)[] = [];
+  const bodies = new Map<BooleanPhysicsKey, HTMLElement>();
   for (const g of EXTRA_GROUPS) {
     const spec = PHYSICS_SCHEMA[g.toggle];
     const { row, input } = toggleRow(style, spec.label, spec.doc);
-    host.append(row);
+    const parent = (g.requires && bodies.get(g.requires)) || host;
+    parent.append(row);
     const body = document.createElement('div');
     body.append(noteEl(style, g.note));
     for (const key of g.sliders) {
@@ -166,7 +174,8 @@ export function buildPhysicsExtras(
       body.append(x.el);
       syncers.push(x.sync);
     }
-    host.append(body);
+    parent.append(body);
+    bodies.set(g.toggle, body);
     const show = () => { body.style.display = params[g.toggle] ? '' : 'none'; };
     input.addEventListener('change', () => {
       params[g.toggle] = input.checked;

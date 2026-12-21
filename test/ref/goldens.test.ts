@@ -25,6 +25,10 @@ import {
 } from '../../src/physics/dropsize';
 import { qSat } from '../../src/physics/params';
 import {
+  infiltrationCapacity, soilBeta, soilConductivity, soilDiffusivity, soilHeatCapacity, soilInitColumn,
+  soilSkinEquilibrium, soilStep, soilThermalConductivity, type SoilStepResult,
+} from '../../src/physics/soil';
+import {
   confinementForce, eddyViscosityLimit, filterWidth, smagorinskyNu, strainRateMagnitude,
 } from '../../src/physics/turbulence';
 import { terrainHeight, type TerrainKind } from '../../src/sim/terrain';
@@ -79,6 +83,27 @@ const skin = (args: number[]) =>
   skinStep(a(args, 0), a(args, 1), a(args, 2), a(args, 3), a(args, 4), a(args, 5), a(args, 6), a(args, 7));
 
 /** The TypeScript twin of each `wr_<fn>`, adapted to the flat C signature. */
+/** wr_soil_step's field index (ref/wind_ref_c.h) on the twin's result. */
+const SOIL_STEP_FIELDS: ((r: SoilStepResult) => number)[] = [
+  (r) => r.ts, (r) => r.pond,
+  (r) => r.theta[0]!, (r) => r.theta[1]!, (r) => r.theta[2]!, (r) => r.theta[3]!,
+  (r) => r.temp[0]!, (r) => r.temp[1]!, (r) => r.temp[2]!, (r) => r.temp[3]!,
+  (r) => r.e, (r) => r.h, (r) => r.g, (r) => r.infiltration, (r) => r.runoff, (r) => r.drainage,
+];
+const soil = (args: number[]): number => {
+  const [field, ts, pond, th0, th1, th2, th3, t0, t1, t2, t3, sw, ta, qa, speed, tAmb, rain, dz, dt] = args as [
+    number, number, number, number, number, number, number, number, number, number, number, number, number,
+    number, number, number, number, number, number];
+  const r = soilStep(
+    { ts, pond, theta: [th0, th1, th2, th3], temp: [t0, t1, t2, t3] },
+    { sw, ta, qa, speed, tAmb, rain, dz, dt },
+  );
+  return SOIL_STEP_FIELDS[field]!(r);
+};
+const soilInit = (field: number, sw: number, tAmb: number, qAmb: number, theta0: number): number => {
+  const c = soilInitColumn(sw, tAmb, qAmb, theta0);
+  return field === 0 ? c.ts : c.temp[field - 1]!;
+};
 const vc = (args: number[]) => confinementForce(a(args, 0), a(args, 1), args.slice(2, 5), args.slice(5, 8));
 
 /** The C ABI passes the terrain kind as its index: ref/wind_ref.hpp terrain_height. */
@@ -117,6 +142,15 @@ const TS_TWINS: Record<string, Fn> = {
   skin_step_h: (...args) => skin(args).h,
   skin_step_e: (...args) => skin(args).e,
   skin_equilibrium: skinEquilibrium,
+  soil_conductivity: soilConductivity,
+  soil_diffusivity: soilDiffusivity,
+  soil_beta: soilBeta,
+  infiltration_capacity: infiltrationCapacity,
+  soil_thermal_conductivity: soilThermalConductivity,
+  soil_heat_capacity: soilHeatCapacity,
+  soil_skin_equilibrium: soilSkinEquilibrium,
+  soil_init: soilInit,
+  soil_step: (...args) => soil(args),
 };
 
 /** Reference functions the TS side has no standalone twin of (the GPU inlines them). */

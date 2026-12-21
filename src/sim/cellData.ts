@@ -3,7 +3,6 @@ import {
   absorbedSunlight,
   cellCountOf,
   floorSlotsOf,
-  skinInit,
   type CellData,
   type CellGrid,
   type Sun,
@@ -88,7 +87,5 @@ export function sliceCellData(p: Params, solids: SolidLayout): CellData {
 export const cellDataKey = (p: Params): string =>
   [p.canopyLad, p.surfaceEnergy ? `${p.sunAngleDeg}|${p.sunFlux}` : 'no sun'].join('|');
 
-/** Skin temperatures in equilibrium with the current sun. */
-export const sliceSkinInit = (p: Params, data: CellData): Float32Array<ArrayBuffer> => skinInit(data.sw, p.tAmb);
 
 export { cellCountOf, floorSlotsOf };

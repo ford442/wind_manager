@@ -24,6 +24,11 @@
 //   longwave_net, heat_transfer_coeff,            apply_scatter.wgsl `surface_energy`,
 //     absorbed_shortwave, skin_step,                src/physics/surface.ts
 //     skin_equilibrium
+//   soil_conductivity, soil_diffusivity,          apply_scatter.wgsl `soil_column`,
+//     soil_beta, infiltration_capacity,             src/physics/soil.ts
+//     soil_thermal_conductivity,
+//     soil_heat_capacity, soil_step,
+//     soil_skin_equilibrium, soil_init
 //   terrain_height                                src/sim/terrain.ts (slice; CPU only)
 //
 // Double precision here, f32 on the GPU: agreement is to ~1e-6 relative, which is
@@ -62,6 +67,22 @@ constexpr double SEB_SKIN_C = 4000.0;        // J/(m^2 K), skin heat capacity
 constexpr double SEB_ALBEDO = 0.23;          // lawn albedo
 constexpr double SEB_DIFFUSE = 0.15;         // diffuse sky light, share of the direct beam
 constexpr double WET_EVAP_VEL = 0.005;       // m/s, wet-ground transfer velocity
+constexpr double CP_WATER = 4180.0;          // J/(kg K), liquid water
+constexpr double SOIL_THETA_S = 0.45;        // m^3/m^3, saturated water content (loam porosity)
+constexpr double SOIL_THETA_FC = 0.31;       // m^3/m^3, field capacity
+constexpr double SOIL_THETA_WP = 0.15;       // m^3/m^3, wilting point (evaporation stops)
+constexpr double SOIL_B = 5.4;               // Clapp-Hornberger b (loam)
+constexpr double SOIL_PSI_S = 0.48;          // m, saturated suction head (loam)
+constexpr double SOIL_KSAT = 7.0e-6;         // m/s, saturated hydraulic conductivity (loam)
+constexpr double SOIL_PSI_F = 0.09;          // m, Green-Ampt wetting-front suction (loam)
+constexpr double SOIL_POND_RET = 0.5;        // kg/m^2, surface water grass holds (no infiltration below)
+constexpr double SOIL_POND_MAX = 2.0;        // kg/m^2, surface water before runoff
+constexpr double SOIL_DZ_TOP = 0.01;         // m, top layer
+constexpr double SOIL_DZ_RATIO = 3.0;        // each layer this much thicker than the one above
+constexpr double SOIL_C_DRY = 1.2e6;         // J/(m^3 K), dry loam
+constexpr double SOIL_LAMBDA_DRY = 0.25;     // W/(m K), dry loam
+constexpr double SOIL_LAMBDA_SAT = 1.6;      // W/(m K), saturated loam
+constexpr double SOIL_DAY = 86400.0;         // s, period of the wave the starting column follows
 
 // Saturation mixing ratio [kg/kg] at t_c [deg C], 1013.25 hPa (Magnus form).
 // Like params.ts (not common.wgsl) returns 0 at/below -243 C, where the formula is singular.
@@ -171,5 +192,49 @@ SkinStep skin_step(double ts, double sw, double ta, double qa, double wet, doubl
                    double dt);
 // Dry skin in still air at ambient: SW = LW(T_s) + (h_free + G)(T_s - T_amb) (Newton).
 double skin_equilibrium(double sw, double t_amb);
+
+// --- Soil column under the skin (README "Soil column") -----------------------------
+
+constexpr int SOIL_LAYERS = 4;
+// Thickness of layer i [m]: SOIL_DZ_TOP * SOIL_DZ_RATIO^i.
+double soil_dz(int i);
+// Depth of layer i's centre [m].
+double soil_depth(int i);
+// K_s (theta/theta_s)^(2b+3) [m/s].
+double soil_conductivity(double theta);
+// b K_s psi_s / theta_s (theta/theta_s)^(b+2) [m^2/s].
+double soil_diffusivity(double theta);
+// clamp((theta - theta_wp) / (theta_fc - theta_wp), 0, 1).
+double soil_beta(double theta);
+// K_s (1 + psi_f (1 - theta/theta_s) / (dz_1/2)) [m/s].
+double infiltration_capacity(double theta);
+// lambda_dry + (lambda_sat - lambda_dry) theta/theta_s [W/(m K)].
+double soil_thermal_conductivity(double theta);
+// C_dry + rho_w c_w theta [J/(m^3 K)].
+double soil_heat_capacity(double theta);
+
+struct SoilColumn {
+  double ts;                    // skin temperature [C]
+  double pond;                  // surface water [kg/m^2]
+  double theta[SOIL_LAYERS];    // volumetric water content [m^3/m^3]
+  double temp[SOIL_LAYERS];     // layer temperature [C]
+};
+struct SoilStep {
+  SoilColumn col;
+  double e;             // evaporation into the air cell [kg/(m^2 s)]
+  double h;             // sensible heat into the air with the new T_s [W/m^2]
+  double g;             // skin -> top layer with the new temperatures [W/m^2]
+  double infiltration;  // [kg/m^2] this step
+  double runoff;        // [kg/m^2]
+  double drainage;      // out of the bottom layer [kg/m^2]
+};
+// One step: rain, evaporation, infiltration, runoff, layer exchange, drainage,
+// then one backward-Euler step of skin + layer temperatures (Thomas algorithm).
+SoilStep soil_step(const SoilColumn& c, double sw, double ta, double qa, double speed, double t_amb,
+                   double rain, double dz_air, double dt);
+// SW - LW(T_s) - (h_free + G)(T_s - T_amb) - L rho v_e beta (q_sat(T_s) - q_amb)^+ = 0 (Newton).
+double soil_skin_equilibrium(double sw, double t_amb, double q_amb, double beta);
+// The starting column: theta0 everywhere, the skin at soil_skin_equilibrium, the layers below.
+SoilColumn soil_init(double sw, double t_amb, double q_amb, double theta0);
 
 }  // namespace wind_ref

@@ -72,6 +72,43 @@ describe('state JSON', () => {
   });
 });
 
+describe('soil column in saved states', () => {
+  it('decodes a link saved before the soil column existed with the column off', () => {
+    const old = serializeState(defaultParams()) as unknown as Record<string, unknown>;
+    // A v2 state from before the soil keys: the same object without them.
+    const { soilColumn: _c, soilMoisture: _m, ...before } = old;
+    const parsed = parseSavedState({ ...before, surfaceEnergy: true });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    expect(parsed.state.surfaceEnergy).toBe(true);
+    expect(parsed.state.soilColumn).toBe(false);
+    expect(parsed.state.soilMoisture).toBe(defaultParams().soilMoisture);
+    const target = defaultParams();
+    expect(applySavedState(target, parsed.state).adjusted.filter((m) => m.startsWith('Soil'))).toEqual([]);
+    expect([target.surfaceEnergy, target.soilColumn]).toEqual([true, false]);
+  });
+
+  it('round-trips the soil settings through JSON and the URL hash', () => {
+    const p = customParams();
+    Object.assign(p, { surfaceEnergy: true, soilColumn: true, soilMoisture: 85 });
+    const json = importStateJson(exportStateJson(p));
+    const hash = decodeStateHash(encodeStateHash(p));
+    for (const r of [json, hash]) {
+      if (!('state' in r)) throw new Error(r.error);
+      expect([r.state.surfaceEnergy, r.state.soilColumn, r.state.soilMoisture]).toEqual([true, true, 85]);
+    }
+  });
+
+  it('clamps an out-of-range moisture and ignores a mistyped toggle', () => {
+    const parsed = parseSavedState({ ...serializeState(defaultParams()), soilColumn: 'yes', soilMoisture: 400 });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    expect(parsed.state.soilColumn).toBe(false);
+    const target = defaultParams();
+    const result = applySavedState(target, parsed.state);
+    expect(target.soilMoisture).toBe(100);
+    expect(result.adjusted).toContain('Soil moisture capped at 100 % sat.');
+  });
+});
+
 describe('URL hash', () => {
   it('round-trips through encode/decode', () => {
     const p = customParams();

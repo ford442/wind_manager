@@ -14,6 +14,9 @@ import {
   spacing,
   volumeBufferTable,
 } from '../../src/volume/grid';
+import { accWetBufferSlots, wetBufferSlots } from '../../src/physics/cellData';
+import { SOIL_FIELDS } from '../../src/physics/soil';
+import { volumeCellGrid } from '../../src/volume/cellData';
 import { at } from '../helpers';
 
 const yard = gridById('yard');
@@ -82,8 +85,13 @@ describe('volumeBufferTable', () => {
     expect(row('vel0').bytes).toBe(n * VOL_BYTES.vel);
     expect(row('T0').bytes).toBe(n * VOL_BYTES.scalar);
     expect(row('droplets').bytes).toBe(VOLUME_MAX_DROPLETS * VOL_BYTES.droplet);
-    // Wetness and skin temperature per floor cell, canopy water per cell.
-    expect(row('wet').count).toBe(2 * yard.nx * yard.nz + n);
+    // Wetness, skin temperature and the soil column per floor cell, canopy water per cell:
+    // what createVolumeFields allocates (src/physics/cellData.ts).
+    const cells = volumeCellGrid(yard);
+    expect(row('wet').count).toBe(wetBufferSlots(cells, yard.nx * yard.nz));
+    expect(row('wet').count).toBe((2 + SOIL_FIELDS) * yard.nx * yard.nz + n);
+    expect(row('accWet').count).toBe(accWetBufferSlots(cells, yard.nx * yard.nz));
+    expect(row('accWet').count).toBe(2 * yard.nx * yard.nz + n);
     // The mask, leaf area per cell, sunlight and ground row per floor cell.
     expect(row('solid').count).toBe(2 * n + 2 * yard.nx * yard.nz);
     expect(row('turb').bytes).toBe(n * VOL_BYTES.turb);

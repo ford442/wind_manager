@@ -84,4 +84,3 @@ export function volumeCellData(
 export const volumeCellDataKey = (p: VolumeParams): string =>
   [p.canopyLad, p.surfaceEnergy ? [p.sunElevationDeg, p.sunAzimuthDeg, p.sunFlux].join('|') : 'no sun'].join('|');
 
-export const volumeSkinInit = (p: VolumeParams, data: CellData): Float32Array<ArrayBuffer> => skinInit(data.sw, p.tAmb);

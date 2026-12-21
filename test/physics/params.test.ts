@@ -98,7 +98,9 @@ describe('writePhysicsUniform', () => {
       expect(at(layout.relax)).toBe(Math.fround(p.relax));
       expect(at(layout.damp)).toBe(Math.fround(p.damp));
       // Extended physics: off by default, so every coefficient is 0.
-      for (const o of [layout.lesCs, layout.vortEps, layout.canopyCd, layout.coalEff, layout.sebOn]) expect(at(o)).toBe(0);
+      for (const o of [layout.lesCs, layout.vortEps, layout.canopyCd, layout.coalEff, layout.sebOn, layout.soilOn]) {
+        expect(at(o)).toBe(0);
+      }
     }
   });
   it('writes each extended term’s coefficient only when its toggle is on', () => {
@@ -114,8 +116,30 @@ describe('writePhysicsUniform', () => {
     expect(at(SIM_PARAMS_LAYOUT.canopyCd)).toBe(Math.fround(p.canopyCd));
     expect(at(SIM_PARAMS_LAYOUT.coalEff)).toBe(Math.fround(p.coalescenceEff));
     expect(at(SIM_PARAMS_LAYOUT.sebOn)).toBe(1);
-    expect(physicsPasses(p)).toEqual({ eddy: true, coalescence: true, canopy: true, surfaceEnergy: true });
-    expect(physicsPasses(defaultParams())).toEqual({ eddy: false, coalescence: false, canopy: false, surfaceEnergy: false });
+    expect(at(SIM_PARAMS_LAYOUT.soilOn)).toBe(0);
+    expect(physicsPasses(p)).toEqual({ eddy: true, coalescence: true, canopy: true, surfaceEnergy: true, soil: false });
+    expect(physicsPasses(defaultParams())).toEqual({
+      eddy: false, coalescence: false, canopy: false, surfaceEnergy: false, soil: false,
+    });
+  });
+  it('runs the soil column in place of the skin, and only under it', () => {
+    for (const [layout, base] of [[SIM_PARAMS_LAYOUT, defaultParams()], [VOL_PARAMS_LAYOUT, defaultVolumeParams()]] as const) {
+      const soilOn = (p: typeof base) => {
+        const w = new UniformWriter(layout.BYTE_LENGTH);
+        writePhysicsUniform(w, 0, layout, p);
+        return new DataView(w.buffer).getFloat32(layout.soilOn, true);
+      };
+      // Without the skin the soil column has nothing to run under.
+      const alone = { ...base, soilColumn: true };
+      expect(soilOn(alone)).toBe(0);
+      expect(physicsPasses(alone)).toMatchObject({ surfaceEnergy: false, soil: false });
+      const both = { ...base, surfaceEnergy: true, soilColumn: true };
+      expect(soilOn(both)).toBe(1);
+      expect(physicsPasses(both)).toMatchObject({ surfaceEnergy: false, soil: true });
+    }
+    // Both apps' Params carry soil_on at the same offset (the former _ext0).
+    expect(SIM_PARAMS_LAYOUT.soilOn).toBe(84);
+    expect(VOL_PARAMS_LAYOUT.soilOn).toBe(84);
   });
   it('q_amb is RH times q_sat(T_amb)', () => {
     expect(ambientHumidity({ tAmb: 30, rhAmb: 20 })).toBeCloseTo(0.2 * qSat(30), 15);

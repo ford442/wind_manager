@@ -310,6 +310,15 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
     apply: (p) => base(p, [defaultHose()], true, { surfaceEnergy: true, sunFlux: 850 }),
   },
   {
+    id: 'soil-hose',
+    label: 'Sunny lawn over dry soil: the hose soaks a patch',
+    // The soil column under the skin starts at 30 % of saturation (below the
+    // wilting point: no evaporation until the hose wets it).
+    apply: (p) => base(p, [defaultHose()], true, {
+      surfaceEnergy: true, sunFlux: 850, soilColumn: true, soilMoisture: 30,
+    }),
+  },
+  {
     id: 'mist-coalescence',
     label: 'Fine Rosin–Rammler mist with coalescence',
     apply: (p) => base(p, [waterEmitter(defaultHose().x, VOLUME_DOMAIN.d * 0.5, {

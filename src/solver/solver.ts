@@ -310,6 +310,13 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       bindings: (b) => ({ 0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 5: b.solid, 7: b.wet }),
       dispatch: (g) => [wg1(g.floorSlots, 64)],
     } satisfies SP,
+    // The skin over the soil column (in place of surface_energy): it also
+    // takes the water deposit_rain gathered in accWet's skin slots.
+    soil: {
+      name: 'soil_column', module: scatter, entry: 'soil_column',
+      bindings: (b) => ({ 0: b.params, 1: b.vel0, 2: b.T0, 3: b.q0, 5: b.solid, 7: b.wet, 8: b.accWet }),
+      dispatch: (g) => [wg1(g.floorSlots, 64)],
+    } satisfies SP,
     eddy: cellsPass('eddy_viscosity', advect, 'eddy_viscosity', (b) => ({
       0: b.params, 1: b.vel0, 7: b.solid, 8: b.turb,
     })),
@@ -427,7 +434,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
     return [
       passes.emit, passes.air, passes.update, passes.coalClear, passes.coalPair, passes.coalCollide,
       ...(budgeted ? [passes.budgetPartial, passes.budgetTotal] : []),
-      passes.apply, passes.wet, passes.canopy, passes.surfaceEnergy, passes.eddy,
+      passes.apply, passes.wet, passes.canopy, passes.surfaceEnergy, passes.soil, passes.eddy,
       passes.advect, passes.buoyancy, passes.boundaries, passes.divergence, passes.project,
     ];
   }
@@ -506,6 +513,7 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       scheduler.run(pass, passes.wet, b, g);
       if (x.canopy) scheduler.run(pass, passes.canopy, b, g);
       if (x.surfaceEnergy) scheduler.run(pass, passes.surfaceEnergy, b, g);
+      if (x.soil) scheduler.run(pass, passes.soil, b, g);
       if (x.eddy) scheduler.run(pass, passes.eddy, b, g);
       for (const p of [passes.advect, passes.buoyancy, passes.boundaries, passes.divergence]) {
         scheduler.run(pass, p, b, g);
