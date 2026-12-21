@@ -4,6 +4,7 @@ project(wind_ref CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # The scalar formulas. Their flat C API (wind_ref_c.cpp) is what the golden table
 # (goldens.inc, see derive_goldens.py) calls, natively and in WebAssembly.
