@@ -99,12 +99,12 @@ fn params_spacing(p: Params) -> VecN {
   return vec2f(p.h);
 }
 
-// Every slice drop is one real drop.
 // Solid id of the ground (slice terrain, src/sim/terrain.ts).
 fn is_ground_id(id: i32) -> bool {
   return id >= 0 && u32(id) == TERRAIN_ID;
 }
 
+// Every slice drop is one real drop.
 fn drop_mult(d: Droplet) -> f32 {
   return 1.0;
 }
