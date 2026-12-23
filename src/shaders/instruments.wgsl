@@ -20,7 +20,8 @@
 //                   cells from the ground with ΔT_v < −threshold), its depth
 //                   and buoyancy integral ∫ g ΔT_v / T_v dz, the strongest
 //                   horizontal wind in the ground layer, and how far from the
-//                   source the cold air and the outward gust reach, per sector;
+//                   source the cold air and the outward gust reach, per sector
+//                   (winds relative to the ambient wind);
 //   finalize        one workgroup: reduce both sets of partials and sample
 //                   the probes (anemometer / thermometer / hygrometer).
 //
@@ -70,7 +71,7 @@ const VAL_COLD_COLS : u32 = 6u;  // columns with cold-pool air        sum
 const VAL_DEPTH     : u32 = 7u;  // Σ cold-pool depth (m)             sum
 const VAL_MAX_DEPTH : u32 = 8u;  // deepest cold pool (m)             max
 const VAL_BUOY      : u32 = 9u;  // Σ ∫ g ΔT_v / T_v dz (m²/s²)       sum
-const VAL_OUTFLOW   : u32 = 10u; // max horizontal wind, ground layer max
+const VAL_OUTFLOW   : u32 = 10u; // max horizontal wind − ambient, ground layer max
 const VAL_COLD_FRONT: u32 = 11u; // 4 sectors (−x, +x, −z, +z) (m)    max
 const VAL_GUST_FRONT: u32 = 15u; // 4 sectors (m)                     max
 const NV            : u32 = 19u;
@@ -283,7 +284,8 @@ fn column_values(tid: u32, f: u32) {
     cell.y = j;
     if (!fluid(cell)) { break; }
     let k = cell_idx(cell, n);
-    let uh = horizontal(narrow(vel[k]));
+    // The outflow is what the spray adds to the ambient wind.
+    let uh = horizontal(narrow(vel[k]) - ambient_wind());
     let above = (f32(j - j0) + 0.5) * h.y;
     if (j == j0 || above < I.layer_h) {
       outflow = max(outflow, length(uh));

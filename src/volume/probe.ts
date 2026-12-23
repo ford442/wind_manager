@@ -1,6 +1,7 @@
 import { createReadbackBuffer, readMappedBuffer } from '../gpu/readback';
 import type { VolumeFields } from './fields';
 import { heroTree, volumeSpacing, type VolumeParams } from './params';
+import { windVector } from '../physics/wind';
 import { volProjectedDivergence } from './pressure';
 import { isGroundMask } from './terrain';
 
@@ -19,7 +20,8 @@ export interface VolumeProbe {
    * Outflow front from the first water emitter along the ground (mean of the
    * two lowest air rows of each column, above the terrain): furthest distance
    * (m) in each direction where the outward velocity component exceeds
-   * {@link FRONT_SPEED}.
+   * {@link FRONT_SPEED}. Velocities here and in `outflow2m` are relative to
+   * the ambient wind: what the spray adds to it.
    */
   front: { px: number; mx: number; pz: number; mz: number };
   /** Outward ground speed (m/s) 2 m from the source in +x and +z. */
@@ -126,6 +128,9 @@ export function analyse(
   const isSolid = (i: number, j: number, k: number) =>
     i >= 0 && j >= 0 && k >= 0 && i < nx && j < ny && k < nz && solid[idx(i, j, k)] !== 0;
 
+  const wind = windVector(p);
+  const ambient = (axis: number) => (axis === 0 ? wind.x : wind.z);
+
   /** Furthest ground cell along a ray from the source whose outward speed exceeds FRONT_SPEED. */
   function front(di: number, dk: number): number {
     const axis = di !== 0 ? 0 : 2;
@@ -137,7 +142,7 @@ export function analyse(
       const k = sk + dk * s;
       if (i < 0 || k < 0 || i >= nx || k >= nz) break;
       if (isSolid(i, gr(i, k), k)) continue;
-      if (sign * ground(i, k, axis) > FRONT_SPEED) last = s;
+      if (sign * (ground(i, k, axis) - ambient(axis)) > FRONT_SPEED) last = s;
     }
     return last * step;
   }
@@ -145,7 +150,8 @@ export function analyse(
     const s = Math.round(dist / (di !== 0 ? h[0] : h[2]));
     const i = Math.max(0, Math.min(nx - 1, si + di * s));
     const k = Math.max(0, Math.min(nz - 1, sk + dk * s));
-    return (di !== 0 ? di : dk) * ground(i, k, di !== 0 ? 0 : 2);
+    const axis = di !== 0 ? 0 : 2;
+    return (di !== 0 ? di : dk) * (ground(i, k, axis) - ambient(axis));
   };
 
   let cooling = 0;

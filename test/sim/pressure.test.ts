@@ -6,7 +6,9 @@ import {
   PRESSURE_CYCLES_DEFAULT,
   PRESSURE_SMOOTHS,
   pressureHierarchy,
+  divergenceField,
   projectedDivergence,
+  sideFlux,
   type PressureGrid,
 } from '../../src/sim/pressure';
 import { at, maxAbs } from '../helpers';
@@ -209,5 +211,78 @@ describe('pressureHierarchy sizes', () => {
 describe('projectedDivergence', () => {
   it('is zero for a zero velocity field', () => {
     expect(projectedDivergence(new Float32Array(16 * 16 * 2), new Uint32Array(16 * 16), 16, 16, 0.1)).toBe(0);
+  });
+});
+
+describe('ambient wind through the slice sides', () => {
+  const nx = 64, ny = 32, W_X = 3;
+  const terrain = (profile: 'flat' | 'step') => {
+    const solid = new Uint32Array(nx * ny);
+    // 'step': the right half stands 5 cells higher, so the side columns differ.
+    if (profile === 'step') {
+      for (let y = 0; y < 5; y++) for (let x = nx / 2; x < nx; x++) solid[y * nx + x] = 1;
+    }
+    return solid;
+  };
+  const uniform = (solid: Uint32Array, u: number) => {
+    const v = new Float32Array(nx * ny * 2);
+    for (let k = 0; k < nx * ny; k++) if (!solid[k]) v[2 * k] = u;
+    return v;
+  };
+  const freeX = (solid: Uint32Array) => (x: number, y: number) => {
+    const fluid = (i: number) => i >= 0 && i < nx && !solid[y * nx + i];
+    return fluid(x) && (x === 0 || fluid(x - 1)) && (x === nx - 1 || fluid(x + 1));
+  };
+
+  it('leaves a uniform wind over flat ground divergence-free, either way', () => {
+    const solid = terrain('flat');
+    for (const w of [W_X, -W_X]) {
+      expect(projectedDivergence(uniform(solid, w), solid, nx, ny, 0.25, w)).toBeLessThan(1e-12);
+      // Without the wind's side flux the same field reads as sources and sinks.
+      expect(projectedDivergence(uniform(solid, w), solid, nx, ny, 0.25)).toBeGreaterThan(1);
+    }
+  });
+
+  it('is unchanged in calm air', () => {
+    const solid = terrain('step');
+    const v = uniform(solid, 0.7);
+    expect(divergenceField(v, solid, nx, ny, 0.25, 0)).toEqual(divergenceField(v, solid, nx, ny, 0.25));
+  });
+
+  it.each([W_X, -W_X])('carries out what it carries in where the side columns differ (%d m/s)', (w) => {
+    const free = freeX(terrain('step'));
+    for (const parity of [0, 1]) {
+      let left = 0, right = 0;
+      for (let y = parity; y < ny; y += 2) {
+        if (free(0, y)) left += sideFlux(free, nx, ny, w, 0, y);
+        if (free(nx - 1, y)) right += sideFlux(free, nx, ny, w, nx - 1, y);
+      }
+      expect(right).toBeCloseTo(left, 12);
+    }
+    // The upwind side blows at exactly the ambient wind.
+    expect(sideFlux(free, nx, ny, w, w > 0 ? 0 : nx - 1, ny - 1)).toBe(w);
+  });
+
+  it.each(['flat', 'step'] as const)('projects a gust on the wind to divergence-free (%s ground)', (profile) => {
+    const solid = terrain(profile);
+    const h = 1;
+    const levels = pressureHierarchy(nx, ny, solid);
+    const v = uniform(solid, W_X);
+    // A blob of extra upward and forward motion in the middle of the domain.
+    for (let y = 8; y < 16; y++) {
+      for (let x = 20; x < 28; x++) {
+        v[2 * (y * nx + x)] = W_X + 1;
+        v[2 * (y * nx + x) + 1] = 0.5;
+      }
+    }
+    const rhs = divergenceField(v, solid, nx, ny, h, W_X).map((d) => d * h * h);
+    let p: Float64Array = new Float64Array(nx * ny);
+    for (let c = 0; c < 40; c++) p = cycle(levels, rhs, p);
+    const gp = gradient(p, solid, nx, ny);
+    const out = Float32Array.from(v, (u, i) => u - at(gp, i) * (1 / h));
+    const before = projectedDivergence(v, solid, nx, ny, h, W_X);
+    // The odd rows are closed at the top: only a compatible right-hand side
+    // (what goes in comes out) can be solved there.
+    expect(projectedDivergence(out, solid, nx, ny, h, W_X)).toBeLessThan(before * 1e-3);
   });
 });

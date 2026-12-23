@@ -8,6 +8,7 @@ import { DROPLET_STRIDE } from './sim/droplets';
 import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import type { ApplyStateResult } from './sim/state';
 import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
+import { windVector } from './physics/wind';
 import { readBufferOnce } from './gpu/readback';
 import type { GpuApp, TierInfo } from './gpu/app';
 import type { ScenarioId, SliceGpu } from './main';
@@ -58,6 +59,8 @@ export interface SliceHarnessApi {
   run: (frames: number) => Promise<void>;
   /** Raw readback of the current fields. */
   dump: () => Promise<Record<string, number[]>>;
+  /** The solid mask, one word per cell (0 fluid); not part of `dump`. */
+  mask: () => Promise<number[]>;
   /**
    * Live drops and their sizes: count, mean radius, Sauter radius r32 =
    * Σr³/Σr² (m), and per radius bin (edges in µm) the count and mean
@@ -155,6 +158,10 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
         emitted: await read(r.drops.counter, 4, 'u32'),
       };
     },
+    async mask() {
+      const f = res().sim.getFields();
+      return read(f.solid, f.n * 4, 'u32');
+    },
     async dropStats(edgesUm = [50, 100, 200, 400, 800]) {
       const r = res();
       const words = DROPLET_STRIDE / 4;
@@ -198,7 +205,9 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
     },
     async diagnostics() {
       const r = res();
-      const s = await sampleFieldDiagnostics(r.device, r.diagnostics, r.sim.getFields(), r.drops);
+      const s = await sampleFieldDiagnostics(
+        r.device, r.diagnostics, r.sim.getFields(), r.drops, windVector(params).x,
+      );
       return {
         minT: s.minTemperature, maxT: s.maxTemperature, maxSpeed: Math.sqrt(s.maxSpeedSquared),
         maxDivergence: s.maxDivergence, emitted: s.emitted, finite: !s.hasNaN,

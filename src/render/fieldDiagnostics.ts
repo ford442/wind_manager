@@ -107,6 +107,8 @@ export async function sampleFieldDiagnostics(
   buffers: FieldDiagnosticsBuffers,
   fields: Fields,
   drops: Droplets,
+  /** The ambient wind's east component (m/s), which the sides' divergence accounts for. */
+  windX: number,
 ): Promise<FieldDiagnosticsResult> {
   const diagN = buffers.cellCount;
   const { nx, ny, mask, h } = fields.solids;
@@ -128,7 +130,7 @@ export async function sampleFieldDiagnostics(
     const counterView = new Uint32Array(buffers.dropletCounter.getMappedRange());
     const emitted = counterView[0] ?? 0;
     const scan = scanMappedFields(diagN, temperatureView, velocityView);
-    const maxDivergence = projectedDivergence(velocityView, mask, nx, ny, h);
+    const maxDivergence = projectedDivergence(velocityView, mask, nx, ny, h, windX);
     return { ...scan, emitted, maxDivergence };
   } finally {
     buffers.temperature.unmap();

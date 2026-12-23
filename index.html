@@ -737,12 +737,22 @@
             <div class="row"><span>Relative humidity</span><span id="rh-amb-val"></span></div>
             <input type="range" id="rh-amb" value="20">
           </div>
+          <div class="slider" title="Uniform ambient wind: enters at the upwind side with ambient air. 0 is still air.">
+            <div class="row"><span>Wind speed</span><span id="wind-speed-val"></span></div>
+            <input type="range" id="wind-speed" value="0" aria-label="Wind speed">
+          </div>
+          <div class="slider" title="Direction the wind blows from, clockwise from north. The slice is an east–west section, west on the left.">
+            <div class="row"><span>Wind from</span><span id="wind-from-val"></span></div>
+            <input type="range" id="wind-from" value="270" aria-label="Wind from (degrees)">
+          </div>
+          <div id="wind-note" class="hint"></div>
           <div class="btn-row" title="Current conditions from Open-Meteo (no key). Only the place you type is sent, to open-meteo.com.">
             <input type="text" id="weather-place" placeholder="Place or lat, lon" aria-label="Weather location"
               style="flex:1;min-width:0;background:#17222f;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12px">
             <button id="weather-import" type="button">Import weather</button>
           </div>
           <div id="weather-status" class="hint"></div>
+          <div class="btn-row"><button id="weather-wind" type="button" hidden>Use imported wind</button></div>
         </div>
 
         <div class="section">

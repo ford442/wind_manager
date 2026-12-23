@@ -46,8 +46,8 @@ struct Params {
   coal_eff     : f32, // collision–coalescence efficiency E
   seb_on       : f32, // surface energy balance
   soil_on      : f32, // soil column under the skin (with seb_on)
-  _ext1        : f32,
-  _ext2        : f32,
+  wind_x       : f32, // ambient wind, east (m/s)
+  wind_z       : f32, // ambient wind, south (m/s; the slice has no z)
 };
 
 // One drop (src/sim/droplets.ts, 24 bytes). Also read by render.wgsl.
@@ -93,6 +93,11 @@ struct PressureNode { edges: vec4f, diagonal: f32, fluid: u32, _pad: vec2u };
 
 fn params_dims(p: Params) -> VecNi {
   return vec2i(i32(p.nx), i32(p.ny));
+}
+
+// The slice is an east–west section: only the east component acts.
+fn params_wind(p: Params) -> VecN {
+  return vec2f(p.wind_x, 0.0);
 }
 
 fn params_spacing(p: Params) -> VecN {

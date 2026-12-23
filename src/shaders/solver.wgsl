@@ -22,6 +22,16 @@ fn cell_count() -> u32 {
   return c;
 }
 
+// Ambient wind (src/physics/wind.ts): the uniform air motion far from the
+// spray. Calm (zero) skips every rule that uses it.
+fn ambient_wind() -> VecN {
+  return params_wind(P);
+}
+
+fn windy() -> bool {
+  return any(ambient_wind() != VecN(0.0));
+}
+
 // Air mass of one cell (per metre of depth in the slice).
 fn cell_air_mass() -> f32 {
   let h = cell_h();

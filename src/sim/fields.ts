@@ -5,6 +5,7 @@ import {
   accWetBufferSlots, packCellData, skinByteOffset, solidBufferWords, surfaceInit, surfaceStateKey, wetBufferSlots,
   type CellData,
 } from '../physics/cellData';
+import { windField, windVector } from '../physics/wind';
 import { cellDataKey, sliceCellData, sliceGrid } from './cellData';
 
 export interface PressureLevel {
@@ -210,6 +211,13 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     // grid rebuild.
     writeSolids(queue, params);
     writeSurface(queue, params);
+    // With wind, the run starts with it already blowing through the domain.
+    const wind = windVector(params);
+    if (wind.x !== 0) {
+      const vel = windField(wind, f.solids.mask, 2);
+      queue.writeBuffer(f.vel0, 0, vel);
+      queue.writeBuffer(f.vel1, 0, vel);
+    }
   }
 
   function destroy(): void {

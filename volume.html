@@ -197,6 +197,7 @@
               <h2>Weather</h2>
               <input type="text" id="weather-place" placeholder="Place or lat, lon" aria-label="Weather location" style="width:14em">
               <button id="weather-import" type="button">Import</button>
+              <button id="weather-wind" type="button" hidden>Use imported wind</button>
               <div id="weather-status" class="hint" style="width:100%"></div>
             </div>
           </div>
@@ -236,6 +237,8 @@
           <label class="row">Solid houses / trunks / fence <input type="checkbox" id="solids" checked></label>
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
           <label class="row">Ambient RH <input type="range" id="rh"><span class="val" id="rh-v"></span></label>
+          <label class="row" title="Uniform ambient wind: enters at the upwind sides with ambient air. 0 is still air.">Wind speed <input type="range" id="wind-speed"><span class="val" id="wind-speed-v"></span></label>
+          <label class="row" title="Direction the wind blows from, clockwise from north. x is east; the back fence is the north side.">Wind from <input type="range" id="wind-from"><span class="val" id="wind-from-v"></span></label>
           <label class="row">Grid <select id="grid"></select></label>
           <label class="row" title="The slice's ground profiles across the yard (along x, the same at every z), voxelized as whole cells. A change re-voxelizes and restarts the run.">Terrain <select id="terrain"></select></label>
           <label class="row">Terrain rise <input type="range" id="terrain-rise" min="0.25" max="3" step="0.25"><span class="val" id="terrain-rise-v"></span></label>

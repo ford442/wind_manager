@@ -72,6 +72,26 @@ describe('state JSON', () => {
   });
 });
 
+describe('ambient wind in saved states', () => {
+  it('loads a link saved before the wind existed as calm, even over a windy scene', () => {
+    const old = serializeState(defaultParams()) as unknown as Record<string, unknown>;
+    const { windSpeed: _s, windFromDeg: _d, ...before } = old;
+    const parsed = parseSavedState(before);
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    const target = { ...defaultParams(), windSpeed: 6, windFromDeg: 45 };
+    applySavedState(target, parsed.state);
+    expect([target.windSpeed, target.windFromDeg]).toEqual([0, 270]);
+  });
+
+  it('round-trips the wind through JSON and the URL hash', () => {
+    const p = { ...customParams(), windSpeed: 3.4, windFromDeg: 135 };
+    for (const r of [importStateJson(exportStateJson(p)), decodeStateHash(encodeStateHash(p))]) {
+      if (!('state' in r)) throw new Error(r.error);
+      expect([r.state.windSpeed, r.state.windFromDeg]).toEqual([3.4, 135]);
+    }
+  });
+});
+
 describe('soil column in saved states', () => {
   it('decodes a link saved before the soil column existed with the column off', () => {
     const old = serializeState(defaultParams()) as unknown as Record<string, unknown>;

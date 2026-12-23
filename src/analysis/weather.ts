@@ -1,10 +1,12 @@
 import { PHYSICS_SCHEMA } from '../physics/params';
+import { compassPoint } from '../physics/wind';
 
 /**
  * Current weather from Open-Meteo (https://open-meteo.com, free, no key) to
- * seed the ambient parameters. The solver has no ambient wind boundary, so
- * the wind is reported (for the record and the exported CSV header) but not
- * applied. Requests go straight from the browser to Open-Meteo; nothing else
+ * seed the ambient parameters. Temperature and humidity are applied on import;
+ * the wind is offered as the ambient wind (src/physics/wind.ts) and applied
+ * only when the user asks, so an import never changes a scenario's air flow
+ * by itself. Requests go straight from the browser to Open-Meteo; nothing else
  * is sent anywhere.
  */
 
@@ -113,9 +115,33 @@ export function ambientFromWeather(w: Pick<CurrentWeather, 'temperatureC' | 'rhP
   return { tAmb: clamp(w.temperatureC, 'tAmb', '°C'), rhAmb: clamp(w.rhPct, 'rhAmb', '%'), notes };
 }
 
+/** Below this the wind is reported as calm and not offered. */
+export const CALM_MS = 0.2;
+
+export interface WindSeed {
+  windSpeed: number;
+  windFromDeg: number;
+  /** What was clamped to the solver's range. */
+  notes: string[];
+}
+
+/**
+ * Weather → the solver's ambient wind, or null when calm. The report is the
+ * 10 m wind; the solver blows it uniformly at every height.
+ */
+export function windFromWeather(w: Pick<CurrentWeather, 'windMs' | 'windFromDeg'>): WindSeed | null {
+  if (!(w.windMs >= CALM_MS)) return null;
+  const s = PHYSICS_SCHEMA.windSpeed;
+  const notes: string[] = [];
+  if (w.windMs > s.max) notes.push(`${s.label} ${w.windMs.toFixed(1)} m/s is above ${s.max} m/s; using ${s.max}`);
+  return {
+    windSpeed: Math.min(s.max, Math.round(w.windMs * 10) / 10),
+    windFromDeg: Math.round(((w.windFromDeg % 360) + 360) % 360),
+    notes,
+  };
+}
+
 /** "from the WSW at 3.2 m/s" */
 export function describeWind(speed: number, fromDeg: number): string {
-  const names = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-  const i = Math.round((((fromDeg % 360) + 360) % 360) / 22.5) % 16;
-  return speed < 0.2 ? 'calm' : `from the ${names[i]} at ${speed.toFixed(1)} m/s`;
+  return speed < CALM_MS ? 'calm' : `from the ${compassPoint(fromDeg)} at ${speed.toFixed(1)} m/s`;
 }

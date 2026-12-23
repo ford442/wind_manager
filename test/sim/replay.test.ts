@@ -91,6 +91,18 @@ describe('ReplayRecorder / ReplayPlayer', () => {
     expect(play.remaining).toBe(0);
   });
 
+  it('replays a wind change at the frame it was made', () => {
+    const rec = new ReplayRecorder(GRID_KEYS);
+    const calm = serializeState(defaultParams());
+    rec.restart(calm);
+    rec.observe(12, { ...clone(calm), windSpeed: 4, windFromDeg: 90 });
+    const events = rec.log(20).events;
+    expect(events).toEqual([{ f: 12, set: { windSpeed: 4, windFromDeg: 90 } }]);
+    const state = clone(calm) as unknown as Record<string, unknown>;
+    applyPatch(state, events[0]!.set!);
+    expect([state.windSpeed, state.windFromDeg]).toEqual([4, 90]);
+  });
+
   it('caps the log and says so', () => {
     const rec = new ReplayRecorder();
     rec.restart({ a: 0 });

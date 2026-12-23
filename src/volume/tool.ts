@@ -6,6 +6,7 @@ import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuanti
 import { instrumentsCpu } from '../instruments/cpu';
 import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
 import { ambientHumidity } from '../physics/params';
+import { windVector } from '../physics/wind';
 import { randomSeed, sanitizeSeed } from '../sim/seed';
 import { VOLUME_VARIANT } from '../solver/variant';
 import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, type ChartData, type LineSpec } from '../tool/charts';
@@ -161,11 +162,19 @@ export function setupVolumeTool(
   syncSeed();
 
   // Weather
-  setupWeatherImport({ input: 'weather-place', button: 'weather-import', status: 'weather-status' }, (tAmb, rhAmb) => {
-    params.tAmb = tAmb;
-    params.rhAmb = rhAmb;
-    hooks.onAmbient();
-  });
+  setupWeatherImport(
+    { input: 'weather-place', button: 'weather-import', status: 'weather-status', windButton: 'weather-wind' },
+    (tAmb, rhAmb) => {
+      params.tAmb = tAmb;
+      params.rhAmb = rhAmb;
+      hooks.onAmbient();
+    },
+    (windSpeed, windFromDeg) => {
+      params.windSpeed = windSpeed;
+      params.windFromDeg = windFromDeg;
+      hooks.onAmbient();
+    },
+  );
 
   // Exports
   const compositeCanvas = document.createElement('canvas');
@@ -301,7 +310,7 @@ export function setupVolumeTool(
       async cpuRecord() {
         const d = await readDump();
         return instrumentsCpu(
-          { dim: 3, n: d.n, h: d.h, vel: d.vel, T: d.T, q: d.q, mask: d.mask, groundRow: d.groundRow, tAmb: d.tAmb, qAmb: d.qAmb },
+          { dim: 3, n: d.n, h: d.h, vel: d.vel, T: d.T, q: d.q, mask: d.mask, groundRow: d.groundRow, tAmb: d.tAmb, qAmb: d.qAmb, wind: windVector(params) },
           source(), settings, probes.list,
         );
       },

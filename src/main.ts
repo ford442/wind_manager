@@ -52,6 +52,7 @@ import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuanti
 import { instrumentsCpu } from './instruments/cpu';
 import { fieldsToVtk, type FieldDump } from './analysis/vtk';
 import { ambientHumidity } from './physics/params';
+import { windVector } from './physics/wind';
 import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, alignTables, type ChartData, type LineSpec } from './tool/charts';
 import { CanvasRecorder, composite, downloadBlob, downloadText, exportName, type CompositePanel } from './tool/capture';
 import { renderDiagnosticTable } from './tool/diagTable';
@@ -628,7 +629,9 @@ function main(): void {
   }
 
   async function runDiagnostics(r: SliceGpu, g: ScenarioGpu): Promise<void> {
-    const sample = await sampleFieldDiagnostics(r.device, g.diagnostics, g.sim.getFields(), g.drops);
+    const sample = await sampleFieldDiagnostics(
+      r.device, g.diagnostics, g.sim.getFields(), g.drops, windVector(params).x,
+    );
     const nanEl = $('nan-status');
     if (sample.hasNaN) {
       nanEl.textContent = 'NaN DETECTED';
@@ -807,12 +810,21 @@ function main(): void {
   setReplayStatus();
 
   // Weather
-  setupWeatherImport({ input: 'weather-place', button: 'weather-import', status: 'weather-status' }, (tAmb, rhAmb) => {
-    params.tAmb = tAmb;
-    params.rhAmb = rhAmb;
-    syncControlsUI(params);
-    share.notifyChange();
-  });
+  setupWeatherImport(
+    { input: 'weather-place', button: 'weather-import', status: 'weather-status', windButton: 'weather-wind' },
+    (tAmb, rhAmb) => {
+      params.tAmb = tAmb;
+      params.rhAmb = rhAmb;
+      syncControlsUI(params);
+      share.notifyChange();
+    },
+    (windSpeed, windFromDeg) => {
+      params.windSpeed = windSpeed;
+      params.windFromDeg = windFromDeg;
+      syncControlsUI(params);
+      share.notifyChange();
+    },
+  );
 
   // --- exports -------------------------------------------------------------------
 
@@ -958,7 +970,7 @@ function main(): void {
       const d = await readFieldDump(id);
       const p = paramsOf(id);
       return instrumentsCpu(
-        { dim: 2, n: d.n, h: d.h, vel: d.vel, T: d.T, q: d.q, mask: d.mask, groundRow: d.groundRow, tAmb: d.tAmb, qAmb: d.qAmb },
+        { dim: 2, n: d.n, h: d.h, vel: d.vel, T: d.T, q: d.q, mask: d.mask, groundRow: d.groundRow, tAmb: d.tAmb, qAmb: d.qAmb, wind: windVector(p) },
         instrumentSource(p), settings, probes.list,
       );
     },
