@@ -6,7 +6,7 @@ import {
   accWetBufferSlots, packCellData, skinByteOffset, solidBufferWords, surfaceInit, surfaceStateKey, wetBufferSlots,
   type CellData,
 } from '../physics/cellData';
-import { volumeCellData, volumeCellDataKey, volumeCellGrid, volumeSkinInit, type VolCrown } from './cellData';
+import { volumeCellData, volumeCellDataKey, volumeCellGrid, type VolCrown } from './cellData';
 import { volumeGround, type VolumeGround } from './terrain';
 
 export interface VolPressureLevel {
