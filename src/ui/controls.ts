@@ -31,7 +31,7 @@ function bindSlider(
   onInput?: () => void,
 ): void {
   const el = $input(id);
-  const label = $<HTMLElement>(`${id}-val`);
+  const label = $(`${id}-val`);
   el.value = String(params[key]);
   label.textContent = fmt(params[key]);
   el.addEventListener('input', () => {
@@ -44,7 +44,7 @@ function bindSlider(
 function syncSlider(params: Params, id: string, key: SliderParamKey, fmt: (v: number) => string): void {
   const el = $input(id);
   if (key === 'tAmb' || key === 'rhAmb') physicsRange(el, key);
-  const label = $<HTMLElement>(`${id}-val`);
+  const label = $(`${id}-val`);
   el.value = String(params[key]);
   label.textContent = fmt(params[key]);
 }
@@ -68,7 +68,7 @@ export function setupControls(
     () => params.latentOn,
     (checked) => {
       params.latentOn = checked;
-      $<HTMLElement>('latent-state').textContent = params.latentOn
+      $('latent-state').textContent = params.latentOn
         ? 'ON — evaporative cooling → downdraft'
         : 'OFF — momentum only → updraft';
     },
@@ -79,7 +79,7 @@ export function setupControls(
     () => params.solidObstacles,
     (checked) => {
       params.solidObstacles = checked;
-      $<HTMLElement>('solid-state').textContent = solidStateText(checked);
+      $('solid-state').textContent = solidStateText(checked);
       onSolidObstacles?.();
     },
   );
@@ -142,11 +142,11 @@ export function setupControls(
 export function syncControlsUI(params: Params): void {
   const latent = $input('latent-toggle');
   latent.checked = params.latentOn;
-  $<HTMLElement>('latent-state').textContent = params.latentOn
+  $('latent-state').textContent = params.latentOn
     ? 'ON — evaporative cooling → downdraft'
     : 'OFF — momentum only → updraft';
   $input('solid-toggle').checked = params.solidObstacles;
-  $<HTMLElement>('solid-state').textContent = solidStateText(params.solidObstacles);
+  $('solid-state').textContent = solidStateText(params.solidObstacles);
 
   const modes: [string, number][] = [
     ['ov-none', 0],

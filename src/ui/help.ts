@@ -1,17 +1,19 @@
+import { findById } from './dom';
+
 export function setupHelp(): void {
-  const panel = document.getElementById('help-panel') as HTMLDetailsElement | null;
+  const panel = findById('help-panel', HTMLDetailsElement);
   if (!panel) return;
 
   if (new URLSearchParams(location.search).has('help')) {
     panel.open = true;
   }
 
-  panel.querySelectorAll('[data-preset]').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      const id = (e.currentTarget as HTMLElement).dataset.preset;
+  panel.querySelectorAll<HTMLElement>('[data-preset]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.preset;
       if (!id) return;
-      const select = document.getElementById('preset-select') as HTMLSelectElement | null;
-      const loadBtn = document.getElementById('preset-load') as HTMLButtonElement | null;
+      const select = findById('preset-select', HTMLSelectElement);
+      const loadBtn = findById('preset-load', HTMLButtonElement);
       if (select && loadBtn) {
         select.value = id;
         select.dispatchEvent(new Event('change'));

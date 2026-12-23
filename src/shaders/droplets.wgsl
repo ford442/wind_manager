@@ -411,16 +411,14 @@ fn update(@builtin(global_invocation_id) gid: vec3u) {
     if (SPLASH_VAPORIZES) {
       vaporize_on_wall(last_fluid, hit_at, hit, vel_new, m_liquid, mcell, wet_amt);
     } else if (m_liquid > 1.0e-15) {
-      // The water runs down the wall and wets the ground at its foot.
-      wet_ground(last_fluid, VecN(0.0), wet_amt, m_liquid);
       if (is_ground_id(hit)) {
         // Terrain: the drop has landed on the ground (as on the floor below).
         var horiz = vel_new;
         horiz.y = 0.0;
-        wet_ground(last_fluid, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt);
+        wet_ground(last_fluid, horiz * GROUND_SPLASH * m_liquid / mcell, wet_amt, m_liquid);
       } else {
         // The water runs down the wall and wets the ground at its foot.
-        wet_ground(last_fluid, VecN(0.0), wet_amt);
+        wet_ground(last_fluid, VecN(0.0), wet_amt, m_liquid);
       }
     }
     kill_drop(&d);

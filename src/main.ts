@@ -46,9 +46,9 @@ import { formatSpanTimes } from './gpu/profiler';
 import { bindGpuStatusPanel } from './gpu/statusPanel';
 import { SLICE_VARIANT } from './solver/variant';
 import { createInstruments, type Instruments } from './instruments/gpu';
-import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord } from './instruments/layout';
+import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord, isProbeKind } from './instruments/layout';
 import { deriveDiagnostics } from './instruments/derive';
-import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuantities, type ProbeQuantity } from './instruments/log';
+import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuantities, isProbeQuantity } from './instruments/log';
 import { instrumentsCpu } from './instruments/cpu';
 import { fieldsToVtk, type FieldDump } from './analysis/vtk';
 import { ambientHumidity } from './physics/params';
@@ -58,7 +58,7 @@ import { renderDiagnosticTable } from './tool/diagTable';
 import { ProbeSet, renderProbeChips, renderSliceMarkers } from './tool/probesUi';
 import { setupWeatherImport } from './tool/weatherUi';
 import { installSliceHarness, type SliceToolHarness } from './sliceHarness';
-import { $, $button, $input, setText, setTextClass } from './ui/dom';
+import { $, $button, $canvas, $input, $select, $table, findById, setText, setTextClass } from './ui/dom';
 
 /**
  * The slice app (index.html): parameters and UI live here for the page's
@@ -186,8 +186,8 @@ function main(): void {
   const paramsOf = (id: ScenarioId): Params => (id === editing ? params : stash);
   const probes = new ProbeSet();
 
-  const canvas = $<HTMLCanvasElement>('c');
-  const canvasB = $<HTMLCanvasElement>('c-b');
+  const canvas = $canvas('c');
+  const canvasB = $canvas('c-b');
   const wrapA = $('wrap-a');
   const wrapB = $('wrap-b');
 
@@ -242,7 +242,7 @@ function main(): void {
     },
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
-  const syncTierMenu = bindTierMenu($<HTMLSelectElement>('tier-select'), $('tier-status'), app, 'slice');
+  const syncTierMenu = bindTierMenu($select('tier-select'), $('tier-status'), app, 'slice');
 
   /** Both scenarios on the device's tier; the advanced panel's grid sliders stop at its largest grid. */
   function applyTier(tier: Tier): void {
@@ -352,9 +352,8 @@ function main(): void {
 
   // Clicking the other scenario's canvas edits that one; while placing a probe
   // the click places it instead of reaching the emitter interaction.
-  for (const wrap of [wrapA, wrapB]) {
+  for (const [wrap, id] of [[wrapA, 'A'], [wrapB, 'B']] as const) {
     wrap.addEventListener('pointerdown', (e) => {
-      const id = wrap.dataset.scenario as ScenarioId;
       if (placing) {
         e.stopPropagation();
         e.preventDefault();
@@ -488,7 +487,7 @@ function main(): void {
 
   // --- keyboard, palette, reduced motion ----------------------------------------
 
-  const a11yStatus = document.getElementById('a11y-status');
+  const a11yStatus = findById('a11y-status', HTMLElement);
   const announce = (msg: string) => { if (a11yStatus) a11yStatus.textContent = msg; };
   for (const [c, id] of [[canvas, 'A'], [canvasB, 'B']] as const) {
     // Focusing the other scenario's canvas edits that one, as a click does.
@@ -505,8 +504,8 @@ function main(): void {
   }
   labelSliders();
   bindViewPrefControls(
-    document.querySelector<HTMLSelectElement>('#palette-select'),
-    document.querySelector<HTMLInputElement>('#reduce-motion'),
+    findById('palette-select', HTMLSelectElement),
+    findById('reduce-motion', HTMLInputElement),
     (reduce) => { if (reduce) pauseSim(); },
   );
   if (viewPrefs.reduceMotion && !HARNESS && !player) {
@@ -655,7 +654,7 @@ function main(): void {
     budget: new LiveChart($('chart-budget'), 'Water evaporated — and vapour excess, dashed', 'g/m'),
   };
   type ChartName = keyof typeof charts;
-  const probeQuantity = $<HTMLSelectElement>('probe-quantity');
+  const probeQuantity = $select('probe-quantity');
   for (const q of probeQuantities(2)) {
     const m = PROBE_QUANTITIES[q];
     probeQuantity.add(new Option(`Probes: ${m.label} (${m.unit})`, q));
@@ -678,7 +677,8 @@ function main(): void {
   }
 
   function refreshProbeChart(): void {
-    const q = probeQuantity.value as ProbeQuantity;
+    const q = probeQuantity.value;
+    if (!isProbeQuantity(q)) return;
     const ids = active();
     const shown = probes.list.slice(0, PROBE_COLORS.length);
     const lines: LineSpec[] = [];
@@ -702,7 +702,7 @@ function main(): void {
     pairChart(charts.speed, 'front_speed_m_s', 'theory_speed_m_s', 'measured', 'k√(g′h)');
     pairChart(charts.budget, 'evaporated_g_per_m', 'vapor_excess_g_per_m', 'evaporated', 'vapour excess');
     refreshProbeChart();
-    renderDiagnosticTable($<HTMLTableElement>('diag-table'), 2, active().map((id) => ({
+    renderDiagnosticTable($table('diag-table'), 2, active().map((id) => ({
       name: id, color: scenarios[id].color, log: scenarios[id].log, froudeK: settings.froudeK,
     })));
     const dropped = active().reduce((n, id) => n + (gpuOf(id)?.instruments.dropped ?? 0), 0);
@@ -712,7 +712,8 @@ function main(): void {
   }
 
   // Scenarios
-  $input('ab-toggle').addEventListener('change', (e) => void setCompare((e.target as HTMLInputElement).checked));
+  const abToggle = $input('ab-toggle');
+  abToggle.addEventListener('change', () => void setCompare(abToggle.checked));
   $button('edit-a').addEventListener('click', () => setEditing('A'));
   $button('edit-b').addEventListener('click', () => setEditing('B'));
   $button('ab-copy').addEventListener('click', copyToOther);
@@ -726,7 +727,8 @@ function main(): void {
     for (const w of [wrapA, wrapB]) w.classList.toggle('placing', kind !== null);
   }
   $button('probe-place').addEventListener('click', () => {
-    setPlacing(placing ? null : ($<HTMLSelectElement>('probe-kind').value as ProbeKind));
+    const kind = $select('probe-kind').value;
+    setPlacing(placing || !isProbeKind(kind) ? null : kind);
   });
   $button('probe-clear').addEventListener('click', () => probes.clear());
   function renderMarkers(): void {

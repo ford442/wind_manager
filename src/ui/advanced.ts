@@ -6,6 +6,7 @@ import {
 } from '../sim/advanced';
 import type { Params } from '../sim/params';
 import { PHYSICS_SCHEMA, type NumericPhysicsKey } from '../physics/params';
+import { $, $input, setText } from './dom';
 
 type SliderSpec = {
   id: string;
@@ -72,7 +73,7 @@ function cellLabel(p: Params): string {
 }
 
 function showMessages(warnings: string[], adjusted: string[], extra?: string): void {
-  const el = document.getElementById('advanced-warnings')!;
+  const el = $('advanced-warnings');
   const parts: string[] = [];
   if (extra) parts.push(extra);
   for (const a of adjusted) parts.push(`↳ ${a}`);
@@ -90,15 +91,14 @@ function applyRange(el: HTMLInputElement, spec: SliderSpec): void {
 
 export function syncAdvancedUI(params: Params): void {
   for (const spec of SLIDERS) {
-    const el = document.getElementById(spec.id) as HTMLInputElement;
-    const label = document.getElementById(spec.id + '-val')!;
+    const el = $input(spec.id);
+    const label = $(spec.id + '-val');
     applyRange(el, spec);
     const val = params[spec.key];
     el.value = String(val);
     label.textContent = spec.fmt(val, params);
   }
-  const cellEl = document.getElementById('adv-cell-val');
-  if (cellEl) cellEl.textContent = cellLabel(params);
+  setText('adv-cell-val', cellLabel(params));
   showMessages(previewAdvancedWarnings(params), []);
 }
 
@@ -113,8 +113,8 @@ export function setupAdvanced(
   },
 ): { notifyInstability: (message: string) => void } {
   for (const spec of SLIDERS) {
-    const el = document.getElementById(spec.id) as HTMLInputElement;
-    const label = document.getElementById(spec.id + '-val')!;
+    const el = $input(spec.id);
+    const label = $(spec.id + '-val');
     applyRange(el, spec);
     el.addEventListener('input', () => {
       const raw = parseFloat(el.value);
@@ -124,19 +124,18 @@ export function setupAdvanced(
           : raw;
       setAdvancedParam(params, spec.key, value);
       label.textContent = spec.fmt(params[spec.key], params);
-      const cellEl = document.getElementById('adv-cell-val');
-      if (cellEl) cellEl.textContent = cellLabel(params);
+      setText('adv-cell-val', cellLabel(params));
       showMessages(previewAdvancedWarnings(params), []);
     });
   }
 
-  document.getElementById('advanced-reset')!.addEventListener('click', () => {
+  $('advanced-reset').addEventListener('click', () => {
     resetAdvancedToDefaults(params);
     syncAdvancedUI(params);
     showMessages([], [], 'Advanced values reset — click Apply to run.');
   });
 
-  document.getElementById('advanced-apply')!.addEventListener('click', () => {
+  $('advanced-apply').addEventListener('click', () => {
     const prev = { nx: params.nx, ny: params.ny };
     const result = sanitizeAdvancedParams(params, prev);
     syncAdvancedUI(params);

@@ -5,6 +5,7 @@ import {
   resolvePlace,
   type CurrentWeather,
 } from '../analysis/weather';
+import { $, $button, $input } from '../ui/dom';
 
 /**
  * "Import weather": a place name or "lat, lon" → Open-Meteo current
@@ -15,9 +16,9 @@ export function setupWeatherImport(
   ids: { input: string; button: string; status: string },
   apply: (tAmb: number, rhAmb: number, w: CurrentWeather) => void,
 ): { last: () => CurrentWeather | null } {
-  const input = document.getElementById(ids.input) as HTMLInputElement;
-  const button = document.getElementById(ids.button) as HTMLButtonElement;
-  const status = document.getElementById(ids.status)!;
+  const input = $input(ids.input);
+  const button = $button(ids.button);
+  const status = $(ids.status);
   let last: CurrentWeather | null = null;
   let inFlight: AbortController | null = null;
 

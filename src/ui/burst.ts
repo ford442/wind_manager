@@ -1,32 +1,26 @@
 import { burstTargetLabel, triggerBurst } from '../sim/burst';
 import type { Params } from '../sim/params';
+import { $, $button, $input, findById, isFormControl, setText } from './dom';
 
 function isTypingTarget(el: EventTarget | null): boolean {
-  if (!el || !(el instanceof HTMLElement)) return false;
-  const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
-}
-
-function setLabel(id: string, text: string): void {
-  const el = document.getElementById(id);
-  if (el) el.textContent = text;
+  return isFormControl(el) || (el instanceof HTMLElement && el.isContentEditable);
 }
 
 export function syncBurstUI(params: Params): void {
-  const btn = document.getElementById('emit-burst') as HTMLButtonElement | null;
-  const status = document.getElementById('burst-status');
+  const btn = findById('emit-burst', HTMLButtonElement);
+  const status = findById('burst-status', HTMLElement);
   if (!btn || !status) return;
 
   // Sliders follow the params (a share link or replay may have changed them).
-  const duration = document.getElementById('burst-duration') as HTMLInputElement | null;
-  const multiplier = document.getElementById('burst-multiplier') as HTMLInputElement | null;
+  const duration = findById('burst-duration', HTMLInputElement);
+  const multiplier = findById('burst-multiplier', HTMLInputElement);
   if (duration && document.activeElement !== duration) {
     duration.value = String(params.burstDuration);
-    setLabel('burst-duration-val', `${params.burstDuration.toFixed(2)} s`);
+    setText('burst-duration-val', `${params.burstDuration.toFixed(2)} s`);
   }
   if (multiplier && document.activeElement !== multiplier) {
     multiplier.value = String(params.burstMultiplier);
-    setLabel('burst-multiplier-val', `×${params.burstMultiplier}`);
+    setText('burst-multiplier-val', `×${params.burstMultiplier}`);
   }
 
   const active = params.burstRemaining > 0;
@@ -46,11 +40,11 @@ export function syncBurstUI(params: Params): void {
 
 /** `onBurst`: a burst was triggered (the replay recorder logs it). */
 export function setupBurst(params: Params, onBurst?: () => void): void {
-  const btn = document.getElementById('emit-burst') as HTMLButtonElement;
-  const duration = document.getElementById('burst-duration') as HTMLInputElement;
-  const durationVal = document.getElementById('burst-duration-val')!;
-  const multiplier = document.getElementById('burst-multiplier') as HTMLInputElement;
-  const multiplierVal = document.getElementById('burst-multiplier-val')!;
+  const btn = $button('emit-burst');
+  const duration = $input('burst-duration');
+  const durationVal = $('burst-duration-val');
+  const multiplier = $input('burst-multiplier');
+  const multiplierVal = $('burst-multiplier-val');
 
   const fire = () => {
     if (!triggerBurst(params)) return;

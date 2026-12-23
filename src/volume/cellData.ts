@@ -1,7 +1,6 @@
 import {
   absorbedSunlight,
   groundRows,
-  skinInit,
   type CellData,
   type CellGrid,
   type GroundSurface,

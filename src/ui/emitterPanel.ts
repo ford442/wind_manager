@@ -18,6 +18,7 @@ import {
   removeSelectedEmitter,
   selectEmitter,
 } from '../sim/emitters';
+import { $, $button, $input, $select, createEl } from './dom';
 
 type SliderKey =
   | 'speed'
@@ -28,6 +29,16 @@ type SliderKey =
   | 'rMaxUm';
 
 const SLIDER_KEYS: SliderKey[] = ['speed', 'spreadDeg', 'angleDeg', 'rate', 'rMinUm', 'rMaxUm'];
+
+/** Element id of each emitter slider (its readout is `<id>-val`). */
+const SLIDER_IDS: Record<SliderKey, string> = {
+  speed: 'emit-speed',
+  spreadDeg: 'emit-spread',
+  angleDeg: 'emit-angle',
+  rate: 'emit-rate',
+  rMinUm: 'r-min',
+  rMaxUm: 'r-max',
+};
 
 const SLIDER_FMT: Record<SliderKey, (v: number, em: Emitter) => string> = {
   speed: (v) => `${v.toFixed(1)} m/s`,
@@ -80,14 +91,14 @@ async function copyText(text: string, btn: HTMLButtonElement): Promise<void> {
 
 function syncPositionControls(params: Params, em: Emitter | null): void {
   const bounds = emitterPositionBounds(params);
-  const xNum = document.getElementById('emit-x') as HTMLInputElement;
-  const yNum = document.getElementById('emit-y') as HTMLInputElement;
-  const xSlider = document.getElementById('emit-x-slider') as HTMLInputElement;
-  const ySlider = document.getElementById('emit-y-slider') as HTMLInputElement;
-  const readout = document.getElementById('emit-pos-readout')!;
-  const domainLbl = document.getElementById('emit-pos-domain')!;
-  const copyPos = document.getElementById('emit-pos-copy') as HTMLButtonElement;
-  const copyAll = document.getElementById('emit-arr-copy') as HTMLButtonElement;
+  const xNum = $input('emit-x');
+  const yNum = $input('emit-y');
+  const xSlider = $input('emit-x-slider');
+  const ySlider = $input('emit-y-slider');
+  const readout = $('emit-pos-readout');
+  const domainLbl = $('emit-pos-domain');
+  const copyPos = $button('emit-pos-copy');
+  const copyAll = $button('emit-arr-copy');
 
   domainLbl.textContent = `${formatM(params.domainW)} × ${formatM(params.domainH)} m`;
 
@@ -156,9 +167,9 @@ function nudgeAxis(
 
 /** The distribution controls: select, scale and shape (hidden for log-uniform). */
 function syncDropSizeControls(em: Emitter | null): void {
-  const sel = document.getElementById('emit-dist') as HTMLSelectElement;
-  const scale = document.getElementById('emit-dscale') as HTMLInputElement;
-  const shape = document.getElementById('emit-dshape') as HTMLInputElement;
+  const sel = $select('emit-dist');
+  const scale = $input('emit-dscale');
+  const shape = $input('emit-dshape');
   const water = !!em && em.type === 'water';
   sel.disabled = !water;
   const parametric = water && em.dist !== 'loguniform';
@@ -167,32 +178,33 @@ function syncDropSizeControls(em: Emitter | null): void {
   if (!em) return;
   sel.value = em.dist;
   const rr = em.dist === 'rosin-rammler';
-  document.getElementById('emit-dscale-label')!.textContent = rr ? 'Characteristic radius X' : 'Median radius';
-  document.getElementById('emit-dshape-label')!.textContent = rr ? 'Spread n' : 'Spread σ_g';
+  $('emit-dscale-label').textContent = rr ? 'Characteristic radius X' : 'Median radius';
+  $('emit-dshape-label').textContent = rr ? 'Spread n' : 'Spread σ_g';
   const range = rr ? DROP_SIZE_RANGES.dShape['rosin-rammler'] : DROP_SIZE_RANGES.dShape.lognormal;
   shape.min = String(range.min);
   shape.max = String(range.max);
   scale.value = String(em.dScaleUm);
   shape.value = String(em.dShape);
-  document.getElementById('emit-dscale-val')!.textContent = `${em.dScaleUm.toFixed(0)} µm`;
-  document.getElementById('emit-dshape-val')!.textContent = em.dShape.toFixed(2);
+  $('emit-dscale-val').textContent = `${em.dScaleUm.toFixed(0)} µm`;
+  $('emit-dshape-val').textContent = em.dShape.toFixed(2);
   // Sauter mean radius of what the emitter actually sprays (truncated).
-  document.getElementById('emit-dist-val')!.textContent =
+  $('emit-dist-val').textContent =
     water ? `r₃₂ ${(sauterRadius(em) * 1e6).toFixed(0)} µm` : '';
 }
 
 export function syncEmitterPanelUI(params: Params): void {
-  const list = document.getElementById('emitter-list')!;
-  const info = document.getElementById('emitter-selected-info')!;
+  const list = $('emitter-list');
+  const info = $('emitter-selected-info');
   const em = getSelectedEmitter(params);
 
   list.innerHTML = '';
   for (const e of params.emitters) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'emitter-item' + (e.id === params.selectedEmitterId ? ' active' : '');
     const tag = e.type === 'water' ? '💧' : '〰️';
-    btn.textContent = `${tag} ${e.type === 'water' ? 'water' : 'air stream'} @ (${formatM(e.x)}, ${formatM(e.y)})`;
+    const btn = createEl('button', {
+      type: 'button',
+      className: 'emitter-item' + (e.id === params.selectedEmitterId ? ' active' : ''),
+      textContent: `${tag} ${e.type === 'water' ? 'water' : 'air stream'} @ (${formatM(e.x)}, ${formatM(e.y)})`,
+    });
     btn.addEventListener('click', () => {
       selectEmitter(params, e.id);
       syncEmitterPanelUI(params);
@@ -200,9 +212,9 @@ export function syncEmitterPanelUI(params: Params): void {
     list.appendChild(btn);
   }
 
-  const addWater = document.getElementById('add-water') as HTMLButtonElement;
-  const addAir = document.getElementById('add-air') as HTMLButtonElement;
-  const removeBtn = document.getElementById('remove-emitter') as HTMLButtonElement;
+  const addWater = $button('add-water');
+  const addAir = $button('add-air');
+  const removeBtn = $button('remove-emitter');
   const atMax = params.emitters.length >= MAX_EMITTERS;
   addWater.disabled = atMax;
   addAir.disabled = atMax;
@@ -220,15 +232,7 @@ export function syncEmitterPanelUI(params: Params): void {
       : touch
         ? 'Tap canvas for water • double-tap empty canvas for air stream'
         : 'Click canvas to place water • Shift+click for air stream';
-    for (const key of SLIDER_KEYS) {
-      const id =
-        key === 'spreadDeg' ? 'emit-spread' :
-        key === 'angleDeg' ? 'emit-angle' :
-        key === 'rMinUm' ? 'r-min' :
-        key === 'rMaxUm' ? 'r-max' :
-        `emit-${key}`;
-      (document.getElementById(id) as HTMLInputElement).disabled = true;
-    }
+    for (const key of SLIDER_KEYS) $input(SLIDER_IDS[key]).disabled = true;
     return;
   }
 
@@ -237,52 +241,37 @@ export function syncEmitterPanelUI(params: Params): void {
     : '<strong>Air stream</strong> — momentum only (no mass / latent heat)';
 
   for (const key of SLIDER_KEYS) {
-    const id =
-      key === 'spreadDeg' ? 'emit-spread' :
-      key === 'angleDeg' ? 'emit-angle' :
-      key === 'rMinUm' ? 'r-min' :
-      key === 'rMaxUm' ? 'r-max' :
-      `emit-${key}`;
-    const el = document.getElementById(id) as HTMLInputElement;
-    const label = document.getElementById(id + '-val')!;
+    const id = SLIDER_IDS[key];
+    const el = $input(id);
+    const label = $(id + '-val');
     const val = em[key];
     el.disabled = em.type === 'air' && (key === 'rMinUm' || key === 'rMaxUm');
     el.value = String(val);
-    label.textContent = SLIDER_FMT[key](val as number, em);
+    label.textContent = SLIDER_FMT[key](val, em);
   }
 }
 
 export function setupEmitterPanel(params: Params): void {
-  const $ = (id: string) => document.getElementById(id) as HTMLButtonElement;
   const sync = () => syncEmitterPanelUI(params);
 
-  $('add-water').addEventListener('click', () => {
+  $button('add-water').addEventListener('click', () => {
     if (addEmitter(params, 'water', params.domainW * 0.35, 0.35)) {
       sync();
     }
   });
 
-  $('add-air').addEventListener('click', () => {
+  $button('add-air').addEventListener('click', () => {
     if (addEmitter(params, 'air', params.domainW * 0.55, 0.45)) {
       sync();
     }
   });
 
-  $('remove-emitter').addEventListener('click', () => {
+  $button('remove-emitter').addEventListener('click', () => {
     if (removeSelectedEmitter(params)) sync();
   });
 
-  const sliderMap: [string, SliderKey][] = [
-    ['emit-speed', 'speed'],
-    ['emit-spread', 'spreadDeg'],
-    ['emit-angle', 'angleDeg'],
-    ['emit-rate', 'rate'],
-    ['r-min', 'rMinUm'],
-    ['r-max', 'rMaxUm'],
-  ];
-
-  for (const [id, key] of sliderMap) {
-    const el = document.getElementById(id) as HTMLInputElement;
+  for (const key of SLIDER_KEYS) {
+    const el = $input(SLIDER_IDS[key]);
     el.addEventListener('input', () => {
       const em = getSelectedEmitter(params);
       if (!em) return;
@@ -295,10 +284,10 @@ export function setupEmitterPanel(params: Params): void {
     });
   }
 
-  const xNum = document.getElementById('emit-x') as HTMLInputElement;
-  const yNum = document.getElementById('emit-y') as HTMLInputElement;
-  const xSlider = document.getElementById('emit-x-slider') as HTMLInputElement;
-  const ySlider = document.getElementById('emit-y-slider') as HTMLInputElement;
+  const xNum = $input('emit-x');
+  const yNum = $input('emit-y');
+  const xSlider = $input('emit-x-slider');
+  const ySlider = $input('emit-y-slider');
 
   const bindAxis = (
     axis: 'x' | 'y',
@@ -337,12 +326,9 @@ export function setupEmitterPanel(params: Params): void {
     });
   };
 
-  const distSel = document.getElementById('emit-dist') as HTMLSelectElement;
+  const distSel = $select('emit-dist');
   for (const d of DROP_SIZE_DISTS) {
-    const opt = document.createElement('option');
-    opt.value = d;
-    opt.textContent = DIST_LABEL[d];
-    distSel.appendChild(opt);
+    distSel.appendChild(createEl('option', { value: d, textContent: DIST_LABEL[d] }));
   }
   distSel.addEventListener('change', () => {
     const em = getSelectedEmitter(params);
@@ -352,7 +338,7 @@ export function setupEmitterPanel(params: Params): void {
     sync();
   });
   for (const [id, key] of [['emit-dscale', 'dScaleUm'], ['emit-dshape', 'dShape']] as const) {
-    const el = document.getElementById(id) as HTMLInputElement;
+    const el = $input(id);
     el.addEventListener('input', () => {
       const em = getSelectedEmitter(params);
       if (!em) return;
@@ -365,15 +351,15 @@ export function setupEmitterPanel(params: Params): void {
   bindAxis('x', xNum, xSlider);
   bindAxis('y', yNum, ySlider);
 
-  document.getElementById('emit-pos-copy')!.addEventListener('click', () => {
+  $('emit-pos-copy').addEventListener('click', () => {
     const em = getSelectedEmitter(params);
     if (!em) return;
-    copyText(selectedPositionText(em), document.getElementById('emit-pos-copy') as HTMLButtonElement);
+    copyText(selectedPositionText(em), $button('emit-pos-copy'));
   });
 
-  document.getElementById('emit-arr-copy')!.addEventListener('click', () => {
+  $('emit-arr-copy').addEventListener('click', () => {
     if (!params.emitters.length) return;
-    copyText(arrangementText(params), document.getElementById('emit-arr-copy') as HTMLButtonElement);
+    copyText(arrangementText(params), $button('emit-arr-copy'));
   });
 
   sync();

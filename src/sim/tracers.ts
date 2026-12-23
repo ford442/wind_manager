@@ -1,14 +1,15 @@
 import { cellSize, type Params } from './params';
 import { computePipeline } from '../render/webgpu';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
+import { TRACER_PARAMS_LAYOUT, packTracerParams } from './tracerParamsUniform';
+import { UniformWriter } from './uniformWriter';
 
 import { tracersModule } from '../shaders/modules';
 
 export const TRACER_STRIDE = 32;
 export const TRACER_POOL_CAP = 65536;
-const TRACER_PARAM_BYTES = 48;
 /** Staging slot stride (bytes); copy offsets must be 4-byte aligned. */
-const TRACER_SLOT_BYTES = 48;
+const TRACER_SLOT_BYTES = TRACER_PARAMS_LAYOUT.BYTE_LENGTH;
 
 export function tracerPoolSize(p: Params): number {
   return Math.min(
@@ -87,7 +88,7 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
   }));
 
   const uniform = device.createBuffer({
-    size: TRACER_PARAM_BYTES,
+    size: TRACER_PARAMS_LAYOUT.BYTE_LENGTH,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   // Per-frame staging ring: one slot per recorded pass, uploaded once by
@@ -97,17 +98,16 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
   /** Tracers spawned since reset: the pool slot of the next spawn (mod the pool). */
   let spawned = 0;
   let staging: GPUBuffer | null = null;
-  let stagingData = new ArrayBuffer(0);
-  let dv = new DataView(stagingData);
+  let stagingData = new UniformWriter(0);
   function ensureSlot(): number {
     if (slotsUsed >= slotCap) {
       const cap = Math.max(8, slotCap * 2);
-      const grown = new ArrayBuffer(cap * TRACER_SLOT_BYTES);
-      new Uint8Array(grown).set(new Uint8Array(stagingData));
+      const grown = new UniformWriter(cap * TRACER_SLOT_BYTES);
+      new Uint8Array(grown.buffer).set(new Uint8Array(stagingData.buffer));
       // Slots already recorded this frame point at the old buffer; upload them
       // there before swapping so their copies still read the right bytes.
       if (staging && slotsUsed > 0) {
-        device.queue.writeBuffer(staging, 0, stagingData, 0, slotsUsed * TRACER_SLOT_BYTES);
+        device.queue.writeBuffer(staging, 0, stagingData.buffer, 0, slotsUsed * TRACER_SLOT_BYTES);
       }
       const old = staging;
       staging = device.createBuffer({
@@ -118,7 +118,6 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
       // Destroy after the frame's submit has been scheduled.
       if (old) queueMicrotask(() => old.destroy());
       stagingData = grown;
-      dv = new DataView(stagingData);
       slotCap = cap;
     }
     return slotsUsed++;
@@ -166,26 +165,6 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
     return group;
   }
 
-  function packTracerParams(slot: number, p: Params, spawnCount: number, seed: number, slotBase: number) {
-    const h = cellSize(p);
-    const pool = tracerPoolSize(p);
-    let o = slot * TRACER_SLOT_BYTES;
-    const u32 = (v: number) => { dv.setUint32(o, v >>> 0, true); o += 4; };
-    const f32 = (v: number) => { dv.setFloat32(o, v, true); o += 4; };
-    u32(pool);
-    u32(spawnCount);
-    f32(p.tracerLifetime);
-    f32(p.dt);
-    u32(p.nx);
-    u32(p.ny);
-    f32(h);
-    f32(p.domainW);
-    f32(p.domainH);
-    u32(seed);
-    f32(0.1);
-    u32(slotBase);
-  }
-
   const wg = (n: number, size: number) => Math.ceil(n / size);
 
   function recordPass(
@@ -199,11 +178,24 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
   ) {
     const pool = tracerPoolSize(p);
     const slot = ensureSlot();
-    packTracerParams(slot, p, spawnCount, seed, spawned % pool);
+    packTracerParams(stagingData, slot * TRACER_SLOT_BYTES, {
+      maxTracers: pool,
+      spawnCount,
+      lifetime: p.tracerLifetime,
+      dt: p.dt,
+      nx: p.nx,
+      ny: p.ny,
+      h: cellSize(p),
+      domainW: p.domainW,
+      domainH: p.domainH,
+      seed,
+      margin: 0.1,
+      slotBase: spawned % pool,
+    });
     spawned += spawnCount;
     // A slot copied inside the encoder, not `queue.writeBuffer(uniform)`: queue
     // writes all land before submit, so every pass would see the last seed.
-    enc.copyBufferToBuffer(staging!, slot * TRACER_SLOT_BYTES, uniform, 0, TRACER_PARAM_BYTES);
+    enc.copyBufferToBuffer(staging!, slot * TRACER_SLOT_BYTES, uniform, 0, TRACER_PARAMS_LAYOUT.BYTE_LENGTH);
 
     const pass = enc.beginComputePass({ label: 'tracers' });
 
@@ -234,7 +226,7 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
 
   tracers.flush = () => {
     if (staging && slotsUsed > 0) {
-      device.queue.writeBuffer(staging, 0, stagingData, 0, slotsUsed * TRACER_SLOT_BYTES);
+      device.queue.writeBuffer(staging, 0, stagingData.buffer, 0, slotsUsed * TRACER_SLOT_BYTES);
     }
   };
 
