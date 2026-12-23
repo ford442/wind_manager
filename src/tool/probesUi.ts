@@ -1,6 +1,7 @@
 import type { ProbeDef, ProbeKind } from '../instruments/layout';
 import { MAX_PROBES } from '../instruments/layout';
 import { PROBE_COLORS } from './charts';
+import { createEl } from '../ui/dom';
 
 const KIND_LABEL: Record<ProbeKind, string> = {
   anemometer: 'anemometer',
@@ -50,21 +51,16 @@ export class ProbeSet {
 /** The removable chips of the probe list. */
 export function renderProbeChips(el: HTMLElement, probes: ProbeSet, dim: 2 | 3): void {
   el.replaceChildren(...probes.list.map((p, i) => {
-    const chip = document.createElement('span');
-    chip.className = 'probe-chip';
+    const chip = createEl('span', { className: 'probe-chip' });
     // The probe's chart hue (none past the charted few: CSV only).
     const color = PROBE_COLORS[i];
     if (color) {
-      const swatch = document.createElement('span');
-      swatch.className = 'swatch';
+      const swatch = createEl('span', { className: 'swatch' });
       swatch.style.background = color;
       chip.append(swatch);
     }
     chip.append(probes.describe(p, dim));
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.textContent = '×';
-    del.title = `Remove ${p.id.toUpperCase()}`;
+    const del = createEl('button', { type: 'button', textContent: '×', title: `Remove ${p.id.toUpperCase()}` });
     del.addEventListener('click', () => probes.remove(p.id));
     chip.append(del);
     return chip;
@@ -75,13 +71,9 @@ export function renderProbeChips(el: HTMLElement, probes: ProbeSet, dim: 2 | 3):
 export function renderSliceMarkers(wrap: HTMLElement, probes: readonly ProbeDef[], domainW: number, domainH: number): void {
   for (const m of wrap.querySelectorAll('.probe-marker')) m.remove();
   for (const p of probes) {
-    const m = document.createElement('div');
-    m.className = 'probe-marker';
+    const m = createEl('div', { className: 'probe-marker' }, [createEl('span', { textContent: p.id.toUpperCase() })]);
     m.style.left = `${(100 * p.x) / domainW}%`;
     m.style.top = `${100 * (1 - p.y / domainH)}%`;
-    const label = document.createElement('span');
-    label.textContent = p.id.toUpperCase();
-    m.append(label);
     wrap.append(m);
   }
 }

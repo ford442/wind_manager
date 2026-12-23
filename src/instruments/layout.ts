@@ -59,6 +59,7 @@ export function partialsBytes(cells: number, columns: number): number {
 
 export type ProbeKind = 'anemometer' | 'thermometer' | 'hygrometer';
 export const PROBE_KINDS: readonly ProbeKind[] = ['anemometer', 'thermometer', 'hygrometer'];
+export const isProbeKind = (v: string): v is ProbeKind => (PROBE_KINDS as readonly string[]).includes(v);
 
 /** A probe placed in the scene (slice: z is ignored). */
 export interface ProbeDef {

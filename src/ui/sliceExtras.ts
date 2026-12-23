@@ -1,7 +1,7 @@
 import type { Params } from '../sim/params';
 import { clampAllEmitters } from '../sim/emitters';
 import { TERRAIN_KINDS, TERRAIN_LABEL, TERRAIN_RISE_MAX, isTerrainKind } from '../sim/terrain';
-import { $ } from './dom';
+import { $, createEl } from './dom';
 import { buildPhysicsExtras, rangeRow, selectRow, type ExtraRow } from './physicsExtras';
 
 let syncExtras: () => void = () => {};
@@ -49,12 +49,12 @@ export function setupSliceExtras(params: Params, onChange: () => void): void {
     params.terrainRise = Number(rise.input.value);
     terrainChanged();
   });
-  const terrainNote = document.createElement('div');
-  terrainNote.className = 'hint';
+  const terrainNote = createEl('div', {
+    className: 'hint',
+    textContent: 'Heightfield ground, voxelized into the solid mask: cold air drains downhill (katabatic flow).',
+  });
   terrainNote.style.cssText = 'font-size:11px;opacity:0.75;margin:0 0 8px';
-  terrainNote.textContent = 'Heightfield ground, voxelized into the solid mask: cold air drains downhill (katabatic flow).';
-  const terrainBox = document.createElement('div');
-  terrainBox.append(terrain.row, rise.row, terrainNote);
+  const terrainBox = createEl('div', {}, [terrain.row, rise.row, terrainNote]);
 
   const extras: ExtraRow[] = [
     {

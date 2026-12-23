@@ -1,5 +1,6 @@
 import { PHYSICS_SCHEMA, type NumericPhysicsKey, type PhysicsKey, type PhysicsParams } from '../physics/params';
 import { formatPhysics, physicsRange } from './physicsRange';
+import { createEl } from './dom';
 
 /**
  * The "Extended physics" panel of both apps, built from the shared schema
@@ -57,74 +58,42 @@ export interface ExtraRow {
 }
 
 function toggleRow(style: PanelStyle, label: string, title: string): { row: HTMLElement; input: HTMLInputElement } {
-  const input = document.createElement('input');
-  input.type = 'checkbox';
+  const input = createEl('input', { type: 'checkbox' });
   if (style === 'slice') {
-    const row = document.createElement('div');
-    row.className = 'toggle-row';
+    const row = createEl('div', { className: 'toggle-row', title }, [input, createEl('span', { textContent: label })]);
     row.style.marginBottom = '6px';
-    const span = document.createElement('span');
-    span.textContent = label;
-    row.append(input, span);
-    row.title = title;
     return { row, input };
   }
-  const row = document.createElement('label');
-  row.className = 'row';
-  row.textContent = `${label} `;
-  row.title = title;
-  row.append(input);
+  const row = createEl('label', { className: 'row', textContent: `${label} `, title }, [input]);
   return { row, input };
 }
 
 /** A labelled range input in the app's style; `val` shows the formatted value. */
 export function rangeRow(style: PanelStyle, label: string): { row: HTMLElement; input: HTMLInputElement; val: HTMLElement } {
-  const input = document.createElement('input');
-  input.type = 'range';
-  const val = document.createElement('span');
+  const input = createEl('input', { type: 'range' });
+  const val = createEl('span');
   if (style === 'slice') {
-    const row = document.createElement('div');
-    row.className = 'slider';
-    const head = document.createElement('div');
-    head.className = 'row';
-    const name = document.createElement('span');
-    name.textContent = label;
-    head.append(name, val);
-    row.append(head, input);
+    const head = createEl('div', { className: 'row' }, [createEl('span', { textContent: label }), val]);
+    const row = createEl('div', { className: 'slider' }, [head, input]);
     return { row, input, val };
   }
-  const row = document.createElement('label');
-  row.className = 'row';
-  row.textContent = `${label} `;
   val.className = 'val';
-  row.append(input, val);
+  const row = createEl('label', { className: 'row', textContent: `${label} ` }, [input, val]);
   return { row, input, val };
 }
 
 /** A labelled select in the app's style. */
 export function selectRow(style: PanelStyle, label: string): { row: HTMLElement; select: HTMLSelectElement } {
-  const select = document.createElement('select');
-  const row = document.createElement(style === 'slice' ? 'div' : 'label');
+  const select = createEl('select');
   if (style === 'slice') {
-    row.className = 'slider';
-    const head = document.createElement('div');
-    head.className = 'row';
-    const name = document.createElement('span');
-    name.textContent = label;
-    head.append(name);
-    row.append(head, select);
-  } else {
-    row.className = 'row';
-    row.textContent = `${label} `;
-    row.append(select);
+    const head = createEl('div', { className: 'row' }, [createEl('span', { textContent: label })]);
+    return { row: createEl('div', { className: 'slider' }, [head, select]), select };
   }
-  return { row, select };
+  return { row: createEl('label', { className: 'row', textContent: `${label} ` }, [select]), select };
 }
 
 function noteEl(style: PanelStyle, text: string): HTMLElement {
-  const el = document.createElement('div');
-  el.className = 'hint';
-  el.textContent = text;
+  const el = createEl('div', { className: 'hint', textContent: text });
   if (style === 'slice') {
     el.style.fontSize = '11px';
     el.style.opacity = '0.75';
@@ -152,8 +121,7 @@ export function buildPhysicsExtras(
     const { row, input } = toggleRow(style, spec.label, spec.doc);
     const parent = (g.requires && bodies.get(g.requires)) || host;
     parent.append(row);
-    const body = document.createElement('div');
-    body.append(noteEl(style, g.note));
+    const body = createEl('div', {}, [noteEl(style, g.note)]);
     for (const key of g.sliders) {
       const s = PHYSICS_SCHEMA[key];
       const r = rangeRow(style, s.label);

@@ -58,6 +58,8 @@ export const PROBE_QUANTITIES: Record<ProbeQuantity, { suffix: string; label: st
   q: { suffix: 'q_g_kg', label: 'q', unit: 'g/kg' },
 };
 
+export const isProbeQuantity = (v: string): v is ProbeQuantity => Object.hasOwn(PROBE_QUANTITIES, v);
+
 export function probeQuantities(dim: 2 | 3): ProbeQuantity[] {
   return dim === 2 ? ['speed', 'u', 'v', 'T', 'RH', 'q'] : ['speed', 'u', 'v', 'w', 'T', 'RH', 'q'];
 }

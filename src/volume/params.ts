@@ -1,3 +1,4 @@
+import { oneOf } from '../guards';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { DROP_SIZE_DEFAULTS, clampDropSize, meanDropMassKg, type DropSizeDist } from '../physics/dropsize';
 import {
@@ -47,11 +48,25 @@ export interface VolumeEmitter {
   dShape: number;
 }
 
-export type ViewMode = 'yard' | 'side' | 'split';
-export type CameraMode = 'orbit' | 'walk';
-export type SideField = 'temp' | 'speed';
-export type Tonemapper = 'agx' | 'aces' | 'clamp';
+const VIEW_MODES = ['yard', 'side', 'split'] as const;
+const CAMERA_MODES = ['orbit', 'walk'] as const;
+const SIDE_FIELDS = ['temp', 'speed'] as const;
+const TONEMAPPERS = ['agx', 'aces', 'clamp'] as const;
+export type ViewMode = (typeof VIEW_MODES)[number];
+export type CameraMode = (typeof CAMERA_MODES)[number];
+export type SideField = (typeof SIDE_FIELDS)[number];
+export type Tonemapper = (typeof TONEMAPPERS)[number];
+export const isViewMode = oneOf(VIEW_MODES);
+export const isCameraMode = oneOf(CAMERA_MODES);
+export const isSideField = oneOf(SIDE_FIELDS);
+export const isTonemapper = oneOf(TONEMAPPERS);
+export const isQuality = oneOf(['low', 'medium', 'high'] satisfies Quality[]);
 export type { Quality };
+
+/** The emitter settings that are numbers (the panel's number inputs). */
+export type NumericEmitterKey = {
+  [K in keyof VolumeEmitter]: VolumeEmitter[K] extends number ? K : never;
+}[keyof VolumeEmitter];
 
 /** The shared physics (src/physics/params.ts) plus the yard's grid, sources and view. */
 export interface VolumeParams extends PhysicsParams {

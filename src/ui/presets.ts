@@ -3,6 +3,7 @@ import { syncAdvancedUI } from './advanced';
 import { applyPreset, presetHint, SIM_PRESETS } from '../sim/presets';
 import { syncControlsUI } from './controls';
 import { syncEmitterPanelUI } from './emitterPanel';
+import { $, $button, $select, createEl } from './dom';
 
 export function setupPresets(
   params: Params,
@@ -12,16 +13,13 @@ export function setupPresets(
     onApply: () => void;
   },
 ): void {
-  const select = document.getElementById('preset-select') as HTMLSelectElement;
-  const loadBtn = document.getElementById('preset-load') as HTMLButtonElement;
-  const hint = document.getElementById('preset-hint')!;
+  const select = $select('preset-select');
+  const loadBtn = $button('preset-load');
+  const hint = $('preset-hint');
 
   select.innerHTML = '';
   for (const preset of SIM_PRESETS) {
-    const opt = document.createElement('option');
-    opt.value = preset.id;
-    opt.textContent = preset.label;
-    select.appendChild(opt);
+    select.appendChild(createEl('option', { value: preset.id, textContent: preset.label }));
   }
 
   function showHint(id: string): void {

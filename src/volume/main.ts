@@ -16,6 +16,7 @@ import type { Tier } from '../gpu/tiers';
 import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, defaultVolumeParams, waterEmitter, waterFlowGs,
   type VolumeEmitter, type VolumeParams,
+  isCameraMode, isQuality, isSideField, isTonemapper, isViewMode, type NumericEmitterKey,
 } from './params';
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
 import { YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
@@ -29,6 +30,7 @@ import { formatPhysics, physicsRange } from '../ui/physicsRange';
 import { buildPhysicsExtras } from '../ui/physicsExtras';
 import { DIST_LABEL, DROP_SIZE_DISTS, clampDropSize, isDropSizeDist, sauterRadius } from '../physics/dropsize';
 import type { Instruments } from '../instruments/gpu';
+import { $, $canvas, $input, $select, createEl, findById, isFormControl } from '../ui/dom';
 import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
 
 /**
@@ -46,11 +48,10 @@ import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './too
  * scripts/volume-acceptance.mjs and scripts/parity.mjs.
  */
 
-const $ = <T extends HTMLElement>(id: string): T => {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`#${id} missing`);
-  return el as T;
-};
+function canvasParent(canvas: HTMLCanvasElement): HTMLElement {
+  if (!canvas.parentElement) throw new Error('#c has no parent element');
+  return canvas.parentElement;
+}
 
 /** Every GPU resource of the yard volume on one device. */
 export interface VolumeGpu {
@@ -117,12 +118,12 @@ function main(): void {
   registerOffline(harness);
   const params = defaultVolumeParams();
   const camera = new YardCamera();
-  const canvas = $<HTMLCanvasElement>('c');
+  const canvas = $canvas('c');
 
   const app: GpuApp<VolumeGpu> = new GpuApp<VolumeGpu>({
     label: 'wind_manager volume',
     canvas,
-    container: canvas.parentElement as HTMLElement,
+    container: canvasParent(canvas),
     offscreen: harness ? { width: 960, height: 600 } : null,
     hdr: true,
     // Grids, droplet pool and render quality per GPU (src/volume/tiers.ts).
@@ -154,7 +155,7 @@ function main(): void {
     },
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
-  const syncTierMenu = bindTierMenu($<HTMLSelectElement>('tier-select'), $('tier-status'), app, 'volume');
+  const syncTierMenu = bindTierMenu($select('tier-select'), $('tier-status'), app, 'volume');
 
   /** The device's tier: pool, parcel scale, grid and the grids the menu offers. */
   function applyTier(tier: Tier): void {
@@ -357,9 +358,8 @@ function main(): void {
   // the same in either mode (sticks move and look, triggers zoom).
 
   const keys = new Set<string>();
-  const typing = (e: Event) => ['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName);
   window.addEventListener('keydown', (e) => {
-    if (typing(e)) return;
+    if (isFormControl(e.target)) return;
     keys.add(e.key.toLowerCase());
     if (camera.mode === 'walk' && document.pointerLockElement === canvas && e.key.startsWith('Arrow')) e.preventDefault();
   });
@@ -451,9 +451,9 @@ function main(): void {
   // --- Panel ------------------------------------------------------------------
 
   let selected = 0;
-  const presetSel = $<HTMLSelectElement>('preset');
+  const presetSel = $select('preset');
   for (const pr of VOLUME_PRESETS) presetSel.add(new Option(pr.label, pr.id));
-  const gridSel = $<HTMLSelectElement>('grid');
+  const gridSel = $select('grid');
   for (const g of tierGrids(params.tier)) gridSel.add(new Option(g.label, g.id));
 
   function applyPreset(id: string): void {
@@ -465,7 +465,7 @@ function main(): void {
     syncUi();
   }
 
-  const terrainSel = $<HTMLSelectElement>('terrain');
+  const terrainSel = $select('terrain');
   for (const k of TERRAIN_KINDS) terrainSel.add(new Option(TERRAIN_LABEL[k], k));
   /** Re-place the yard on the selected ground (re-voxelize, restart). */
   function changeTerrain(): void {
@@ -473,19 +473,26 @@ function main(): void {
     if (f && worldChanged(f)) rebuildGrid();
   }
 
+  const isGridId = (v: string): v is string => tierGrids(params.tier).some((g) => g.id === v);
+
   const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
-    const el = $<HTMLInputElement>(id);
+    const el = $input(id);
     el.addEventListener('change', () => { set(el.checked); syncUi(); });
     return () => { el.checked = get(); };
   };
   const bindRange = (id: string, get: () => number, set: (v: number) => void, fmt: (v: number) => string) => {
-    const el = $<HTMLInputElement>(id);
+    const el = $input(id);
     el.addEventListener('input', () => { set(Number(el.value)); syncUi(); });
     return () => { el.value = String(get()); $(`${id}-v`).textContent = fmt(get()); };
   };
-  const bindSelect = <T extends string>(id: string, get: () => T, set: (v: T) => void) => {
-    const el = $<HTMLSelectElement>(id);
-    el.addEventListener('change', () => { set(el.value as T); syncUi(); });
+  const bindSelect = <T extends string>(
+    id: string, accepts: (v: string) => v is T, get: () => T, set: (v: T) => void,
+  ) => {
+    const el = $select(id);
+    el.addEventListener('change', () => {
+      if (accepts(el.value)) set(el.value);
+      syncUi();
+    });
     return () => { el.value = get(); };
   };
 
@@ -495,26 +502,26 @@ function main(): void {
       params.solidObstacles = v;
       void applySolids();
     }),
-    bindRange(physicsRange($<HTMLInputElement>('tamb'), 'tAmb').id, () => params.tAmb,
+    bindRange(physicsRange($input('tamb'), 'tAmb').id, () => params.tAmb,
       (v) => { params.tAmb = v; }, (v) => formatPhysics('tAmb', v)),
-    bindRange(physicsRange($<HTMLInputElement>('rh'), 'rhAmb').id, () => params.rhAmb,
+    bindRange(physicsRange($input('rh'), 'rhAmb').id, () => params.rhAmb,
       (v) => { params.rhAmb = v; }, (v) => formatPhysics('rhAmb', v)),
-    bindSelect('grid', () => params.gridId, (v) => {
+    bindSelect('grid', isGridId, () => params.gridId, (v) => {
       const prev = params.gridId;
       params.gridId = v;
       if (!rebuildGrid()) params.gridId = prev;
     }),
-    bindSelect('terrain', () => params.terrain, (v) => {
-      if (isTerrainKind(v)) params.terrain = v;
+    bindSelect('terrain', isTerrainKind, () => params.terrain, (v) => {
+      params.terrain = v;
       changeTerrain();
     }),
     bindRange('terrain-rise', () => params.terrainRise, (v) => {
       params.terrainRise = v;
       changeTerrain();
     }, (v) => `${v.toFixed(2)} m`),
-    () => { $<HTMLInputElement>('terrain-rise').disabled = params.terrain === 'flat'; },
-    bindSelect('view-mode', () => params.viewMode, (v) => { params.viewMode = v; }),
-    bindSelect('camera-mode', () => camera.mode, (v) => {
+    () => { $input('terrain-rise').disabled = params.terrain === 'flat'; },
+    bindSelect('view-mode', isViewMode, () => params.viewMode, (v) => { params.viewMode = v; }),
+    bindSelect('camera-mode', isCameraMode, () => camera.mode, (v) => {
       camera.mode = v;
       params.cameraMode = v;
       if (v !== 'walk' && locked()) document.exitPointerLock();
@@ -528,16 +535,16 @@ function main(): void {
     bindCheck('show-tracers', () => params.showTracers, (v) => { params.showTracers = v; }),
     bindCheck('show-dust', () => params.showDust, (v) => { params.showDust = v; }),
     bindRange('dust-threshold', () => params.dustThreshold, (v) => { params.dustThreshold = v; }, (v) => `${v.toFixed(2)} m/s`),
-    bindSelect('quality', () => params.quality, (v) => { params.quality = v; }),
+    bindSelect('quality', isQuality, () => params.quality, (v) => { params.quality = v; }),
     bindRange('sun-elev', () => params.sunElevationDeg, (v) => { params.sunElevationDeg = v; }, (v) => `${v.toFixed(0)}°`),
     bindRange('sun-azim', () => params.sunAzimuthDeg, (v) => { params.sunAzimuthDeg = v; }, (v) => `${v.toFixed(0)}°`),
     bindRange('exposure', () => params.exposureEv, (v) => { params.exposureEv = v; }, (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} EV`),
-    bindSelect('tonemap', () => params.tonemap, (v) => { params.tonemap = v; }),
+    bindSelect('tonemap', isTonemapper, () => params.tonemap, (v) => { params.tonemap = v; }),
     bindRange('bloom', () => params.bloom, (v) => { params.bloom = v; }, (v) => v.toFixed(2)),
     bindRange('mist-gain', () => params.mistGain, (v) => { params.mistGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
-    bindSelect('side-field', () => params.sideField, (v) => { params.sideField = v; }),
+    bindSelect('side-field', isSideField, () => params.sideField, (v) => { params.sideField = v; }),
     // Canopy and sun changes reach the GPU at the next frame (VolumeFields.sync).
     buildPhysicsExtras($('extended-physics'), params, 'volume'),
   ];
@@ -554,8 +561,8 @@ function main(): void {
   };
   labelSliders();
   bindViewPrefControls(
-    document.querySelector<HTMLSelectElement>('#palette-select'),
-    document.querySelector<HTMLInputElement>('#reduce-motion'),
+    findById('palette-select', HTMLSelectElement),
+    findById('reduce-motion', HTMLInputElement),
     (reduce) => { if (reduce) pause(); },
   );
   if (viewPrefs.reduceMotion && !harness) pause();
@@ -567,8 +574,9 @@ function main(): void {
     selected = Math.max(0, Math.min(selected, params.emitters.length - 1));
     syncUi();
   });
-  $<HTMLSelectElement>('emitter-select').addEventListener('change', (e) => {
-    selected = Number((e.target as HTMLSelectElement).value);
+  const emitterSel = $select('emitter-select');
+  emitterSel.addEventListener('change', () => {
+    selected = Number(emitterSel.value);
     syncUi();
   });
 
@@ -580,7 +588,7 @@ function main(): void {
     syncUi();
   }
 
-  const EMITTER_FIELDS: [keyof VolumeEmitter, string, number, number, number][] = [
+  const EMITTER_FIELDS: [NumericEmitterKey, string, number, number, number][] = [
     ['x', 'x (m)', 0, 32, 0.1], ['z', 'z (m)', 0, 16, 0.1], ['y', 'height (m)', 0.1, 7, 0.05],
     ['size', 'nozzle radius (m)', 0.02, 1.5, 0.02], ['angleDeg', 'tilt from vertical (°)', 0, 180, 1],
     ['azimuthDeg', 'azimuth (°, 0 = +x)', -180, 180, 1], ['spreadDeg', 'cone half-angle (°)', 0, 60, 1],
@@ -589,7 +597,7 @@ function main(): void {
     ['rMinUm', 'smallest drop (µm)', 5, 2000, 5], ['rMaxUm', 'largest drop (µm)', 5, 2000, 5],
   ];
   function renderEmitterFields(): void {
-    const sel = $<HTMLSelectElement>('emitter-select');
+    const sel = $select('emitter-select');
     sel.innerHTML = '';
     params.emitters.forEach((em, i) => sel.add(new Option(`${i + 1}: ${em.type === 'water' ? 'hose' : 'fan'}`, String(i))));
     sel.value = String(selected);
@@ -598,22 +606,21 @@ function main(): void {
     const em = params.emitters[selected];
     if (!em) return;
     if (em.type === 'water') {
-      const flow = document.createElement('div');
-      flow.className = 'hint';
-      flow.textContent = `Water flow ≈ ${waterFlowGs(em).toFixed(0)} g/s (${(waterFlowGs(em) * 0.06).toFixed(1)} L/min)`;
-      host.append(flow);
+      host.append(createEl('div', {
+        className: 'hint',
+        textContent: `Water flow ≈ ${waterFlowGs(em).toFixed(0)} g/s (${(waterFlowGs(em) * 0.06).toFixed(1)} L/min)`,
+      }));
     }
     if (em.type === 'water') renderDropSizeFields(host, em);
     for (const [key, label, min, max, step] of EMITTER_FIELDS) {
       if (em.type === 'air' && (key === 'dropsPerParcel' || key === 'rMinUm' || key === 'rMaxUm')) continue;
-      const row = document.createElement('label');
-      row.className = 'row';
-      row.textContent = label;
-      const input = document.createElement('input');
-      input.type = 'number';
-      Object.assign(input, { min, max, step, value: String(Number(em[key]).toFixed(step < 1 ? 2 : 0)) });
+      const row = createEl('label', { className: 'row', textContent: label });
+      const input = createEl('input', {
+        type: 'number', min: String(min), max: String(max), step: String(step),
+        value: em[key].toFixed(step < 1 ? 2 : 0),
+      });
       input.addEventListener('change', () => {
-        (em as unknown as Record<string, number>)[key] = Number(input.value);
+        em[key] = Number(input.value);
         clampVolumeEmitter(em);
         if (key === 'z') params.sideZ = em.z;
         syncUi();
@@ -625,10 +632,8 @@ function main(): void {
 
   /** Drop-size distribution of a hose: kind, then its scale and shape (src/physics/dropsize.ts). */
   function renderDropSizeFields(host: HTMLElement, em: VolumeEmitter): void {
-    const row = document.createElement('label');
-    row.className = 'row';
-    row.textContent = 'drop sizes ';
-    const sel = document.createElement('select');
+    const row = createEl('label', { className: 'row', textContent: 'drop sizes ' });
+    const sel = createEl('select');
     for (const d of DROP_SIZE_DISTS) sel.add(new Option(DIST_LABEL[d], d));
     sel.value = em.dist;
     sel.addEventListener('change', () => {
@@ -645,12 +650,8 @@ function main(): void {
       ['dShape', rr ? 'spread n' : 'spread σ_g', 0.05],
     ];
     for (const [key, label, step] of fields) {
-      const r = document.createElement('label');
-      r.className = 'row';
-      r.textContent = label;
-      const input = document.createElement('input');
-      input.type = 'number';
-      Object.assign(input, { step, value: String(Number(em[key]).toFixed(step < 1 ? 2 : 0)) });
+      const r = createEl('label', { className: 'row', textContent: label });
+      const input = createEl('input', { type: 'number', step: String(step), value: em[key].toFixed(step < 1 ? 2 : 0) });
       input.addEventListener('change', () => {
         em[key] = Number(input.value);
         clampDropSize(em);
@@ -659,10 +660,10 @@ function main(): void {
       r.append(input);
       host.append(r);
     }
-    const hint = document.createElement('div');
-    hint.className = 'hint';
-    hint.textContent = `Sauter mean radius r₃₂ ≈ ${(sauterRadius(em) * 1e6).toFixed(0)} µm`;
-    host.append(hint);
+    host.append(createEl('div', {
+      className: 'hint',
+      textContent: `Sauter mean radius r₃₂ ≈ ${(sauterRadius(em) * 1e6).toFixed(0)} µm`,
+    }));
   }
 
   function renderBufferTable(): void {

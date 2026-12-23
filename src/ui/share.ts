@@ -10,9 +10,10 @@ import type { Params } from '../sim/params';
 import { syncAdvancedUI } from './advanced';
 import { syncControlsUI } from './controls';
 import { syncEmitterPanelUI } from './emitterPanel';
+import { $, $button, $input, $textarea, bySelector, createEl } from './dom';
 
 function showStatus(msg: string, isError = false): void {
-  const el = document.getElementById('share-status')!;
+  const el = $('share-status');
   el.textContent = msg;
   el.style.color = isError ? 'var(--bad)' : 'var(--muted)';
 }
@@ -35,8 +36,7 @@ async function copyText(text: string, btn: HTMLButtonElement, okLabel: string): 
     return true;
   } catch {
     try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
+      const ta = createEl('textarea', { value: text });
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
       document.body.appendChild(ta);
@@ -60,9 +60,7 @@ async function copyText(text: string, btn: HTMLButtonElement, okLabel: string): 
 function downloadJson(json: string): void {
   const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'wind_manager-config.json';
+  const a = createEl('a', { href: url, download: 'wind_manager-config.json' });
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -82,14 +80,14 @@ export function setupShare(
     keepHash?: boolean;
   },
 ): { notifyChange: () => void } {
-  const textarea = document.getElementById('share-json') as HTMLTextAreaElement;
-  const exportBtn = document.getElementById('share-export') as HTMLButtonElement;
-  const copyBtn = document.getElementById('share-copy') as HTMLButtonElement;
-  const linkBtn = document.getElementById('share-link') as HTMLButtonElement;
-  const importBtn = document.getElementById('share-import-btn') as HTMLButtonElement;
-  const fileBtn = document.getElementById('share-file-btn') as HTMLButtonElement;
-  const fileInput = document.getElementById('share-file') as HTMLInputElement;
-  const panel = document.querySelector('.panel')!;
+  const textarea = $textarea('share-json');
+  const exportBtn = $button('share-export');
+  const copyBtn = $button('share-copy');
+  const linkBtn = $button('share-link');
+  const importBtn = $button('share-import-btn');
+  const fileBtn = $button('share-file-btn');
+  const fileInput = $input('share-file');
+  const panel = bySelector('.panel', HTMLElement);
 
   function syncAll(): void {
     syncControlsUI(params);

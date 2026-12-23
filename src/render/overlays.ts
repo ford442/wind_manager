@@ -3,6 +3,10 @@ import type { Droplets } from '../sim/droplets';
 import type { Fields } from '../sim/fields';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { tracerPoolSize, type TracerSystem } from '../sim/tracers';
+import {
+  EMITTER_VIS_LAYOUT, RENDER_PARAMS_LAYOUT, packEmitterVis, packRenderParams,
+} from './renderUniforms';
+import { UniformWriter } from '../sim/uniformWriter';
 import { blendedColorTarget, opaqueColorTarget, renderPipeline } from './webgpu';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import type { PassTiming } from '../gpu/profiler';
@@ -10,8 +14,6 @@ import type { PassTiming } from '../gpu/profiler';
 import { sliceRenderModule } from '../shaders/modules';
 import { viewPrefs } from '../ui/viewPrefs';
 
-const RPARAM_BYTES = 64;
-const EMITTER_VIS_BYTES = 32;
 const ARROW_STRIDE = 8;
 const EMITTER_VERTS = 93;
 
@@ -44,8 +46,8 @@ export interface Renderer {
  * arrows, tracers, and emitter gizmos. Composites into the WebGPU canvas each frame.
  *
  * `rebuildBindGroups` is called every draw because `fields.vel0` / `T0` / `q0`
- * may change after the sim ping-pong swap. Render uniforms (64-byte `RParams`)
- * are still packed manually in `draw` — see follow-up to mirror `simParamsUniform.ts`.
+ * may change after the sim ping-pong swap. Render uniforms are packed by
+ * `renderUniforms.ts`.
  */
 export async function createRenderer(
   device: GPUDevice,
@@ -112,11 +114,11 @@ export async function createRenderer(
   });
 
   const uniform = device.createBuffer({
-    size: RPARAM_BYTES,
+    size: RENDER_PARAMS_LAYOUT.BYTE_LENGTH,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   const emitterBuf = device.createBuffer({
-    size: MAX_EMITTERS * EMITTER_VIS_BYTES,
+    size: MAX_EMITTERS * EMITTER_VIS_LAYOUT.STRIDE,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
 
@@ -200,49 +202,38 @@ export async function createRenderer(
 
   rebuildBindGroups(fields);
 
-  const data = new ArrayBuffer(RPARAM_BYTES);
-  const dv = new DataView(data);
-  const emitVis = new ArrayBuffer(MAX_EMITTERS * EMITTER_VIS_BYTES);
-  const ev = new DataView(emitVis);
+  const params = new UniformWriter(RENDER_PARAMS_LAYOUT.BYTE_LENGTH);
+  const emitVis = new UniformWriter(MAX_EMITTERS * EMITTER_VIS_LAYOUT.STRIDE);
 
   return {
     rebuildBindGroups,
 
     draw(enc, view, p, f, canvasW, canvasH, clock, drawAfter, timing) {
-      let o = 0;
-      dv.setUint32(o, p.nx, true); o += 4;
-      dv.setUint32(o, p.ny, true); o += 4;
-      dv.setFloat32(o, cellSize(p), true); o += 4;
-      dv.setUint32(o, p.overlay, true); o += 4;
-      dv.setFloat32(o, p.tAmb, true); o += 4;
-      dv.setFloat32(o, qAmb(p), true); o += 4;
-      dv.setFloat32(o, canvasW, true); o += 4;
-      dv.setFloat32(o, canvasH, true); o += 4;
-      dv.setFloat32(o, p.showWetGround ? 1 : 0, true); o += 4;
-      // Reduced motion holds the wet-ground glints still.
-      dv.setFloat32(o, viewPrefs.reduceMotion ? 0 : clock, true); o += 4;
-      const pool = tracerPoolSize(p);
-      dv.setUint32(o, pool, true); o += 4;
-      dv.setFloat32(o, p.tracerLifetime, true); o += 4;
-      dv.setFloat32(o, p.showTracers ? 1 : 0, true); o += 4;
-      dv.setFloat32(o, p.showTracerStreaks ? 1 : 0, true); o += 4;
-      dv.setFloat32(o, p.showGroundMoisture ? 1 : 0, true); o += 4;
-      dv.setUint32(o, viewPrefs.palette === 'cvd' ? 1 : 0, true);
-      device.queue.writeBuffer(uniform, 0, data);
+      packRenderParams(params, {
+        nx: p.nx,
+        ny: p.ny,
+        h: cellSize(p),
+        mode: p.overlay,
+        tAmb: p.tAmb,
+        qAmb: qAmb(p),
+        canvasW,
+        canvasH,
+        showWet: p.showWetGround,
+        // Reduced motion holds the wet-ground glints still.
+        time: viewPrefs.reduceMotion ? 0 : clock,
+        maxTracers: tracerPoolSize(p),
+        tracerLife: p.tracerLifetime,
+        showTracers: p.showTracers,
+        showStreaks: p.showTracerStreaks,
+        showGroundMoisture: p.showGroundMoisture,
+        cvdPalette: viewPrefs.palette === 'cvd',
+      });
+      device.queue.writeBuffer(uniform, 0, params.buffer);
 
-      for (let i = 0; i < MAX_EMITTERS; i++) {
-        const em = p.emitters[i];
-        let eo = i * EMITTER_VIS_BYTES;
-        if (em) {
-          ev.setFloat32(eo, em.x, true); eo += 4;
-          ev.setFloat32(eo, em.y, true); eo += 4;
-          ev.setFloat32(eo, (em.angleDeg * Math.PI) / 180, true); eo += 4;
-          ev.setFloat32(eo, (em.spreadDeg * Math.PI) / 180, true); eo += 4;
-          ev.setFloat32(eo, em.id === p.selectedEmitterId ? 1 : 0, true); eo += 4;
-          ev.setFloat32(eo, em.type === 'air' ? 1 : 0, true);
-        }
-      }
-      device.queue.writeBuffer(emitterBuf, 0, emitVis);
+      p.emitters.slice(0, MAX_EMITTERS).forEach((em, i) => {
+        packEmitterVis(emitVis, i, em, em.id === p.selectedEmitterId);
+      });
+      device.queue.writeBuffer(emitterBuf, 0, emitVis.buffer);
 
       const pass = enc.beginRenderPass({
         colorAttachments: [{

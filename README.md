@@ -730,13 +730,14 @@ Everything TypeScript uses **`strict: true`** plus `noUncheckedIndexedAccess`, `
 | Area | Module(s) | Notes |
 |---|---|---|
 | Sim uniforms | `sim/simParamsUniform.ts`, `volume/uniforms.ts`, `physics/params.ts` | 64-byte `Params` layouts documented; match `dim2.wgsl` / `dim3.wgsl`; shared fields written by `writePhysicsUniform` |
+| Render / tracer uniforms | `render/renderUniforms.ts`, `sim/tracerParamsUniform.ts`, `render/environment.ts` | Explicit offset tables and typed packers; tests compare them with the WGSL structs |
 | WebGPU helpers | `render/webgpu.ts` | Pipelines, blend targets, readback buffers |
 | Diagnostics | `render/fieldDiagnostics.ts` | GPU→CPU field scan for HUD stats |
 | Stylized scene | `render/environment.ts`, `shaders/environment.wgsl` | Grass, trees, houses, clouds, mist, ground wetness drawn in WebGPU from the velocity buffer; no CPU readback |
 | WGSL imports | `shaders/wgsl.ts` | `WgslSource` branded `?raw` strings |
-| DOM | `ui/dom.ts` | Typed `$` / `$input` / `$button` helpers |
+| DOM | `ui/dom.ts` | `$` / `$input` / `$select` / … lookups that check the element type at run time (`findById` when it is optional); `createEl` |
 
-**Policy:** no `any` in `src/`; `@ts-expect-error` only when `@webgpu/types` lags the runtime API (document the reason). Remaining follow-ups: typed render/tracer uniform packers (`overlays.ts`, `tracers.ts`), migrate remaining UI files to `ui/dom.ts`.
+**Policy:** no `any` in `src/`; `@ts-expect-error` only when `@webgpu/types` lags the runtime API (document the reason).
 
 ---
 

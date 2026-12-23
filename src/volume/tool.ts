@@ -1,8 +1,8 @@
 import { readBufferOnce } from '../gpu/readback';
 import { createInstruments, type Instruments } from '../instruments/gpu';
-import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord } from '../instruments/layout';
+import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord, isProbeKind } from '../instruments/layout';
 import { deriveDiagnostics } from '../instruments/derive';
-import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuantities, type ProbeQuantity } from '../instruments/log';
+import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuantities, isProbeQuantity } from '../instruments/log';
 import { instrumentsCpu } from '../instruments/cpu';
 import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
 import { ambientHumidity } from '../physics/params';
@@ -18,6 +18,7 @@ import type { VolumeFields } from './fields';
 import type { VolumeParams } from './params';
 import type { VolumeSim } from './step';
 import { emitterWorldY } from './terrain';
+import { $, $input, $select, $table } from '../ui/dom';
 
 /**
  * The yard volume's measure panel: probes placed by coordinates, the
@@ -59,12 +60,6 @@ export interface VolumeTool {
   harness: VolumeToolHarness;
 }
 
-const $ = <T extends HTMLElement>(id: string): T => {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`#${id} missing`);
-  return el as T;
-};
-
 /** What the panel needs of the app: its current GPU set (null without a device). */
 export interface VolumeToolApp {
   readonly resources: VolumeToolGpu | null;
@@ -88,7 +83,7 @@ export function setupVolumeTool(
     probes: new LiveChart($('chart-probes'), 'Probes', ''),
     budget: new LiveChart($('chart-budget'), 'Water evaporated — and vapour excess, dashed', 'g'),
   };
-  const quantity = $<HTMLSelectElement>('probe-quantity');
+  const quantity = $select('probe-quantity');
   for (const q of probeQuantities(3)) {
     const m = PROBE_QUANTITIES[q];
     quantity.add(new Option(`Probes: ${m.label} (${m.unit})`, q));
@@ -105,11 +100,12 @@ export function setupVolumeTool(
     pair(charts.front, 'cold_front_m', 'gust_front_m', 'cold-pool edge', 'gust front');
     pair(charts.speed, 'front_speed_m_s', 'theory_speed_m_s', 'measured', 'k√(g′h)');
     pair(charts.budget, 'evaporated_g', 'vapor_excess_g', 'evaporated', 'vapour excess');
-    const q = quantity.value as ProbeQuantity;
+    const q = quantity.value;
+    if (!isProbeQuantity(q)) return;
     const shown = probes.list.slice(0, PROBE_COLORS.length);
     const data: ChartData = [st.time, ...shown.map((p) => st.data(probeKey(p, q)) ?? [])];
     charts.probes.update(shown.map((p, i) => ({ label: p.id.toUpperCase(), color: PROBE_COLORS[i]! })), data, PROBE_QUANTITIES[q].unit);
-    renderDiagnosticTable($<HTMLTableElement>('diag-table'), 3, [{ name: 'Run', color, log, froudeK: settings.froudeK }]);
+    renderDiagnosticTable($table('diag-table'), 3, [{ name: 'Run', color, log, froudeK: settings.froudeK }]);
     const dropped = app.resources?.instruments.dropped ?? 0;
     $('inst-status').textContent = `${st.length.toLocaleString()} samples` +
       (dropped ? ` · ${dropped} frames not sampled (readback busy)` : '') + ' · hover a row for its definition';
@@ -125,16 +121,17 @@ export function setupVolumeTool(
     refresh();
   };
   $('probe-add').addEventListener('click', () => {
-    const num = (id: string) => Number($<HTMLInputElement>(id).value);
+    const num = (id: string) => Number($input(id).value);
     const [x, y, z] = [num('probe-x'), num('probe-y'), num('probe-z')];
     if (![x, y, z].every(Number.isFinite)) return;
-    probes.add($<HTMLSelectElement>('probe-kind').value as ProbeKind, x, y, z);
+    const kind = $select('probe-kind').value;
+    if (isProbeKind(kind)) probes.add(kind, x, y, z);
   });
   $('probe-clear').addEventListener('click', () => probes.clear());
 
   // Settings
   const bindSetting = (id: string, key: keyof InstrumentSettings) => {
-    const el = $<HTMLInputElement>(id);
+    const el = $input(id);
     el.value = String(settings[key]);
     el.addEventListener('change', () => {
       const v = Number(el.value);
@@ -149,7 +146,7 @@ export function setupVolumeTool(
   bindSetting('inst-k', 'froudeK');
 
   // Seed
-  const seedEl = $<HTMLInputElement>('seed');
+  const seedEl = $input('seed');
   const syncSeed = () => { if (document.activeElement !== seedEl) seedEl.value = String(params.seed); };
   seedEl.addEventListener('change', () => {
     params.seed = sanitizeSeed(Number(seedEl.value));
