@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ambientFromWeather,
   describeWind,
+  windFromWeather,
   fetchCurrentWeather,
   forecastUrl,
   parseCoordinates,
@@ -70,5 +71,13 @@ describe('weather import', () => {
     expect(describeWind(3.21, 250)).toBe('from the WSW at 3.2 m/s');
     expect(describeWind(0.1, 0)).toBe('calm');
     expect(describeWind(5, -10)).toBe('from the N at 5.0 m/s');
+  });
+
+  it('offers the wind as the ambient wind, clamped to the solver range; calm is not offered', () => {
+    expect(windFromWeather({ windMs: 3.21, windFromDeg: 250.4 })).toEqual({ windSpeed: 3.2, windFromDeg: 250, notes: [] });
+    expect(windFromWeather({ windMs: 0.1, windFromDeg: 90 })).toBeNull();
+    const gale = windFromWeather({ windMs: 17, windFromDeg: -10 })!;
+    expect([gale.windSpeed, gale.windFromDeg]).toEqual([10, 350]);
+    expect(gale.notes).toHaveLength(1);
   });
 });

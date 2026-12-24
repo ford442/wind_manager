@@ -1,4 +1,5 @@
 import { qSat } from '../physics/params';
+import type { WindVector } from '../physics/wind';
 import { G_ACC, virtualTemperature } from '../analysis/theory';
 import type { InstrumentSettings, ProbeDef, ProbeReading, RawRecord } from './layout';
 
@@ -22,6 +23,8 @@ export interface CpuFields {
   groundRow: ArrayLike<number>;
   tAmb: number;
   qAmb: number;
+  /** Ambient wind (m/s, x east, z south); the outflow and gust front are measured relative to it. */
+  wind?: WindVector;
 }
 
 export function instrumentsCpu(
@@ -33,6 +36,8 @@ export function instrumentsCpu(
   const [nx, ny, nz] = f.n;
   const [hx, hy, hz] = f.h;
   const stride = f.dim === 2 ? 2 : 4;
+  const wx = f.wind?.x ?? 0;
+  const wz = f.wind?.z ?? 0;
   const cells = nx * ny * (f.dim === 3 ? nz : 1);
   const vol = hx * hy * (f.dim === 3 ? hz : 1);
   const idx = (i: number, j: number, k: number) => (k * ny + j) * nx + i;
@@ -74,8 +79,8 @@ export function instrumentsCpu(
     for (let j = j0; j < ny; j++) {
       if (!fluid(i, j, k)) break;
       const c = idx(i, j, k);
-      const ux = f.vel[c * stride]!;
-      const uz = f.dim === 3 ? f.vel[c * stride + 2]! : 0;
+      const ux = f.vel[c * stride]! - wx;
+      const uz = f.dim === 3 ? f.vel[c * stride + 2]! - wz : 0;
       const above = (j - j0 + 0.5) * hy;
       if (j === j0 || above < s.layerH) out = Math.max(out, Math.hypot(ux, uz));
       if (j < j0 + 2) { gx += ux; gz += uz; gn++; }

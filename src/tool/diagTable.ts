@@ -54,8 +54,8 @@ export function diagnosticRows(dim: 2 | 3): Row[] {
       tip: 'Reference range: 1/√2 (Benjamin 1968, energy-conserving half-depth current) to √2 (deep ambient limit).',
     },
     { label: 'Cold-pool edge', unit: 'm', value: (s) => nonNegative(s.log.latest?.coldFrontMax) },
-    { label: 'Gust front', unit: 'm', value: (s) => nonNegative(s.log.latest?.gustFrontMax), tip: 'Furthest ground column whose outward wind exceeds the gust threshold.' },
-    { label: 'Max outflow', unit: 'm/s', value: (s) => s.log.latest?.outflow ?? null, tip: 'Strongest horizontal wind in the ground layer.' },
+    { label: 'Gust front', unit: 'm', value: (s) => nonNegative(s.log.latest?.gustFrontMax), tip: 'Furthest ground column whose outward wind (over the ambient wind) exceeds the gust threshold.' },
+    { label: 'Max outflow', unit: 'm/s', value: (s) => s.log.latest?.outflow ?? null, tip: 'Strongest horizontal wind in the ground layer, relative to the ambient wind.' },
     { label: 'Water evaporated', unit: `g${perM}`, value: (s) => scale(s.log.latest?.evaporated, 1e3) },
     {
       label: 'Latent heat absorbed', unit: `kJ${perM}`, value: (s) => scale(s.log.latest?.latent, 1e-3),

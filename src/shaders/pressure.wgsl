@@ -55,6 +55,30 @@ fn u_axis(c: VecNi, a: u32) -> f32 {
   return vel[cell_idx(c, grid_n())][a];
 }
 
+// Free side rows of one y parity in the x = i column.
+fn side_rows(i: i32, parity: i32) -> f32 {
+  var c = VecNi(0);
+  c.x = i;
+  var count = 0.0;
+  for (var j = parity; j < grid_n().y; j += 2) {
+    c.y = j;
+    if (free_axis(c, 0u)) { count += 1.0; }
+  }
+  return count;
+}
+
+// Ambient wind through the side of boundary cell c (m/s, +x): the wind on the
+// upwind side, and downwind whatever carries the same air out again. The rows
+// of one y parity form a system of their own, closed at the top, so what
+// comes in must leave through the sides; where terrain makes the two side
+// columns unequal the outflow is scaled to match (twin of sideFlux,
+// src/sim/pressure.ts).
+fn side_flux(c: VecNi, wx: f32) -> f32 {
+  let upwind = select(grid_n().x - 1, 0, wx > 0.0);
+  if (c.x == upwind) { return wx; }
+  return wx * side_rows(upwind, c.y % 2) / side_rows(c.x, c.y % 2);
+}
+
 // Cold start: the V-cycles start from p = 0.
 @compute @workgroup_size(WG_X, WG_Y, WG_Z)
 fn divergence_centred(@builtin(global_invocation_id) gid: vec3u) {
@@ -75,6 +99,12 @@ fn divergence_centred(@builtin(global_invocation_id) gid: vec3u) {
     if (a == 1u) { continue; }
     if (c[a] == 0) { d -= u_axis(c, a); }
     if (c[a] == n[a] - 1) { d += u_axis(c, a); }
+  }
+  // Ambient wind crosses the sides: their rows prescribe its flux, and stay
+  // closed to departures from it as in calm air. (The slice's wind is along x.)
+  let wx = ambient_wind().x;
+  if (wx != 0.0 && (c.x == 0 || c.x == n.x - 1) && free_axis(c, 0u)) {
+    d += select(-2.0, 2.0, c.x == 0) * side_flux(c, wx);
   }
   rhs[k] = LevelScalar(0.5 * cell_h().x * d);
 }

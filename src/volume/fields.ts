@@ -8,6 +8,7 @@ import {
 } from '../physics/cellData';
 import { volumeCellData, volumeCellDataKey, volumeCellGrid, type VolCrown } from './cellData';
 import { volumeGround, type VolumeGround } from './terrain';
+import { windField, windVector } from '../physics/wind';
 
 export interface VolPressureLevel {
   nx: number;
@@ -210,6 +211,12 @@ export function createVolumeFields(
     queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
     writeCellData(queue, params);
     writeSurface(queue, params);
+    // With wind, the run starts with it already blowing through the yard.
+    const wind = windVector(params);
+    if (wind.x !== 0 || wind.z !== 0) {
+      const vel = windField(wind, f.mask, 4);
+      for (const b of [f.vel0, f.vel1]) queue.writeBuffer(b, 0, vel);
+    }
     for (const lv of pressure) {
       const z = new Float32Array(lv.nx * lv.ny * lv.nz);
       queue.writeBuffer(lv.p0, 0, z);

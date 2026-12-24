@@ -251,7 +251,7 @@ export interface VolumePreset {
 /**
  * Hot, dry afternoon (the slice's "strong vertical hose" air) on flat ground.
  * Every extended-physics term is reset to its default (off) unless `extended`
- * sets it; `ground` sets the terrain.
+ * sets it, and the ambient wind to calm; `ground` sets the terrain.
  */
 const base = (
   p: VolumeParams, emitters: VolumeEmitter[], latentOn = true,
@@ -264,9 +264,11 @@ const base = (
   p.latentOn = latentOn;
   p.tAmb = 32;
   p.rhAmb = 18;
+  const d = physicsDefaults('volume');
+  p.windSpeed = d.windSpeed;
+  p.windFromDeg = d.windFromDeg;
   p.solidObstacles = true;
   p.sideZ = emitters[0]?.z ?? VOLUME_DOMAIN.d * 0.5;
-  const d = physicsDefaults('volume');
   for (const k of EXTENDED_PHYSICS_KEYS) (p as Record<ExtendedPhysicsKey, number | boolean>)[k] = extended[k] ?? d[k];
 };
 

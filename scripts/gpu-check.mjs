@@ -30,7 +30,13 @@
 //        surface water goes down; every store in range and the fields finite throughout;
 //      - volume acceptance at ?tier=low: a hose aimed at the lawn stores
 //        water in the soil there, with every store in range.
-//   4. Goldens: slice presets at ?tier=low, drawn as the physics view
+//   4. Ambient wind (--no-wind to skip; README "Ambient wind"), ?tier=low:
+//      - slice and volume without emitters or solids: the uniform wind stays
+//        exactly uniform, T and q stay ambient, nothing diverges;
+//      - over houses and terrain: fields finite, speeds and divergence bounded,
+//        T and q still ambient (the wind injects no heat or vapour);
+//      - with a hose: the cold plume's centre moves downwind of the calm run's.
+//   5. Goldens: slice presets at ?tier=low, drawn as the physics view
 //      (temperature overlay, drops, arrows, tracers), FRAMES frames from reset, against
 //      test/golden/slice-<preset>.png (half resolution). A pixel differs when
 //      a channel differs by more than THRESHOLD; the check fails when more
@@ -38,7 +44,7 @@
 //      MAX_MEAN. Renders and amplified diffs go to --out.
 //
 // Usage: npm run check:gpu   [-- --out DIR] [--update-goldens] [--frames 60]
-//                            [--presets a,b] [--no-tiers] [--no-volume] [--no-soil] [--threshold 24]
+//                            [--presets a,b] [--no-tiers] [--no-volume] [--no-soil] [--no-wind] [--threshold 24]
 //                            [--max-frac 0.005] [--max-mean 1.5]
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
 // override the import) and a WebGPU adapter; without a GPU it uses
@@ -176,6 +182,90 @@ async function sliceTierRun(label, query, expectTier) {
   }
 }
 
+/**
+ * The two apps under wind. `plumes`: [label, "from" degrees, centre axis (0: x
+ * east, 2: z south), downwind sign].
+ * @type {{ name: string, page: string, global: '__wmSlice' | '__wmVolume', preset: string,
+ *   quiet: Record<string, unknown>, diagonal: number, maxDiv: number, plumeFrames: number, minShift: number,
+ *   plumes: [string, number, number, number][] }[]}
+ */
+const WIND_APPS = [
+  {
+    name: 'slice', page: 'index.html', global: '__wmSlice', preset: 'default', quiet: {},
+    diagonal: 270, maxDiv: 1, plumeFrames: 90, minShift: 0.3,
+    plumes: [['west', 270, 0, 1], ['east', 90, 0, -1]],
+  },
+  {
+    name: 'volume', page: 'volume.html', global: '__wmVolume', preset: 'hose-tree',
+    quiet: { showVolume: false, showDroplets: false, showGrass: false },
+    diagonal: 225, maxDiv: 1, plumeFrames: 90, minShift: 0.7,
+    plumes: [['west', 270, 0, 1], ['north', 0, 2, 1]],
+  },
+];
+
+/**
+ * In the page: apply `preset` and `patch`, reset, run, and summarize the fields.
+ * The centre is that of the air more than 0.05 K below ambient, weighted by
+ * its deficit; `upwind` the largest |ΔT| in the cells the wind enters by.
+ * @param {{ global: string, preset: string, frames: number, patch: Record<string, unknown> }} a
+ */
+async function windStats(a) {
+  const h = /** @type {any} */ (window)[a.global];
+  await h.applyPreset(a.preset);
+  // Toggle the obstacles there and back: the yard only re-voxelizes on a change
+  // made through `set`, so a preset alone keeps the previous run's mask.
+  const solid = a.patch.solidObstacles ?? true;
+  await h.set({ solidObstacles: !solid });
+  await h.set({ solidObstacles: solid });
+  await h.set(a.patch);
+  await h.reset();
+  await h.run(a.frames);
+  const d = await h.dump();
+  const p = h.params;
+  const slice = a.global === '__wmSlice';
+  const stride = slice ? 2 : 4;
+  const yard = /** @type {Record<string, number[]>} */ ({ coarse: [64, 16, 32], yard: [96, 24, 48] });
+  const [nx, ny, nz] = /** @type {[number, number, number]} */ (slice ? [p.nx, p.ny, 1] : yard[p.gridId]);
+  // Cell size east and south (m).
+  const hx = (slice ? p.domainW : 32) / nx, hz = slice ? 1 : 16 / nz;
+  const rad = (p.windFromDeg * Math.PI) / 180;
+  const windX = p.windSpeed > 0 ? -p.windSpeed * Math.sin(rad) : 0;
+  const windZ = p.windSpeed > 0 && !slice ? p.windSpeed * Math.cos(rad) : 0;
+  // The first solid mask word per cell: the yard dumps it, the slice has the CPU copy.
+  const mask = slice ? (await h.mask()) : d.solid;
+  const probe = slice ? await h.diagnostics() : await h.probe();
+  let qAmb = NaN;
+  let maxUErr = 0, maxDT = 0, maxDq = 0, warmest = -Infinity, upwind = 0, sumU = 0, cells = 0, deficit = 0;
+  let east = 0, south = 0;
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const c = (k * ny + j) * nx + i;
+    if (mask[c]) continue;
+    // Ambient q, read where the wind prescribes it (the upwind end of the top row).
+    if (Number.isNaN(qAmb)) qAmb = d.q[(Math.floor(nz / 2) * ny + ny - 1) * nx + (windX < 0 ? nx - 1 : 0)];
+    const u = d.vel[c * stride], v = d.vel[c * stride + 1], w = slice ? 0 : d.vel[c * stride + 2];
+    maxUErr = Math.max(maxUErr, Math.hypot(u - windX, v, w - windZ));
+    const def = p.tAmb - d.T[c];
+    maxDT = Math.max(maxDT, Math.abs(def));
+    maxDq = Math.max(maxDq, Math.abs(d.q[c] - qAmb));
+    warmest = Math.max(warmest, -def);
+    sumU += u;
+    cells++;
+    const inflow = (windX > 0.1 && i === 0) || (windX < -0.1 && i === nx - 1) ||
+      (windZ > 0.1 && k === 0) || (windZ < -0.1 && k === nz - 1);
+    if (inflow) upwind = Math.max(upwind, Math.abs(def));
+    if (def > 0.05) {
+      deficit += def;
+      east += def * (i + 0.5) * hx;
+      south += def * (k + 0.5) * hz;
+    }
+  }
+  return {
+    finite: Boolean(probe.finite), maxSpeed: probe.maxSpeed, maxDiv: probe.maxDivergence,
+    maxUErr, maxDT, maxDq, warmest, upwind, meanU: sumU / cells, windX,
+    centre: [east / deficit, 0, south / deficit],
+  };
+}
+
 try {
   // --- 1. Tiers ----------------------------------------------------------------
   if (!flag('no-tiers')) await tierChecks();
@@ -208,7 +298,10 @@ try {
   // --- 3. Soil column ------------------------------------------------------------
   if (!flag('no-soil')) await soilChecks();
 
-  // --- 4. Goldens ----------------------------------------------------------------
+  // --- 4. Ambient wind -----------------------------------------------------------
+  if (!flag('no-wind')) await windChecks();
+
+  // --- 5. Goldens ----------------------------------------------------------------
   console.log(`\n=== goldens: slice presets at the low tier, ${FRAMES} frames ===`);
   mkdirSync(GOLDEN_DIR, { recursive: true });
   const { page, error } = await open('index.html?harness&tier=low', '__wmSlice');
@@ -532,3 +625,58 @@ if (failed.length) {
   process.exit(1);
 }
 console.log(`All ${results.length} GPU checks pass.`);
+
+/**
+ * Section 4: the ambient wind on the GPU (README "Ambient wind"). Both
+ * harnesses give the same numbers from their field dumps; see `windStats`.
+ */
+async function windChecks() {
+  console.log('\n=== ambient wind (low tier) ===');
+  for (const app of WIND_APPS) {
+    const { page, error } = await open(`${app.page}?harness&tier=low`, app.global);
+    try {
+      if (error) {
+        check(`wind ${app.name}: starts`, false, error);
+        continue;
+      }
+      /** @param {Record<string, unknown>} patch @param {number} frames */
+      const run = (patch, frames) => page.evaluate(windStats, {
+        global: app.global, preset: app.preset, frames, patch: { ...app.quiet, ...patch },
+      });
+
+      // A diagonal in the yard: both horizontal components, two inflow sides.
+      const uniform = await run({ emitters: [], solidObstacles: false, windSpeed: 3, windFromDeg: app.diagonal }, 20);
+      check(`wind ${app.name}: a uniform wind stays uniform and injects nothing`,
+        uniform.finite && uniform.maxUErr < 1e-3 && uniform.maxDT < 1e-3 && uniform.maxDq < 1e-7 && uniform.maxDiv < 1e-3,
+        `max |u − wind| ${uniform.maxUErr.toExponential(1)} m/s, |ΔT| ${uniform.maxDT.toExponential(1)} K, ` +
+        `|Δq| ${uniform.maxDq.toExponential(1)}, divergence ${uniform.maxDiv.toExponential(1)} 1/s`);
+
+      for (const [label, patch] of /** @type {[string, Record<string, unknown>][]} */ ([
+        ['past the houses', { windSpeed: 3, windFromDeg: 270 }],
+        ['down a slope', { windSpeed: 3, windFromDeg: 90, terrain: 'slope', terrainRise: 2 }],
+      ])) {
+        const r = await run({ emitters: [], ...patch }, 40);
+        check(`wind ${app.name}: ${label}, stable and ambient`,
+          r.finite && r.maxSpeed < 4 * 3 && r.maxDiv < app.maxDiv && r.maxDT < 1e-2 && r.maxDq < 1e-6 && Math.abs(r.meanU - r.windX) < 1.5,
+          `max |u| ${r.maxSpeed.toFixed(2)} m/s, mean u ${r.meanU.toFixed(2)} (wind ${r.windX.toFixed(2)}), ` +
+          `divergence ${r.maxDiv.toFixed(3)} 1/s, |ΔT| ${r.maxDT.toExponential(1)} K`);
+      }
+
+      const calm = await run({ windSpeed: 0 }, app.plumeFrames);
+      for (const [label, deg, axis, sign] of app.plumes) {
+        const r = await run({ windSpeed: 2, windFromDeg: deg }, app.plumeFrames);
+        const shift = sign * ((r.centre[axis] ?? NaN) - (calm.centre[axis] ?? NaN));
+        check(`wind ${app.name}: a ${label} wind carries the plume downwind`,
+          r.finite && shift > app.minShift && r.warmest < 0.05 && r.upwind < 0.05,
+          `cold-air centre moved ${shift.toFixed(2)} m (min ${app.minShift}), upwind |ΔT| ${r.upwind.toExponential(1)} K, ` +
+          `warmest cell ${r.warmest.toExponential(1)} K over ambient, max |u| ${r.maxSpeed.toFixed(2)} m/s`);
+        savePng(await page.evaluate((g) => /** @type {Slice} */ (/** @type {unknown} */ (
+          /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))[g])).snapshot(), app.global),
+        join(OUT, `wind-${app.name}-${label}.png`));
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
+

@@ -3,8 +3,8 @@
 // Headless acceptance run for the measure-and-compare tool (index.html?harness).
 //
 // Starts a Vite dev server, drives the slice in Chromium with WebGPU, and checks:
-//   1. Replay: a run with a seed, probes and two recorded changes (an ambient
-//      temperature change and a burst) yields a replay link. Two pages opened
+//   1. Replay: a run with a seed, probes and recorded changes (ambient
+//      temperature, the ambient wind switched on, and a burst) yields a replay link. Two pages opened
 //      on that link render the identical frame, and it is the frame of the
 //      original run (byte-for-byte PNG). The same link with another seed
 //      renders a different frame.
@@ -157,7 +157,7 @@ try {
     ]);
     await h.reset();
     await h.run(half);
-    await h.set({ tAmb: 27.5 });
+    await h.set({ tAmb: 27.5, windSpeed: 2, windFromDeg: 250 });
     h.tool.burst();
     await h.run(half);
     await h.tool.drain();
@@ -174,7 +174,8 @@ try {
   const link = new URL(original.link);
   const state = decodeHash(link.hash);
   check('replay link records the run', state.v === 2 && state.seed === 777 && state.replay?.events?.length === 1 &&
-    state.replay.events[0].f === HALF && state.replay.events[0].burst === 1 && state.replay.events[0].set?.tAmb === 27.5,
+    state.replay.events[0].f === HALF && state.replay.events[0].burst === 1 && state.replay.events[0].set?.tAmb === 27.5 &&
+    state.replay.events[0].set?.windSpeed === 2 && state.replay.events[0].set?.windFromDeg === 250,
   `v${state.v}, seed ${state.seed}, events ${JSON.stringify(state.replay?.events)}`);
 
   // --- 2. CSV vs chart ---------------------------------------------------------------

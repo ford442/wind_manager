@@ -506,6 +506,10 @@ function main(): void {
       (v) => { params.tAmb = v; }, (v) => formatPhysics('tAmb', v)),
     bindRange(physicsRange($input('rh'), 'rhAmb').id, () => params.rhAmb,
       (v) => { params.rhAmb = v; }, (v) => formatPhysics('rhAmb', v)),
+    bindRange(physicsRange($input('wind-speed'), 'windSpeed').id, () => params.windSpeed,
+      (v) => { params.windSpeed = v; }, (v) => formatPhysics('windSpeed', v)),
+    bindRange(physicsRange($input('wind-from'), 'windFromDeg').id, () => params.windFromDeg,
+      (v) => { params.windFromDeg = v; }, (v) => formatPhysics('windFromDeg', v)),
     bindSelect('grid', isGridId, () => params.gridId, (v) => {
       const prev = params.gridId;
       params.gridId = v;

@@ -68,7 +68,7 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 
 | Job | When | Runs | Artifact |
 |---|---|---|---|
-| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
+| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
 | `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance; about an hour on SwiftShader) | `volume-shots` (the lit-yard shots of each experiment) |
 
 #### GPU checks (`npm run check:gpu`)
@@ -78,7 +78,8 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 1. **Tiers.** A core adapter starts at *high* (the app as it was). `?gpu=mobile&bench=1` emulates a phone (WebGPU's minimum core limits, no `timestamp-query`): the slice starts at a reduced tier, never a `GpuLimitError`, and the startup benchmark steps it down when it is slow. `?gpu=compat` runs the slice on a compatibility-mode device; `?gpu=compat-min` (compatibility mode at its default limits, no storage buffers in vertex shaders) fails cleanly and names the limit. Every run that starts steps frames with finite fields (`--no-tiers` skips this section).
 2. **Volume.** The yard starts at `?tier=low`, steps, and its probe is finite (`--no-volume` skips it).
 3. **Soil column** (`--no-soil` skips it). The WGSL `soil_column` kernel of each app (the harnesses' `soilKernel`, `src/solver/soilKernel.ts`) runs once on six synthetic columns covering every branch, against the CPU twin (to 3 mK, 2·10⁻⁶ in θ, 10⁻⁵ kg/m²). Then short slice runs at the low tier: dry ground keeps its water and its sunlit equilibrium; saturated ground drains, moistens the air above and stays more than 10 K cooler; the *Sprinkler on dry soil* preset stores water and cools the skin where it lands; and with the sprinkler off and the air relaxed to where it can take water again (relaxation at its maximum, every drop landed), the surface water goes down and nothing is gained; and a volume hose aimed at the lawn stores water in the floor cells it hits. Every store stays in range and the fields finite.
-4. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
+4. **Ambient wind** (`--no-wind` skips it). Both apps at the low tier. Without emitters or solids, a 3 m/s wind stays uniform in every cell and T and q stay ambient. Past the houses and down a slope the fields stay finite, speeds and divergence bounded and the air ambient: the wind injects no heat or vapour. With a hose, the centre of the cold air moves downwind of the calm run's (the slice: west and east winds; the yard: west and north).
+5. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
 
 #### Shader validation (`npm run check:wgsl`)
 
@@ -222,7 +223,7 @@ The slice's budgets are per metre of depth. Thresholds and k are under *Instrume
 
 Two pages on one replay link therefore render identical frames on the same GPU (`npm run check:tool` checks it, and that the frame is the original run's). One exception: with **coalescence** on, which drops pair up in a cell depends on which thread reaches the cell's slot first, so on a GPU that schedules threads nondeterministically such runs are reproducible statistically, not bit for bit (SwiftShader's are bit for bit).
 
-**Weather.** *Import weather* (Ambient section) takes a place name or "lat, lon", asks [Open-Meteo](https://open-meteo.com/) (no key; only that text is sent) for the current temperature, humidity and wind, and sets ambient T and RH, clamped to the solver's ranges. The wind is shown but not applied: the solver has no ambient-wind boundary.
+**Weather.** *Import weather* (Ambient section) takes a place name or "lat, lon", asks [Open-Meteo](https://open-meteo.com/) (no key; only that text is sent) for the current temperature, humidity and wind, and sets ambient T and RH, clamped to the solver's ranges. The wind is not applied by the import: **Use imported wind** then sets it as the [ambient wind](#ambient-wind), so an import never changes a scenario's air flow by itself. The report is the 10 m wind; the solver blows it at every height, and the slider stops at 10 m/s.
 
 ---
 
@@ -320,6 +321,24 @@ Semi-implicit Stokes drag with Reynolds correction. Droplets feel gravity and in
 - Substeps per frame for stiff droplet coupling
 - Fixed-point atomic accumulation for GPU scatter deposits
 - Default grid: 512×128 over a 32 m × 8 m domain (~62 mm cells)
+
+### Ambient wind
+
+An optional uniform wind through both domains, **off (0 m/s) by default**: with no wind every kernel takes the same branch it always did, and a saved state or link that does not name it loads calm. Set it with **Wind speed** and **Wind from** (the Ambient section, or the yard's Experiment panel), or from [imported weather](#measure-compare-export). Both travel with share links and replay logs, and presets reset to calm.
+
+**Direction** is meteorological: where the wind blows *from*, in degrees clockwise from north. Solver axes are x east, y up, z south (the yard's back fence is its north side), so a wind of speed V from θ moves the air at
+
+```
+u = (−V sin θ, 0, V cos θ)
+```
+
+(`windVector`, `src/physics/wind.ts`). The slice is an east–west section seen from the south: it takes only the east component, so a wind from due north or south does nothing there.
+
+**Edges.** A side the wind blows in through is prescribed: air at the wind velocity with ambient T and q. The other open sides stay zero-gradient, and their sponge (8 % off the side-normal velocity per substep) acts only on the departure from the wind, as does the velocity damping, `u ← w + (u − w)(1 − damp · dt)`, so a uniform wind neither decays nor needs a forcing. A reset starts with the wind already blowing in every fluid cell.
+
+**Projection.** The yard's face projection already takes the side cells' own velocity as their flux. The slice's collocated projection keeps the side rows closed, so for a wind those rows carry its flux instead (`side_flux`, `pressure.wgsl`): the wind on the upwind side, and downwind what takes the same air out again. Each y parity is its own system closed at the top, so this balance is what keeps the right-hand side solvable where terrain makes the two side columns unequal. The *max outflow* and *gust front* diagnostics, and the yard probe's fronts, are measured relative to the wind.
+
+**Limits.** The wind is uniform in height (no boundary-layer profile; the floor is free-slip), steady, and has no gusts or turbulence. A change mid-run acts at once on the sides, but the flow takes several seconds to follow (the order of one pass of the wind through the domain: in the slice at 3 m/s the mean is at half speed after about 0.5 s and within 2 % after 5 s); **Reset** starts with it established. Around houses and trees the yard's approximate projection leaves more divergence than in still air, in proportion to the speed.
 
 ### Extended physics
 
@@ -490,6 +509,7 @@ Checks: the closures, the starting column and five steps through every branch ar
 - RANS closures, wall-damped or dynamic Smagorinsky, backscatter
 - Transpiration and roots, lateral water flow below ground and runoff routing (the soil column is one-dimensional, one loam everywhere), cloud shading (the sky is always clear)
 - Terrain in the yard volume, sloping (cut) cells instead of a staircase, moving obstacles
+- A wind profile with height, gusts or turbulent inflow (the [ambient wind](#ambient-wind) is uniform and steady)
 - Coriolis, large-scale weather forcing
 
 ---

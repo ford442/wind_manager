@@ -115,27 +115,62 @@ export function pressureHierarchy(nx: number, ny: number, solid: Uint32Array): P
   return levels;
 }
 
-/** -div(u), using exactly the adjoint of the shader's collocated gradient. */
-export function projectedDivergence(
-  velocity: Float32Array, solid: Uint32Array, nx: number, ny: number, h: number,
+/**
+ * Ambient wind through the side column x = `i` in rows of parity `y % 2`
+ * (m/s, +x): `windX` upwind, and downwind scaled so as much leaves as entered.
+ * Twin of `side_flux` in pressure.wgsl; `free(i, y)` says whether that side
+ * cell's x velocity takes part in the projection.
+ */
+export function sideFlux(
+  free: (x: number, y: number) => boolean, nx: number, ny: number, windX: number, i: number, y: number,
 ): number {
+  const upwind = windX > 0 ? 0 : nx - 1;
+  if (i === upwind) return windX;
+  const rows = (x: number) => {
+    let count = 0;
+    for (let j = y % 2; j < ny; j += 2) if (free(x, j)) count++;
+    return count;
+  };
+  return (windX * rows(upwind)) / rows(i);
+}
+
+/**
+ * -div(u) per cell, using exactly the adjoint of the shader's collocated
+ * gradient, with the ambient wind's flux through the sides (`windX`; 0: calm).
+ * Twin of `divergence_centred` in pressure.wgsl (its rhs is h² times this).
+ */
+export function divergenceField(
+  velocity: ArrayLike<number>, solid: Uint32Array, nx: number, ny: number, h: number, windX = 0,
+): Float64Array {
   const fluid = (x: number, y: number) =>
     x >= 0 && y >= 0 && x < nx && y < ny && solid[y * nx + x] === 0;
-  const vx = (x: number, y: number) =>
-    fluid(x, y) && (x === 0 || fluid(x - 1, y)) && (x === nx - 1 || fluid(x + 1, y))
-      ? velocity[(y * nx + x) * 2]! : 0;
+  const freeX = (x: number, y: number) =>
+    fluid(x, y) && (x === 0 || fluid(x - 1, y)) && (x === nx - 1 || fluid(x + 1, y));
+  const vx = (x: number, y: number) => (freeX(x, y) ? velocity[(y * nx + x) * 2]! : 0);
   const vy = (x: number, y: number) =>
     fluid(x, y) && y > 0 && fluid(x, y - 1) && (y === ny - 1 || fluid(x, y + 1))
       ? velocity[(y * nx + x) * 2 + 1]! : 0;
-  let max = 0;
+  const out = new Float64Array(nx * ny);
   for (let y = 0; y < ny; y++) {
     for (let x = 0; x < nx; x++) {
       if (!fluid(x, y)) continue;
-      const d = (vx(x - 1, y) - vx(x + 1, y) +
+      let sum = vx(x - 1, y) - vx(x + 1, y) +
         (x === nx - 1 ? vx(x, y) : 0) - (x === 0 ? vx(x, y) : 0) +
-        vy(x, y - 1) - vy(x, y + 1)) / (2 * h);
-      max = Math.max(max, Math.abs(d));
+        vy(x, y - 1) - vy(x, y + 1);
+      if (windX !== 0 && (x === 0 || x === nx - 1) && freeX(x, y)) {
+        sum += (x === 0 ? 2 : -2) * sideFlux(freeX, nx, ny, windX, x, y);
+      }
+      out[y * nx + x] = sum / (2 * h);
     }
   }
+  return out;
+}
+
+/** The largest |{@link divergenceField}|, for the HUD. */
+export function projectedDivergence(
+  velocity: ArrayLike<number>, solid: Uint32Array, nx: number, ny: number, h: number, windX = 0,
+): number {
+  let max = 0;
+  for (const d of divergenceField(velocity, solid, nx, ny, h, windX)) max = Math.max(max, Math.abs(d));
   return max;
 }

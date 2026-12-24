@@ -1,4 +1,5 @@
 import type { UniformWriter } from '../sim/uniformWriter';
+import { compassPoint, windVector } from './wind';
 import { PRESSURE_CYCLES_DEFAULT } from '../sim/pressure';
 import { VOL_PRESSURE_CYCLES } from '../volume/pressure';
 
@@ -34,6 +35,8 @@ interface NumberSpec {
   readonly max: number;
   readonly step: number;
   readonly integer: boolean;
+  /** An angle in degrees: out of range wraps around instead of clamping. */
+  readonly wrap?: boolean;
   readonly default: number;
   /** Where an app's default differs from `default`. */
   readonly appDefault?: Partial<Record<AppId, number>>;
@@ -68,6 +71,16 @@ export const PHYSICS_SCHEMA = {
     default: 20, appDefault: { volume: 18 },
     format: (v) => `${trim(v, 0)} %`,
     doc: 'Relative humidity far from the spray; q relaxes toward q_amb = RH · q_sat(T_amb).',
+  }),
+  windSpeed: number({
+    label: 'Wind speed', unit: 'm/s', min: 0, max: 10, step: 0.1, default: 0,
+    format: (v) => (v > 0 ? `${trim(v, 1)} m/s` : 'calm'),
+    doc: 'Uniform ambient wind: enters at the upwind sides with ambient air. 0: still air.',
+  }),
+  windFromDeg: number({
+    label: 'Wind from', unit: '°', min: 0, max: 360, step: 1, default: 270, wrap: true,
+    format: (v) => `${trim(v, 0)}° ${compassPoint(v)}`,
+    doc: 'Direction the wind blows from, clockwise from north (x is east, z south).',
   }),
   latentOn: {
     kind: 'boolean', label: 'Latent heat', default: true,
@@ -231,6 +244,9 @@ export function clampPhysics(p: PhysicsParams, app: AppId): string[] {
     if (!Number.isFinite(v)) {
       next = physicsDefault(k, app) as number;
       why = 'reset to';
+    } else if (s.wrap && (v < s.min || v > s.max)) {
+      next = ((v % s.max) + s.max) % s.max;
+      why = 'wrapped to';
     } else {
       next = Math.max(s.min, Math.min(s.max, s.integer ? Math.round(v) : v));
       why = v > s.max ? 'capped at' : v < s.min ? 'raised to' : 'set to';
@@ -274,7 +290,8 @@ export function ambientHumidity(p: Pick<PhysicsParams, 'tAmb' | 'rhAmb'>): numbe
  * |     76 | coal_eff   | `coalescence ? coalescenceEff : 0`              |
  * |     80 | seb_on     | `surfaceEnergy ? 1 : 0`                         |
  * |     84 | soil_on    | `surfaceEnergy && soilColumn ? 1 : 0`           |
- * |  88–95 | _ext       |                                                 |
+ * |     88 | wind_x     | ambient wind, east (`windVector`)               |
+ * |     92 | wind_z     | ambient wind, south (the slice ignores it)      |
  */
 export const PHYSICS_EXT_LAYOUT = {
   lesCs: 64,
@@ -283,6 +300,8 @@ export const PHYSICS_EXT_LAYOUT = {
   coalEff: 76,
   sebOn: 80,
   soilOn: 84,
+  windX: 88,
+  windZ: 92,
   /** End of the block: both `Params` structs are this long. */
   END: 96,
 } as const;
@@ -301,6 +320,8 @@ export interface PhysicsUniformLayout {
   readonly coalEff: number;
   readonly sebOn: number;
   readonly soilOn: number;
+  readonly windX: number;
+  readonly windZ: number;
 }
 
 /** Each extended term's coefficient as the kernels read it (0: off). */
@@ -357,4 +378,7 @@ export function writePhysicsUniform(w: UniformWriter, base: number, L: PhysicsUn
   w.f32(base + L.coalEff, c.coalEff);
   w.f32(base + L.sebOn, c.sebOn);
   w.f32(base + L.soilOn, c.soilOn);
+  const wind = windVector(p);
+  w.f32(base + L.windX, wind.x);
+  w.f32(base + L.windZ, wind.z);
 }

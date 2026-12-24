@@ -46,8 +46,8 @@ struct Params {
   coal_eff     : f32, // collision–coalescence efficiency E
   seb_on       : f32, // surface energy balance
   soil_on      : f32, // soil column under the skin (with seb_on)
-  _ext1        : f32,
-  _ext2        : f32,
+  wind_x       : f32, // ambient wind, east (m/s)
+  wind_z       : f32, // ambient wind, south (m/s)
 };
 
 // One water parcel (32 bytes): `mult` real drops of this radius, 0 when the
@@ -100,6 +100,10 @@ struct PressureNode { edges: vec4f, _pad: vec2f, diagonal: f32, fluid: u32 };
 
 fn params_dims(p: Params) -> VecNi {
   return vec3i(i32(p.nx), i32(p.ny), i32(p.nz));
+}
+
+fn params_wind(p: Params) -> VecN {
+  return vec3f(p.wind_x, 0.0, p.wind_z);
 }
 
 fn params_spacing(p: Params) -> VecN {

@@ -1,3 +1,4 @@
+import { windVector } from '../physics/wind';
 import type { Params } from '../sim/params';
 import { syncAdvancedUI } from './advanced';
 import { syncSliceExtrasUI } from './sliceExtras';
@@ -10,7 +11,9 @@ type SliderParamKey =
   | 'tAmb'
   | 'rhAmb'
   | 'grassDensity'
-  | 'grassStiffness';
+  | 'grassStiffness'
+  | 'windSpeed'
+  | 'windFromDeg';
 
 function bindCheckbox(
   id: string,
@@ -43,10 +46,18 @@ function bindSlider(
 
 function syncSlider(params: Params, id: string, key: SliderParamKey, fmt: (v: number) => string): void {
   const el = $input(id);
-  if (key === 'tAmb' || key === 'rhAmb') physicsRange(el, key);
+  if (key === 'tAmb' || key === 'rhAmb' || key === 'windSpeed' || key === 'windFromDeg') physicsRange(el, key);
   const label = $(`${id}-val`);
   el.value = String(params[key]);
   label.textContent = fmt(params[key]);
+}
+
+/** What of the ambient wind acts in the slice, an east–west section. */
+function syncWindNote(params: Params): void {
+  const { x } = windVector(params);
+  $('wind-note').textContent = !(params.windSpeed > 0) ? ''
+    : x === 0 ? 'This east–west section sees no wind from due north or south.'
+    : `In this east–west section: ${Math.abs(x).toFixed(1)} m/s toward the ${x > 0 ? 'right (east)' : 'left (west)'}.`;
 }
 
 function solidStateText(on: boolean): string {
@@ -127,6 +138,12 @@ export function setupControls(
   physicsRange($input('rh-amb'), 'rhAmb');
   bindSlider(params, 't-amb', 'tAmb', (v) => formatPhysics('tAmb', v));
   bindSlider(params, 'rh-amb', 'rhAmb', (v) => formatPhysics('rhAmb', v));
+  physicsRange($input('wind-speed'), 'windSpeed');
+  physicsRange($input('wind-from'), 'windFromDeg');
+  const windNote = () => syncWindNote(params);
+  bindSlider(params, 'wind-speed', 'windSpeed', (v) => formatPhysics('windSpeed', v), windNote);
+  bindSlider(params, 'wind-from', 'windFromDeg', (v) => formatPhysics('windFromDeg', v), windNote);
+  windNote();
   bindSlider(params, 'grass-density', 'grassDensity', (v) => `${Math.round(v)} blades`, onGrassDensity);
   bindSlider(params, 'grass-stiffness', 'grassStiffness', (v) => `${(v * 100).toFixed(0)}%`);
 
@@ -178,6 +195,9 @@ export function syncControlsUI(params: Params): void {
 
   syncSlider(params, 't-amb', 'tAmb', (v) => formatPhysics('tAmb', v));
   syncSlider(params, 'rh-amb', 'rhAmb', (v) => formatPhysics('rhAmb', v));
+  syncSlider(params, 'wind-speed', 'windSpeed', (v) => formatPhysics('windSpeed', v));
+  syncSlider(params, 'wind-from', 'windFromDeg', (v) => formatPhysics('windFromDeg', v));
+  syncWindNote(params);
   syncSlider(params, 'grass-density', 'grassDensity', (v) => `${Math.round(v)} blades`);
   syncSlider(params, 'grass-stiffness', 'grassStiffness', (v) => `${(v * 100).toFixed(0)}%`);
 

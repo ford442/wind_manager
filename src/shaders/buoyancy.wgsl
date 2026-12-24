@@ -42,7 +42,14 @@ fn buoyancy(@builtin(global_invocation_id) gid: vec3u) {
     v.y += P.dt * G_ACC * (tv - tv_amb) / tv_amb;
   }
 
-  v *= 1.0 - P.damp * P.dt;
+  // Damping acts on the departure from the ambient wind, so the wind itself
+  // neither decays nor needs a forcing.
+  if (windy()) {
+    let w = ambient_wind();
+    v = w + (v - w) * (1.0 - P.damp * P.dt);
+  } else {
+    v *= 1.0 - P.damp * P.dt;
+  }
   if (P.canopy_cd > 0.0) {
     // Porous canopy drag F = −C_d LAD |u| u, semi-implicit so a dense crown
     // slows the air without reversing it: u ← u / (1 + dt C_d LAD |u|).
@@ -66,8 +73,27 @@ fn on_side_edge(c: VecNi, n: VecNi) -> bool {
   return false;
 }
 
+// Sponge of a zero-gradient side cell: its normal velocity `v` loses 8 % of
+// its departure from the ambient component `w` (twin of edgeSponge,
+// src/physics/wind.ts).
+fn edge_sponge(v: f32, w: f32) -> f32 {
+  return select(w + 0.92 * (v - w), v * 0.92, w == 0.0);
+}
+
+// Whether the ambient wind enters the domain at cell c: it lies on an upwind
+// side (twin of windInflow, src/physics/wind.ts). Never in calm air.
+fn wind_inflow(c: VecNi, n: VecNi) -> bool {
+  let w = ambient_wind();
+  for (var a = 0u; a < DIM; a++) {
+    if (a == 1u) { continue; }
+    if ((c[a] == 0 && w[a] > 0.0) || (c[a] == n[a] - 1 && w[a] < 0.0)) { return true; }
+  }
+  return false;
+}
+
 // Domain edges (open sides, open top, floor) and solid walls, before the
-// projection. Edge cells copy their T/q/u from a cell further in; solid cells
+// projection. Edge cells copy their T/q/u from a cell further in, except where
+// the ambient wind blows in: those are ambient air at the wind velocity. Solid cells
 // copy T/q from their fluid neighbours. Solids are kept clear of the side and
 // top edges (two cells in sim/solids.ts, three in volume/voxelize.ts EDGE_CLEAR), so no
 // cell reads a neighbour that another thread in this dispatch rewrites:
@@ -124,6 +150,7 @@ fn boundaries(@builtin(global_invocation_id) gid: vec3u) {
   var t = tf[k];
   var q = qf[k];
   let top = c.y == n.y - 1;
+  let wind = ambient_wind();
 
   if (EDGE_NEAREST_INTERIOR) {
     // Volume: zero gradient from the nearest cell on no edge (the floor is
@@ -144,7 +171,7 @@ fn boundaries(@builtin(global_invocation_id) gid: vec3u) {
       t = tf[kk];
       q = qf[kk];
       for (var a = 0u; a < DIM; a++) {
-        if ((sides & (1u << a)) != 0u) { v[a] *= 0.92; }
+        if ((sides & (1u << a)) != 0u) { v[a] = edge_sponge(v[a], wind[a]); }
       }
       if (top) {
         t = mix(t, P.t_amb, 0.5);
@@ -162,7 +189,7 @@ fn boundaries(@builtin(global_invocation_id) gid: vec3u) {
       v = narrow(vel[kk]);
       t = tf[kk];
       q = qf[kk];
-      v[a] *= 0.92;
+      v[a] = edge_sponge(v[a], wind[a]);
     }
     if (top) {
       var src = c;
@@ -172,6 +199,11 @@ fn boundaries(@builtin(global_invocation_id) gid: vec3u) {
       t = mix(tf[kk], P.t_amb, 0.5);
       q = mix(qf[kk], P.q_amb, 0.5);
     }
+  }
+  if (wind_inflow(c, n)) {
+    v = wind;
+    t = P.t_amb;
+    q = P.q_amb;
   }
   if (c.y == 0) { v.y = 0.0; }
 
