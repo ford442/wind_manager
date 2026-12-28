@@ -49,8 +49,8 @@ export function volumeNeeds(tier: Tier): TierNeeds {
     maxStorageBufferBindingSize: largest,
     maxBufferSize: largest,
     maxUniformBuffersPerShaderStage: 2,
-    // The yard renderer's single group numbers its bindings up to 36 (yard_bind.wgsl).
-    maxBindingsPerBindGroup: 40,
+    // The yard renderer's single group numbers its bindings up to 45 (yard_bind.wgsl).
+    maxBindingsPerBindGroup: 48,
     maxComputeWorkgroupsPerDimension: Math.ceil(t.maxDroplets / 128),
     maxComputeInvocationsPerWorkgroup: 128,
     maxComputeWorkgroupSizeX: 128,

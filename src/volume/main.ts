@@ -20,7 +20,7 @@ import {
   isCameraMode, isQuality, isSideField, isTonemapper, isViewMode, type NumericEmitterKey,
 } from './params';
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
-import { YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
+import { PACKED_COLOR_FEATURE, YARD_PIXEL_SPANS, YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
 import { createVoxelizer, type VoxelGround, type Voxelizer } from './voxelize';
 import { groundAt, isGroundMask, placeYard, volumeGround } from './terrain';
 import { TERRAIN_KINDS, TERRAIN_LABEL, isTerrainKind } from '../sim/terrain';
@@ -129,12 +129,12 @@ function main(): void {
     hdr: true,
     // Grids, droplet pool and render quality per GPU (src/volume/tiers.ts).
     // Core devices only: the yard renderer reads depth textures in compute.
-    tiers: { page: 'volume', needs: volumeNeeds, apply: applyTier },
+    tiers: { page: 'volume', needs: volumeNeeds, apply: applyTier, features: [PACKED_COLOR_FEATURE] },
     // GPU time of the solver substeps and of each renderer stage: the numbers
     // to read for "60 fps at the budget" on real hardware (frame ms alone
     // includes vsync waits). The panel draws them against 16.7 ms.
     spans: ['solver', ...YARD_SPANS],
-    pixelSpans: ['opaque', 'volume', 'post'],
+    pixelSpans: YARD_PIXEL_SPANS,
     build: (gpu, format) => buildVolumeGpu(gpu.device, format, params),
     destroy: destroyVolumeGpu,
     onReady: (r) => {

@@ -38,7 +38,8 @@
 //                    first-person shot into the sun and a wind-tracer shot
 //   --before REV     also run the same presets on git revision REV (a temporary
 //                    worktree, its own dev server) and save DIR/compare-*.png:
-//                    before | after, at the same sim time
+//                    before | after, same camera, layers and sim time, for
+//                    every flat-ground shot
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
 // override the import) and a WebGPU adapter. Without a GPU it uses SwiftShader.
 
@@ -123,6 +124,37 @@ const PROFILES = [['slope', 2], ['hill', 2.5], ['valley', 1.5]];
 /** Looking straight down at the whole yard (the ground check's view). */
 const TOP_VIEW = { mode: 'orbit', target: [16, 0, 8], yaw: Math.PI / 2, pitch: 1.55, dist: 40 };
 
+/** The app's own orbit view of the yard. */
+const ORBIT_VIEW = { mode: 'orbit', target: [24, 1, 8], yaw: 1.25, pitch: 0.36, dist: 17 };
+
+/**
+ * A picture of the lit yard: its file name, what it draws besides SHOT_VIEW,
+ * and from where (default ORBIT_VIEW).
+ * @typedef {object} Shot
+ * @property {string} name
+ * @property {Record<string, unknown>} [view]
+ * @property {Record<string, unknown>} [pose]
+ */
+/**
+ * The flat-ground shots, by preset, with the hose at (x, z).
+ * @param {{ x: number, z: number }} hose
+ * @returns {Record<'hose-tree' | 'hose-tree-dry' | 'house-spray', Shot[]>}
+ */
+const flatShots = ({ x, z }) => ({
+  'hose-tree': [
+    { name: 'volume-latent-on' },
+    // Standing beside the spray, looking into the low sun: the mist forward-scatters.
+    { name: 'volume-first-person', pose: { mode: 'walk', x: x - 3.2, z: z + 2.4, yaw: -1.05, pitch: 0.08 } },
+    // Wind only: tracers and dust (the march draws dust), no spray or haze.
+    {
+      name: 'volume-wind', view: { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 },
+      pose: { mode: 'orbit', target: [x + 1, 0.5, z], yaw: 1.0, pitch: 0.55, dist: 13 },
+    },
+  ],
+  'hose-tree-dry': [{ name: 'volume-latent-off' }],
+  'house-spray': [{ name: 'volume-house' }],
+});
+
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
 /** @param {string} root */
@@ -178,33 +210,15 @@ try {
   /** @type {Map<string, string>} */
   const shots = new Map();
   /**
-   * Draw the lit yard (sim paused) from `pose` (default: the app's orbit) and
-   * save it; then back to the physics view.
-   * @param {string} name
-   * @param {Record<string, unknown>} [view]
-   * @param {import('../src/volume/harness').CameraPose | null} [pose]
+   * Save a shot of this run, then back to the physics view.
+   * @param {Shot} shot
    */
-  const shot = async (name, view = {}, pose = null) => {
+  const shoot = async (shot) => {
     if (!SHOTS) return;
     mkdirSync(SHOTS, { recursive: true });
-    const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, number, number]} */ [v, p, warm, frames]) => {
-      const h = /** @type {Harness} */ (window.__wmVolume);
-      const orbit = { mode: 'orbit', target: [24, 1, 8], yaw: 1.25, pitch: 0.36, dist: 17 };
-      h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p ?? orbit));
-      // Warm up without drawing the spray (the slow part in software): the
-      // scene steps the same; the mist history starts with the still frames.
-      await h.set({ ...v, showDroplets: false, showVolume: false });
-      await h.render(warm, true);
-      await h.set(v);
-      await h.render(frames);
-      const png = await h.snapshot();
-      h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
-      return png;
-    }, /** @type {[Record<string, unknown>, unknown, number, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, WARM_FRAMES, SHOT_FRAMES]));
-    await page.evaluate((/** @type {Record<string, unknown>} */ v) => /** @type {Harness} */ (window.__wmVolume).set(v), PHYSICS_VIEW);
-    shots.set(name, data);
-    writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1] ?? '', 'base64'));
-    console.log(`  saved ${SHOTS}/${name}.png`);
+    const data = await drawShot(page, shot);
+    shots.set(shot.name, data);
+    savePng(shot.name, data);
   };
 
   /**
@@ -257,14 +271,11 @@ try {
       if (!em) throw new Error('hose-tree preset has no emitter');
       return { x: em.x, z: em.z };
     });
+    const pictures = flatShots(hose);
     const treeDist = 4.2; // defaultHose(): 4.2 m in -x of the hero tree
     console.log(`\n=== latent ON: vertical hose at x=${hose.x.toFixed(2)} z=${hose.z.toFixed(2)}, hero tree ${treeDist} m in +x ===`);
     const on = await experiment('hose-tree');
-    await shot('volume-latent-on');
-    // Standing beside the spray, looking into the low sun: the mist forward-scatters.
-    await shot('volume-first-person', {}, { mode: 'walk', x: hose.x - 3.2, z: hose.z + 2.4, yaw: -1.05, pitch: 0.08 });
-    // Wind only: tracers and dust (the march draws dust), no spray or haze.
-    await shot('volume-wind', { showDust: true, showDroplets: false, mistGain: 0, hazeGain: 0 }, { mode: 'orbit', target: [hose.x + 1, 0.5, hose.z], yaw: 1.0, pitch: 0.55, dist: 13 });
+    for (const x of pictures['hose-tree']) await shoot(x);
     const endOn = last(on.series);
     const reach = 3;
     check('outflow front moves in +x along the ground', endOn.front.px >= reach, `+x front ${endOn.front.px.toFixed(2)} m`);
@@ -286,7 +297,7 @@ try {
 
     console.log('\n=== latent OFF: same hose ===');
     const off = await experiment('hose-tree-dry');
-    await shot('volume-latent-off');
+    for (const x of pictures['hose-tree-dry']) await shoot(x);
     const endOff = last(off.series);
     const maxOffX = Math.max(...off.series.map((p) => p.front.px));
     const maxOffZ = Math.max(...off.series.map((p) => p.front.pz));
@@ -299,7 +310,7 @@ try {
 
     console.log('\n=== hose aimed at the left house ===');
     const house = await experiment('house-spray');
-    await shot('volume-house');
+    for (const x of pictures['house-spray']) await shoot(x);
     const worst = house.series.reduce((m, p) => ({
       inside: Math.max(m.inside, p.solid.maxInside), face: Math.max(m.face, p.solid.maxIntoFace),
     }), { inside: 0, face: 0 });
@@ -314,7 +325,7 @@ try {
 
     console.log(`\nframe cost on this adapter: ${on.msPerFrame.toFixed(0)} ms/frame (solver + field bake + side view; yard layers off)`);
 
-    if (BEFORE && SHOTS) await compareWithBefore(BEFORE, ['hose-tree', 'hose-tree-dry', 'house-spray'], ['volume-latent-on', 'volume-latent-off', 'volume-house'], shots, page);
+    if (BEFORE && SHOTS) await compareWithBefore(BEFORE, pictures, shots, page);
   }
 
   /** 6: terrain geometry, camera and physics. */
@@ -368,7 +379,7 @@ try {
       check(`${terrain}: the walker crosses the yard on the drawn ground`, r.lane.x > 3 + 10 && Math.abs(r.lane.eyeAboveGround - EYE_HEIGHT) < 1e-4,
         `walked to x = ${r.lane.x.toFixed(2)} m, eye ${r.lane.eyeAboveGround.toFixed(4)} m above the ground`);
       await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).set({ paused: false }));
-      await shot(`volume-terrain-${terrain}`, {}, { mode: 'orbit', target: [16, 1, 8], yaw: Math.PI / 2, pitch: 0.25, dist: 28 });
+      await shoot({ name: `volume-terrain-${terrain}`, pose: { mode: 'orbit', target: [16, 1, 8], yaw: Math.PI / 2, pitch: 0.25, dist: 28 } });
     }
 
     console.log('\n=== hill: hose aimed at the house on the hillside ===');
@@ -388,12 +399,12 @@ try {
     check('hill: walking uphill into the house stops at its wall', blocked.x < house.x - 0.3 && blocked.x > house.x - 4 + 2 && Math.abs(blocked.eyeAboveGround - EYE_HEIGHT) < 1e-4,
       `stopped at x = ${blocked.x.toFixed(2)} m, house centre ${house.x.toFixed(2)} m, eye ${blocked.eyeAboveGround.toFixed(4)} m above the ground`);
     const hill = await experiment('hill-house-spray');
-    await shot('volume-hill-house', {}, { mode: 'orbit', target: [house.x - 1, 2, house.z], yaw: 1.9, pitch: 0.4, dist: 11 });
+    await shoot({ name: 'volume-hill-house', pose: { mode: 'orbit', target: [house.x - 1, 2, house.z], yaw: 1.9, pitch: 0.4, dist: 11 } });
     terrainPhysics('hill', hill.series);
 
     console.log('\n=== slope: hose halfway up a 2 m slope ===');
     const slope = await experiment('slope-hose');
-    await shot('volume-slope-hose');
+    await shoot({ name: 'volume-slope-hose' });
     terrainPhysics('slope', slope.series);
     const downhill = Math.max(...slope.series.map((p) => p.front.mx));
     const uphill = Math.max(...slope.series.map((p) => p.front.px));
@@ -430,16 +441,49 @@ try {
 }
 
 /**
+ * Draw the lit yard (sim paused) on a harness page; its PNG as a data URL.
+ * Leaves the page with the physics view.
+ * @param {PageLike} page
+ * @param {Shot} shot
+ * @returns {Promise<string>}
+ */
+async function drawShot(page, { view = {}, pose = ORBIT_VIEW }) {
+  const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, unknown, number, number]} */ [v, p, orbit, warm, frames]) => {
+    const h = /** @type {Harness} */ (window.__wmVolume);
+    h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p));
+    // Warm up without drawing the spray (the slow part in software): the
+    // scene steps the same; the mist history starts with the still frames.
+    await h.set({ ...v, showDroplets: false, showVolume: false });
+    await h.render(warm, true);
+    await h.set(v);
+    await h.render(frames);
+    const png = await h.snapshot();
+    h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
+    return png;
+  }, /** @type {[Record<string, unknown>, unknown, unknown, number, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, ORBIT_VIEW, WARM_FRAMES, SHOT_FRAMES]));
+  await page.evaluate((/** @type {Record<string, unknown>} */ v) => /** @type {Harness} */ (window.__wmVolume).set(v), PHYSICS_VIEW);
+  return data;
+}
+
+/**
+ * @param {string} name
+ * @param {string} data  PNG data URL
+ */
+function savePng(name, data) {
+  writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(data.split(',')[1] ?? '', 'base64'));
+  console.log(`  saved ${SHOTS}/${name}.png`);
+}
+
+/**
  * Run the same presets for the same sim time on git revision `rev` (its own
- * worktree and dev server, its own harness API: `set`, `run`, `snapshot`),
- * shoot each, and save `compare-<name>.png`: before | after.
+ * worktree, dev server and harness), take the same shots, and save
+ * `compare-<name>.png`: before | after.
  * @param {string} rev
- * @param {string[]} presets
- * @param {string[]} names
+ * @param {Record<string, Shot[]>} pictures  by preset
  * @param {Map<string, string>} after
  * @param {PageLike} page  a page of this run, used to compose the images
  */
-async function compareWithBefore(rev, presets, names, after, page) {
+async function compareWithBefore(rev, pictures, after, page) {
   if (!SHOTS) return;
   const dir = mkdtempSync(join(tmpdir(), 'wm-before-'));
   rmSync(dir, { recursive: true, force: true });
@@ -453,46 +497,46 @@ async function compareWithBefore(rev, presets, names, after, page) {
     old.on('pageerror', (e) => console.log('[before page error]', e.message));
     await old.goto(before.url, { waitUntil: 'load' });
     await old.waitForFunction(() => window.__wmVolume || window.__wmVolumeError, null, { timeout: 120000 });
-    for (let i = 0; i < presets.length; i++) {
-      const data = await old.evaluate(async (/** @type {[string, number, number | null]} */ [id, seconds, dt]) => {
+    for (const [preset, list] of Object.entries(pictures)) {
+      await old.evaluate(async (/** @type {[string, Record<string, unknown>, number]} */ [id, view, seconds]) => {
         const v = /** @type {Harness} */ (window.__wmVolume);
         v.applyPreset(id);
-        await v.set({ showVolume: false, showDroplets: false, showGrass: false, ...(dt ? { dt } : {}) });
+        await v.set(view);
         await v.run(Math.round(seconds / (v.params.dt * v.params.substeps)));
-        await v.set({ showVolume: true, showDroplets: true, showGrass: true });
-        await v.run(1);
-        return v.snapshot();
-      }, /** @type {[string, number, number | null]} */ ([presets[i] ?? '', SECONDS, DT ? Number(DT) : null]));
-      const name = names[i] ?? '';
-      writeFileSync(`${SHOTS}/before-${name}.png`, Buffer.from(String(data).split(',')[1] ?? '', 'base64'));
-      const now = after.get(name);
-      if (!now) continue;
-      const both = await page.evaluate(async (/** @type {[string, string, string]} */ [a, b, label]) => {
-        const load = (/** @type {string} */ src) => new Promise((ok, fail) => {
-          const img = new Image();
-          img.onload = () => ok(img);
-          img.onerror = fail;
-          img.src = src;
-        });
-        const imgs = /** @type {HTMLImageElement[]} */ (await Promise.all([load(a), load(b)]));
-        const ia = /** @type {HTMLImageElement} */ (imgs[0]);
-        const ib = /** @type {HTMLImageElement} */ (imgs[1]);
-        const c = document.createElement('canvas');
-        c.width = ia.width + ib.width + 8;
-        c.height = Math.max(ia.height, ib.height);
-        const g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
-        g.fillStyle = '#000';
-        g.fillRect(0, 0, c.width, c.height);
-        g.drawImage(ia, 0, 0);
-        g.drawImage(ib, ia.width + 8, 0);
-        g.font = 'bold 16px sans-serif';
-        g.fillStyle = '#fff';
-        g.fillText(`before (${label})`, 10, 22);
-        g.fillText('after', ia.width + 18, 22);
-        return c.toDataURL('image/png');
-      }, /** @type {[string, string, string]} */ ([String(data), now, rev]));
-      writeFileSync(`${SHOTS}/compare-${name}.png`, Buffer.from(both.split(',')[1] ?? '', 'base64'));
-      console.log(`  saved ${SHOTS}/compare-${name}.png`);
+      }, /** @type {[string, Record<string, unknown>, number]} */ ([preset, { ...PHYSICS_VIEW, ...(DT ? { dt: Number(DT) } : {}) }, SECONDS]));
+      for (const shot of list) {
+        const { name } = shot;
+        const data = await drawShot(old, shot);
+        savePng(`before-${name}`, data);
+        const now = after.get(name);
+        if (!now) continue;
+        const both = await page.evaluate(async (/** @type {[string, string, string]} */ [a, b, label]) => {
+          const load = (/** @type {string} */ src) => new Promise((ok, fail) => {
+            const img = new Image();
+            img.onload = () => ok(img);
+            img.onerror = fail;
+            img.src = src;
+          });
+          const imgs = /** @type {HTMLImageElement[]} */ (await Promise.all([load(a), load(b)]));
+          const ia = /** @type {HTMLImageElement} */ (imgs[0]);
+          const ib = /** @type {HTMLImageElement} */ (imgs[1]);
+          const c = document.createElement('canvas');
+          c.width = ia.width + ib.width + 8;
+          c.height = Math.max(ia.height, ib.height);
+          const g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
+          g.fillStyle = '#000';
+          g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(ia, 0, 0);
+          g.drawImage(ib, ia.width + 8, 0);
+          g.font = 'bold 16px sans-serif';
+          g.fillStyle = '#fff';
+          g.fillText(`before (${label})`, 10, 22);
+          g.fillText('after', ia.width + 18, 22);
+          return c.toDataURL('image/png');
+        }, /** @type {[string, string, string]} */ ([String(data), now, rev]));
+        writeFileSync(`${SHOTS}/compare-${name}.png`, Buffer.from(both.split(',')[1] ?? '', 'base64'));
+        console.log(`  saved ${SHOTS}/compare-${name}.png`);
+      }
     }
   } finally {
     await before.srv.close();

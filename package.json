@@ -21,6 +21,7 @@
     "build:ref-wasm": "emcmake cmake -S ref -B build/ref-wasm -DCMAKE_BUILD_TYPE=Release && cmake --build build/ref-wasm",
     "check:ref:wasm": "npm run build:ref-wasm && ctest --test-dir build/ref-wasm --output-on-failure && WIND_REF_WASM=require vitest run test/ref",
     "parity": "node scripts/parity.mjs",
+    "bench:yard": "node scripts/yard-bench.mjs",
     "build:yard": "node scripts/build-yard-asset.mjs"
   },
   "devDependencies": {

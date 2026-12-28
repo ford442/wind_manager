@@ -133,6 +133,8 @@ export interface TierOptions {
   compat?: boolean;
   /** Ask for `shader-f16` when the adapter has it (default false; `?f16=1|0` overrides). */
   f16?: boolean;
+  /** Other features to ask for when the adapter has them. */
+  features?: readonly GPUFeatureName[];
 }
 
 /** How the current tier was chosen. */
@@ -537,6 +539,7 @@ export class GpuApp<R> {
       needs: t.needs,
       compat: t.compat ?? false,
       f16: settings.f16 ?? t.f16 ?? false,
+      optional: t.features ?? [],
       profile: settings.profile,
       start: (caps) => {
         if (keep) {

@@ -222,6 +222,19 @@ describe('requestTieredDevice: features', () => {
     expect(ctx.shaderF16).toBe(false);
   });
 
+  it('requests a page\'s optional features when the adapter has them, and starts without them when not', async () => {
+    const optional = ['rg11b10ufloat-renderable'] as const;
+    const has = new FakeAdapter({ features: ['rg11b10ufloat-renderable'] });
+    installNavigator(new FakeGpu({ core: has }));
+    await requestTieredDevice(tieredReq({ optional }));
+    expect(has.deviceRequests[0]!.requiredFeatures).toEqual(['rg11b10ufloat-renderable']);
+
+    const lacks = new FakeAdapter({ features: [] });
+    installNavigator(new FakeGpu({ core: lacks }));
+    await requestTieredDevice(tieredReq({ optional }));
+    expect(lacks.deviceRequests[0]!.requiredFeatures).toEqual([]);
+  });
+
   it('timestamp-query alone, f16 alone', async () => {
     const onlyTs = new FakeAdapter({ features: ['timestamp-query'] });
     installNavigator(new FakeGpu({ core: onlyTs }));

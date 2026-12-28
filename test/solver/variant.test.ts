@@ -97,7 +97,7 @@ describe('shader modules', () => {
   it('lists every solver module for both variants, plus the renderers', () => {
     const names = allShaderModules().map((m) => m.name);
     expect(new Set(names).size).toBe(names.length);
-    const renderers = ['tracers', 'environment', 'render', 'yard_sim', 'yard_mist', 'vol_scene', 'yard_post', 'voxelize'];
+    const renderers = ['tracers', 'environment', 'render', 'yard_sim', 'yard_mist', 'yard_cull', 'vol_scene', 'yard_post', 'voxelize'];
     expect(names).toEqual(expect.arrayContaining(['droplets (slice)', 'droplets (volume)', 'pressure (volume)', ...renderers]));
     // Plus the shader-f16 pressure modules (fine level / coarse levels) of each variant.
     expect(names.filter((n) => n.startsWith('pressure ') && n.includes('f16'))).toHaveLength(4);

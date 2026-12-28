@@ -2,14 +2,15 @@
 // Every yard pipeline is created with layout 'auto', so its bind group holds
 // exactly the bindings its entry point statically uses: the table `USES` in
 // src/volume/scene.ts lists them per entry point. Bindings 0–19 are read,
-// 20–31 written, 32–36 are the solver's buffers (read by `bake` only).
+// 20–31 written, 32–36 are the solver's buffers (read by `bake` only), 37–45
+// the culled draws, the shadow map and the multisampled opaque targets.
 
 @group(0) @binding(0) var<uniform> U : YardU;
 @group(0) @binding(1) var samp : sampler;                 // linear, clamp to edge
 @group(0) @binding(2) var vel_tex : texture_3d<f32>;      // solver grid: velocity (m/s), w = T − T_amb (K)
 @group(0) @binding(3) var aux_tex : texture_3d<f32>;      // solver grid: RH (0–1), solid (0/1), ground wetness (j = 0), ground cell (0/1)
 @group(0) @binding(4) var mist_tex : texture_3d<f32>;     // mist grid: σ drops, σ haze, σ dust (1/m)
-@group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky
+@group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky, toward the sun through mist and terrain only
 @group(0) @binding(6) var noise_tex : texture_2d<f32>;    // 64 × 64 blue noise ranks (r)
 @group(0) @binding(7) var<storage, read> trees : array<YTree>;
 @group(0) @binding(8) var<storage, read> tree_state : array<f32>;
@@ -45,6 +46,16 @@
 @group(0) @binding(35) var<storage, read> src_solid : array<u32>;
 @group(0) @binding(36) var<storage, read> src_wet : array<f32>;
 
+@group(0) @binding(37) var<storage, read> visible : array<u32>;            // items the cull pass kept (yard_foliage.wgsl `list_*`)
+@group(0) @binding(38) var shadow_tex : texture_depth_2d;                  // the sun's depth map
+@group(0) @binding(39) var shadow_samp : sampler_comparison;               // less-equal, linear
+@group(0) @binding(40) var<storage, read_write> cull_mask : array<vec4u>;  // yard_cull.wgsl: 128 visibility bits per group
+@group(0) @binding(41) var<storage, read_write> cull_offset : array<u32>;  // visible items per group, then where they start
+@group(0) @binding(42) var<storage, read_write> visible_rw : array<u32>;
+@group(0) @binding(43) var<storage, read_write> draw_args : array<vec4u>;  // drawIndirect arguments per list
+@group(0) @binding(44) var color_ms : texture_multisampled_2d<f32>;        // opaque pass, 4 samples: colour
+@group(0) @binding(45) var depth_ms : texture_depth_multisampled_2d;       // and depth
+
 // --- Field lookups (world metres → texture coordinates) ------------------------
 
 fn uvw(p: vec3f) -> vec3f { return p / U.domain; }
@@ -54,10 +65,19 @@ fn in_domain(p: vec3f) -> bool { return all(p >= vec3f(0.0)) && all(p <= U.domai
 // Velocity (m/s), zero inside solids (uses vel_tex, samp).
 fn wind_at(p: vec3f) -> vec3f { return textureSampleLevel(vel_tex, samp, uvw(p), 0.0).xyz; }
 
-// Transmittance toward the sun (x) and the sky (y); 1 outside the yard (uses sun_tex, samp).
+// Transmittance toward the sun (x) and the sky (y); 1 outside the yard (uses
+// sun_tex, samp). Everything in the way counts, at the volume's resolution:
+// for what hangs in the air (mist, drops, haze).
 fn sun_at(p: vec3f) -> vec2f {
   if (!in_domain(p)) { return vec2f(1.0); }
   return textureSampleLevel(sun_tex, samp, uvw(p), 0.0).xy;
+}
+
+// The same for a surface: toward the sun only the mist and the terrain count,
+// the shadow map (vol_scene.wgsl `shadow_at`) has the solids and the crowns.
+fn sun_through_mist(p: vec3f) -> vec2f {
+  if (!in_domain(p)) { return vec2f(1.0); }
+  return textureSampleLevel(sun_tex, samp, uvw(p), 0.0).zy;
 }
 
 // Solid fraction at p (trilinear; uses aux_tex, samp).

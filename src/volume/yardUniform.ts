@@ -7,7 +7,7 @@
 
 import { MAX_EMITTERS } from '../sim/emitters';
 
-/** Byte offsets of `YardU` (640 bytes with 8 emitters). */
+/** Byte offsets of `YardU` (736 bytes with 8 emitters). */
 export const YARD_LAYOUT = {
   view_proj: 0, inv_view_proj: 64, prev_view_proj: 128,
   cam_pos: 192, time: 204, domain: 208, t_amb: 220, h: 224, dt: 236,
@@ -17,14 +17,15 @@ export const YARD_LAYOUT = {
   ground_color: 336, n_blades: 348,
   screen: 352, yard_rect: 368, side_rect: 384, side: 400,
   counts: 416, post: 432, wind_vis: 448, march: 464, haze: 480, grass: 496,
-  emitters: 512,
-  BYTE_LENGTH: 512 + MAX_EMITTERS * 16,
+  sun_view_proj: 512, shadow: 576, lod: 592,
+  emitters: 608,
+  BYTE_LENGTH: 608 + MAX_EMITTERS * 16,
 } as const;
 
 /** `YardU.flags` (yard_common.wgsl). */
 export const YARD_FLAGS = {
   volume: 1, drops: 2, grass: 4, leaves: 8, thermal: 16, tracers: 32, dust: 64, shadow: 128, history: 256, cvd: 512,
-  terrain: 1024,
+  terrain: 1024, msaa: 2048, packed: 4096,
 } as const;
 
 export type Quality = 'low' | 'medium' | 'high';
@@ -42,6 +43,13 @@ export interface QualityTier {
   tracers: number;
   dust: number;
   bloomLevels: number;
+  /** Samples per pixel of the opaque pass: 4 (then resolved, `fs_resolve`) or 1 (no anti-aliasing). */
+  samples: 1 | 4;
+  /** Side of the sun's shadow map (texels), and its bilinear compare taps per lookup (`shadow_at`). */
+  shadowSize: number;
+  shadowTaps: 1 | 4 | 9;
+  /** A blade is one triangle, not three segments, where that moves its outline by less than this (px). */
+  bladeErrorPx: number;
 }
 
 /**
@@ -53,14 +61,17 @@ export const QUALITY: Readonly<Record<Quality, QualityTier>> = {
   low: {
     mistScale: 1, marchSteps: 40, sunSteps: 20, grassSpacing: 0.11, grassRadius: 14,
     leavesPerTree: 900, tracers: 6000, dust: 8000, bloomLevels: 4,
+    samples: 1, shadowSize: 1024, shadowTaps: 1, bladeErrorPx: 2,
   },
   medium: {
     mistScale: 1.5, marchSteps: 64, sunSteps: 28, grassSpacing: 0.075, grassRadius: 18,
     leavesPerTree: 1800, tracers: 12000, dust: 16000, bloomLevels: 5,
+    samples: 4, shadowSize: 2048, shadowTaps: 4, bladeErrorPx: 1,
   },
   high: {
     mistScale: 2, marchSteps: 96, sunSteps: 40, grassSpacing: 0.055, grassRadius: 22,
     leavesPerTree: 3000, tracers: 24000, dust: 32000, bloomLevels: 6,
+    samples: 4, shadowSize: 3072, shadowTaps: 9, bladeErrorPx: 0.5,
   },
 };
 
@@ -69,10 +80,29 @@ export function mistDims(n: readonly [number, number, number], q: QualityTier): 
   return [0, 1, 2].map((a) => Math.max(8, Math.round(n[a]! * q.mistScale))) as [number, number, number];
 }
 
-/** Instances the grass draw needs for a tier (the lattice square around the view). */
+/** Lattice sites of the blade patch (the square around the view); the cull pass picks the blades to draw from them. */
 export function bladeCount(q: QualityTier): number {
   const side = Math.ceil((2 * q.grassRadius) / q.grassSpacing);
   return side * side;
+}
+
+/** Items per workgroup of the cull passes (yard_cull.wgsl `CULL_GROUP`): one mask of 128 bits. */
+export const CULL_GROUP = 128;
+/** What the cull pass writes a visible list and draw arguments for, in list order (yard_cull.wgsl `LIST_*`). */
+export const CULL_LISTS = ['grass', 'grass_far', 'leaves', 'drops'] as const;
+export type CullList = (typeof CULL_LISTS)[number];
+/** Bytes of one list's `drawIndirect` arguments. */
+export const DRAW_ARGS_BYTES = 16;
+
+/**
+ * Sizes of the cull pass's buffers for `blades` lattice sites, `leaves` and
+ * `drops`: workgroups per list and in all, and the entries of the visible
+ * list. The two grass lists share the blades' entries, one from each end.
+ */
+export function cullSizes(blades: number, leaves: number, drops: number): { groups: Record<CullList, number>; total: number; entries: number } {
+  const g = (n: number) => Math.ceil(n / CULL_GROUP);
+  const groups = { grass: g(blades), grass_far: g(blades), leaves: g(leaves), drops: g(drops) };
+  return { groups, total: 2 * groups.grass + groups.leaves + groups.drops, entries: blades + leaves + drops };
 }
 
 export type Vec3 = [number, number, number];
