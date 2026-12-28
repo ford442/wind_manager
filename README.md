@@ -634,9 +634,11 @@ Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots a
 |---|
 | ![The yard on a 2 m slope: the spray, wet lawn, and in the side view the cold outflow running farther down the staircase than up it](public/gallery/volume-slope-hose.jpg) |
 
-Before | after (`check:volume --before 248b224`, same preset, same sim time):
+Before | after culling, the shadow map and MSAA (`check:volume --before b4f4e04`, same preset, same sim time), from the orbit camera and in first person:
 
-![Before: the first volume's temperature ray march; after: the lit yard](public/gallery/compare-volume-latent-on.jpg)
+![Orbit. Before: a white disc on the wet lawn, dark balls in the tree crowns, blurred shadows. After: none of the disc or the balls, and shadows shaped like the trees and houses that cast them](public/gallery/compare-volume-latent-on.jpg)
+
+![First person. Before: jagged edges on the leaves and the roof. After: clean edges, and the eaves cast a sharp shadow on the wall](public/gallery/compare-volume-first-person.jpg)
 
 Known limits: the outflow is about one cell deep (⅓ m) at the tree, so it loads the trunk and lower branches, not the crown (the crown sway has a visual gain, as the slice's tree does). The mist is single scattering only: a dense spray core is darker than real multiple scattering would make it. Tracers show the wind of the last solver step; they do not feed back into it. Wall wetness is not ported.
 
