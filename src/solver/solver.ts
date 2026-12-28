@@ -123,6 +123,8 @@ export interface Solver {
     d: SubstepDispatch,
     timestampWrites?: GPUComputePassTimestampWrites,
   ) => void;
+  /** Release the buffers the solver made. The fields and drops are the caller's. */
+  destroy: () => void;
 }
 
 /** Buffers of one ping-pong parity: read `*0`, advect into `*1`. */
@@ -522,6 +524,17 @@ export async function createSolver(device: GPUDevice, opts: SolverOptions): Prom
       scheduler.run(pass, passes.project, b, g);
       pass.end();
       swap(f);
+    },
+    destroy() {
+      paramsUniform.destroy();
+      emitterUniform.destroy();
+      staging?.destroy();
+      staging = null;
+      // Bind groups hold the buffers they name; drop them with the rest.
+      scheduler.reset();
+      fields = null;
+      views = null;
+      levels = [];
     },
   };
 }

@@ -75,7 +75,7 @@ export interface VolumeHarnessApi {
   adapter: () => string;
   /** Raw readback of the current fields, for parity captures and debugging. */
   dump: () => Promise<Record<string, number[]>>;
-  /** The skin and soil column of every floor cell, and its wetness (README "Soil column"); not part of `dump`. */
+  /** The skin and soil column of every floor cell, and its wetness (docs/physics.md "Soil column"); not part of `dump`. */
   soil: () => Promise<SoilReadout>;
   /**
    * Run the `soil_column` kernel once on synthetic columns at the current

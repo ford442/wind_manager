@@ -16,7 +16,7 @@
 //      Every run that starts steps frames and its fields stay finite.
 //   2. Volume (--no-volume to skip): the yard starts at ?tier=low, steps and
 //      its probe is finite.
-//   3. Soil column (--no-soil to skip; README "Soil column"):
+//   3. Soil column (--no-soil to skip; docs/physics.md "Soil column"):
 //      - kernel parity: the WGSL `soil_column` (both variants, through the
 //        harnesses' soilKernel) against soilStep (src/physics/soil.ts) on
 //        synthetic columns: dry, hosed, saturated with runoff, capillary
@@ -30,7 +30,7 @@
 //        surface water goes down; every store in range and the fields finite throughout;
 //      - volume acceptance at ?tier=low: a hose aimed at the lawn stores
 //        water in the soil there, with every store in range.
-//   4. Ambient wind (--no-wind to skip; README "Ambient wind"), ?tier=low:
+//   4. Ambient wind (--no-wind to skip; docs/physics.md "Ambient wind"), ?tier=low:
 //      - slice and volume without emitters or solids: the uniform wind stays
 //        exactly uniform, T and q stay ambient, nothing diverges;
 //      - over houses and terrain: fields finite, speeds and divergence bounded,
@@ -359,7 +359,7 @@ async function tierChecks() {
 }
 
 /**
- * Section 3: the soil column on the GPU (README "Soil column").
+ * Section 3: the soil column on the GPU (docs/physics.md "Soil column").
  */
 async function soilChecks() {
   /** @type {typeof import('../src/physics/soil')} */
@@ -627,7 +627,7 @@ if (failed.length) {
 console.log(`All ${results.length} GPU checks pass.`);
 
 /**
- * Section 4: the ambient wind on the GPU (README "Ambient wind"). Both
+ * Section 4: the ambient wind on the GPU (docs/physics.md "Ambient wind"). Both
  * harnesses give the same numbers from their field dumps; see `windStats`.
  */
 async function windChecks() {

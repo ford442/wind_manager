@@ -1,4 +1,4 @@
-// wind_ref: CPU reference for the scalar formulas the README documents.
+// wind_ref: CPU reference for the scalar formulas docs/physics.md documents.
 //
 // This is NOT a second simulator. The solver lives in src/shaders/*.wgsl and runs
 // on the GPU; this library only restates the handful of closed-form scalars so CI
@@ -9,7 +9,7 @@
 //   d2_step     one d^2 radius step + dm         droplets.wgsl `update`
 //   latent_dT   latent-heat temperature change   droplets.wgsl `update`
 //
-// and the extended physics (README "Extended physics"):
+// and the extended physics (docs/physics.md "Extended physics"):
 //
 //   smagorinsky_nu, strain_rate_magnitude,       advect.wgsl, src/physics/turbulence.ts
 //     filter_width, eddy_viscosity_limit,
@@ -193,7 +193,7 @@ SkinStep skin_step(double ts, double sw, double ta, double qa, double wet, doubl
 // Dry skin in still air at ambient: SW = LW(T_s) + (h_free + G)(T_s - T_amb) (Newton).
 double skin_equilibrium(double sw, double t_amb);
 
-// --- Soil column under the skin (README "Soil column") -----------------------------
+// --- Soil column under the skin (docs/physics.md "Soil column") -----------------------------
 
 constexpr int SOIL_LAYERS = 4;
 // Thickness of layer i [m]: SOIL_DZ_TOP * SOIL_DZ_RATIO^i.

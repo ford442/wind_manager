@@ -1,4 +1,4 @@
-// The CPU twins of the extended physics (README "Extended physics"). Their
+// The CPU twins of the extended physics (docs/physics.md "Extended physics"). Their
 // values are pinned by the golden table (test/ref/goldens.test.ts); these
 // tests check the properties the GPU relies on: invariances, limits,
 // conservation, and that the samplers reproduce their distributions.

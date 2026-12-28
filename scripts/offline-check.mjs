@@ -102,7 +102,9 @@ try {
       return r.ok ? /** @type {{ name?: string, icons?: unknown[] }} */ (await r.json()) : null;
     });
     report('offline: manifest', Boolean(manifest?.name && manifest.icons?.length), manifest ? `${manifest.name}, ${manifest.icons?.length} icons` : 'not served');
-    report('offline: prototype.html', (await page.title()).length > 0, await page.title());
+    // Its scripts (public/prototype/) come from the cache too: the emitter panel is theirs.
+    const selected = await page.locator('#selected-info').innerText();
+    report('offline: prototype.html', /WATER JET/.test(selected), selected.split('\n')[0] ?? '');
   } catch (e) {
     report('offline: manifest and playground', false, e instanceof Error ? e.message.split('\n')[0] ?? '' : String(e));
   } finally {

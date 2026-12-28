@@ -28,6 +28,8 @@ export interface VolumeSim {
    * pass (`begin`) and the end of the last (`end`).
    */
   step: (p: VolumeParams, enc: GPUCommandEncoder, timing?: PassTiming) => void;
+  /** Release the solver's own buffers (not the fields). */
+  destroy: () => void;
 }
 
 /**
@@ -129,6 +131,9 @@ export async function createVolumeSim(device: GPUDevice, fields: VolumeFields, b
       time += n * p.dt;
       sim.time = time;
       sim.frame = ++frame;
+    },
+    destroy() {
+      solver.destroy();
     },
   };
   return sim;

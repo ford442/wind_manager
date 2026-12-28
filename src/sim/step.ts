@@ -34,6 +34,8 @@ export interface Sim {
    * the last.
    */
   step: (p: Params, enc: GPUCommandEncoder, timing?: PassTiming) => void;
+  /** Release the solver's own buffers (not the fields, drops or tracers). */
+  destroy: () => void;
 }
 
 /**
@@ -173,6 +175,10 @@ export async function createSim(
       tracers?.flush();
       sim.time = time;
       sim.frame = ++frame;
+    },
+
+    destroy(): void {
+      solver.destroy();
     },
   };
 

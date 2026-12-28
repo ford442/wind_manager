@@ -16,7 +16,8 @@
 //   3. Instruments: the GPU record (reductions + probes) agrees with the CPU
 //      twin (src/instruments/cpu.ts) on the same fields.
 //   4. A/B: scenario B, a copy of A with the same seed, renders A's frame
-//      (two instances on one device do not interfere).
+//      (two instances on one device do not interfere), and switching B on and
+//      off releases every buffer and texture it created.
 //   5. The yard volume's instruments (3D: four ground sectors, trilinear
 //      probes) agree with the CPU twin too, its CSV has a row per frame, and
 //      its last record is the same with three simulation frames per draw.
@@ -77,9 +78,11 @@ const browser = await chromium.launch({
 /**
  * Open the slice harness at `hash` and wait for `window.__wmSlice`.
  * @param {string} hash
+ * @param {() => void} [init] runs in the page before its scripts
  */
-async function open(hash = '') {
+async function open(hash = '', init) {
   const page = await browser.newPage();
+  if (init) await page.addInitScript(init);
   page.on('console', (/** @type {{ type(): string, text(): string }} */ m) => {
     if (m.type() === 'error') console.log('[page]', m.text().slice(0, 400));
   });
@@ -261,6 +264,52 @@ try {
     }
     check('CSV equals the probe chart (B, joined axis)', li >= 0 && rows.length > 0 && mismatches === 0,
       `${rows.length} rows of B, ${mismatches} mismatches`);
+  }
+
+  // A/B release: the buffers and textures the page holds, counted at the API.
+  {
+    const counted = await open('', () => {
+      const w = /** @type {any} */ (window);
+      const live = new Set();
+      w.__wmLive = live;
+      for (const [create, type] of [['createBuffer', w.GPUBuffer], ['createTexture', w.GPUTexture]]) {
+        const make = w.GPUDevice.prototype[/** @type {string} */ (create)];
+        w.GPUDevice.prototype[/** @type {string} */ (create)] = function (/** @type {unknown} */ d) {
+          const resource = make.call(this, d);
+          live.add(resource);
+          return resource;
+        };
+        const destroy = type.prototype.destroy;
+        type.prototype.destroy = function () {
+          live.delete(this);
+          destroy.call(this);
+        };
+      }
+    });
+    const counts = await counted.evaluate(async () => {
+      const w = /** @type {any} */ (window);
+      const h = w.__wmSlice;
+      // The first frames create what is made lazily (upload staging).
+      await h.run(2);
+      await h.tool.drain();
+      const off = [w.__wmLive.size];
+      const on = [];
+      for (let i = 0; i < 3; i++) {
+        await h.tool.compare(true);
+        await h.run(2);
+        await h.tool.drain();
+        on.push(w.__wmLive.size);
+        await h.tool.compare(false);
+        await h.run(2);
+        await h.tool.drain();
+        off.push(w.__wmLive.size);
+      }
+      return { on, off };
+    });
+    await counted.close();
+    check('switching A/B off releases every buffer and texture of B',
+      counts.on.every((/** @type {number} */ n) => n > (counts.off[0] ?? 0)) && counts.off.every((/** @type {number} */ n) => n === counts.off[0]),
+      `live with B off ${counts.off.join(', ')}; with B on ${counts.on.join(', ')}`);
   }
 
   // --- 5. the yard volume ------------------------------------------------------------

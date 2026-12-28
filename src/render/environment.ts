@@ -40,6 +40,7 @@ export interface EnvironmentRenderer {
   draw: (pass: GPURenderPassEncoder, p: Params) => void;
   /** Zero sway / drift state (e.g. on sim reset). */
   reset: () => void;
+  destroy: () => void;
 }
 
 export interface EnvView {
@@ -342,6 +343,15 @@ export async function createEnvironmentRenderer(
 
   return {
     reset,
+
+    destroy() {
+      uniform.destroy();
+      state.destroy();
+      scene.destroy();
+      computeBG.clear();
+      renderBG.clear();
+      frameGroup = null;
+    },
 
     step(enc, p, f, v, dt) {
       if (!envOverlayActive(p)) return;

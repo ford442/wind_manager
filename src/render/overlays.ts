@@ -39,6 +39,8 @@ export interface Renderer {
     /** Optional GPU timestamps around this render pass. */
     timing?: PassTiming,
   ) => void;
+  /** Release the uniforms the renderer made (not the fields, drops or tracers). */
+  destroy: () => void;
 }
 
 /**
@@ -285,6 +287,11 @@ export async function createRenderer(
       drawAfter?.(pass);
 
       pass.end();
+    },
+
+    destroy() {
+      uniform.destroy();
+      emitterBuf.destroy();
     },
   };
 }
