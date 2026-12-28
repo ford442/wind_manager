@@ -1,6 +1,6 @@
 /**
  * Ambient wind: the uniform air motion far from the spray, and what the open
- * edges of the domain do with it (README "Ambient wind").
+ * edges of the domain do with it (docs/physics.md "Ambient wind").
  *
  * Direction is meteorological: where the wind blows FROM, in degrees clockwise
  * from north (90: an east wind, blowing west). Solver axes are x east, y up,

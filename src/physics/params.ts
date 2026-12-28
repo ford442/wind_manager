@@ -117,7 +117,7 @@ export const PHYSICS_SCHEMA = {
     doc: 'Velocity damping rate (u ← u · (1 − damp · dt)).',
   }),
 
-  // --- Extended physics (README "Extended physics"). Every term is off by
+  // --- Extended physics (docs/physics.md "Extended physics"). Every term is off by
   // default, so a state or preset that does not name it runs as before.
   turbulence: {
     kind: 'boolean', label: 'Smagorinsky LES', default: false,
@@ -191,7 +191,7 @@ export type PhysicsParams = {
 
 export const PHYSICS_KEYS = Object.keys(PHYSICS_SCHEMA) as PhysicsKey[];
 
-/** The extended-physics keys (README "Extended physics"): every term's toggle and coefficients. */
+/** The extended-physics keys (docs/physics.md "Extended physics"): every term's toggle and coefficients. */
 export const EXTENDED_PHYSICS_KEYS = [
   'turbulence', 'smagorinskyCs', 'vortConfinement', 'vortEps', 'canopyDrag', 'canopyCd', 'canopyLad',
   'coalescence', 'coalescenceEff', 'surfaceEnergy', 'sunFlux', 'soilColumn', 'soilMoisture',

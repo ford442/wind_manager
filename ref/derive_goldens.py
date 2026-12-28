@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Derive ref/goldens.inc: the golden values every wind_ref build is checked against.
 
-Each value is a 50-digit mpmath evaluation of the formula as README.md and the
+Each value is a 50-digit mpmath evaluation of the formula as docs/physics.md and the
 WGSL state it (src/shaders/{common,droplets,advect,apply_scatter,coalesce}.wgsl),
 written here from scratch. Nothing calls into ref/, so a golden checks the C++
 instead of echoing it. Values are rounded to 17 significant digits.
@@ -258,8 +258,8 @@ def skin_equilibrium(sw, t_amb):
     return mp.findroot(lambda t: sw - longwave_net(t, t_amb) - k * (t - t_amb), t_amb)
 
 
-# --- soil column (README "Soil column") ----------------------------------------------
-# Written from the README's statement of the model, not from ref/ or the shaders.
+# --- soil column (docs/physics.md "Soil column") ----------------------------------------------
+# Written from docs/physics.md's statement of the model, not from ref/ or the shaders.
 
 SOIL_DZ = [SOIL_DZ_TOP * SOIL_DZ_RATIO**i for i in range(SOIL_LAYERS)]
 

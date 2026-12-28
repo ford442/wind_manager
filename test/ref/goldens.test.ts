@@ -7,7 +7,7 @@
 //      always in CI (WIND_REF_WASM=require turns a missing build into a failure).
 //
 // One table, three implementations (C++ native, C++ in WASM, TS), so a twin
-// cannot quietly drift from the reference or from the README's formula.
+// cannot quietly drift from the reference or from the formula in docs/physics.md.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

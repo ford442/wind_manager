@@ -44,7 +44,7 @@ const WALL_DRAIN  : f32 = 0.35;
 // TERRAIN_ID + 1. A drop that strikes terrain lands on the ground.
 const TERRAIN_ID : u32 = 8u;
 
-// --- Extended physics (README "Extended physics"; CPU twins in src/physics/,
+// --- Extended physics (docs/physics.md "Extended physics"; CPU twins in src/physics/,
 // mirrored by src/physics/constants.ts and ref/wind_ref.hpp) ------------------
 // Smagorinsky LES: turbulent Prandtl / Schmidt number of T and q, and the
 // share of the explicit diffusion stability limit ν_t may reach.
@@ -74,7 +74,7 @@ const SEB_DIFFUSE        : f32 = 0.15;
 // saturation deficit: the floor can cool the air to its wet-bulb temperature
 // and no further.
 const WET_EVAP_VEL : f32 = 0.005;
-// Soil column under the skin (README "Soil column", src/physics/soil.ts): loam
+// Soil column under the skin (docs/physics.md "Soil column", src/physics/soil.ts): loam
 // (Clapp & Hornberger 1978; Green–Ampt ψ_f from Rawls et al. 1983). Liquid
 // water heat capacity (J/kg/K); θ at saturation, field capacity and wilting
 // point (m³/m³); retention-curve exponent b; suction ψ_s (m); K_s (m/s);

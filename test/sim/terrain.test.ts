@@ -1,4 +1,4 @@
-// Slice terrain (README "Terrain (slice)") and the slice's static cell data:
+// Slice terrain (docs/physics.md "Terrain (slice)") and the slice's static cell data:
 // the rasterized ground, what stands on it, emitters kept above it, crowns
 // and insolation.
 import { describe, expect, it } from 'vitest';

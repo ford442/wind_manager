@@ -214,6 +214,17 @@ async function initTracerPipelines(device: GPUDevice, tracers: TracerSystem): Pr
     pass.end();
   }
 
+  const destroyPool = tracers.destroy;
+  tracers.destroy = () => {
+    destroyPool();
+    uniform.destroy();
+    staging?.destroy();
+    staging = null;
+    slotCap = 0;
+    seedBG = null;
+    updateBGs.clear();
+  };
+
   const clearPool = tracers.reset;
   tracers.reset = (queue) => {
     clearPool(queue);

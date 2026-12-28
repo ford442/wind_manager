@@ -4,34 +4,28 @@ import { formatSpanTimes, type GpuProfiler } from '../gpu/profiler';
 import { bindGpuStatusPanel } from '../gpu/statusPanel';
 import { compileShaderModule } from '../gpu/shader';
 import { voxelizeModule } from '../shaders/modules';
-import { YardCamera, combineInputs, gamepadInput, keyboardInput, type CameraInput } from './camera';
-import { PointerGestures } from './gestures';
+import { YardCamera } from './camera';
+import { bindCameraInput } from './input';
+import { setupVolumePanel } from './panel';
 import { registerOffline } from '../pwa';
 import { bindViewPrefControls, initViewPrefs, labelSliders, viewPrefs } from '../ui/viewPrefs';
 import { createVolumeFields, type VolumeFields } from './fields';
 import type { VolCrown } from './cellData';
 import { checkVolumeBuffers, formatBytes, gridById, spacing, volumeBufferTable } from './grid';
-import { applyVolumeTier, tierGrids, volumeNeeds } from './tiers';
+import { applyVolumeTier, volumeNeeds } from './tiers';
 import { bindTierMenu } from '../gpu/tierMenu';
 import type { Tier } from '../gpu/tiers';
-import {
-  MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, defaultVolumeParams, waterEmitter, waterFlowGs,
-  type VolumeEmitter, type VolumeParams,
-  isCameraMode, isQuality, isSideField, isTonemapper, isViewMode, type NumericEmitterKey,
-} from './params';
+import { defaultVolumeParams, type VolumeParams } from './params';
 import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
-import { PACKED_COLOR_FEATURE, YARD_PIXEL_SPANS, YARD_SPANS, createYardRenderer, viewports, type YardRenderer } from './scene';
+import { YARD_PIXEL_SPANS, YARD_SPANS, createYardRenderer, type YardRenderer } from './scene';
+import { PACKED_COLOR_FEATURE } from './scenePipelines';
 import { createVoxelizer, type VoxelGround, type Voxelizer } from './voxelize';
 import { groundAt, isGroundMask, placeYard, volumeGround } from './terrain';
-import { TERRAIN_KINDS, TERRAIN_LABEL, isTerrainKind } from '../sim/terrain';
 import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
-import { formatPhysics, physicsRange } from '../ui/physicsRange';
-import { buildPhysicsExtras } from '../ui/physicsExtras';
-import { DIST_LABEL, DROP_SIZE_DISTS, clampDropSize, isDropSizeDist, sauterRadius } from '../physics/dropsize';
 import type { Instruments } from '../instruments/gpu';
-import { $, $button, $canvas, $input, $select, createEl, findById, isFormControl } from '../ui/dom';
+import { $, $button, $canvas, $select, findById } from '../ui/dom';
 import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
 
 /**
@@ -106,6 +100,7 @@ const yardCrowns = (yard: YardScene): VolCrown[] =>
   yard.trees.map((t) => ({ centre: t.crown, radius: t.crownRadius }));
 
 function destroyVolumeGpu(r: VolumeGpu): void {
+  r.sim.destroy();
   r.fields.destroy();
   r.probe.destroy();
   r.renderer.destroy();
@@ -143,8 +138,8 @@ function main(): void {
       tool.bind(r);
       camera.standOnGround();
       reset();
-      renderBufferTable();
-      syncUi();
+      panel.renderBufferTable();
+      panel.syncUi();
       syncTierMenu();
       loopControls.sync();
     },
@@ -176,8 +171,7 @@ function main(): void {
   /** The device's tier: pool, parcel scale, grid and the grids the menu offers. */
   function applyTier(tier: Tier): void {
     applyVolumeTier(params, tier);
-    gridSel.innerHTML = '';
-    for (const g of tierGrids(tier)) gridSel.add(new Option(g.label, g.id));
+    panel.setTier(tier);
   }
 
   function onAppState(state: GpuAppState, message: string): void {
@@ -198,7 +192,7 @@ function main(): void {
     tool.reset(app.resources);
   }
 
-  const tool: VolumeTool = setupVolumeTool(app, canvas, params, { reset, onAmbient: () => syncUi() });
+  const tool: VolumeTool = setupVolumeTool(app, canvas, params, { reset, onAmbient: () => panel.syncUi() });
 
   // --- Solids: the glTF colliders voxelized on the GPU ---------------------------------
 
@@ -272,7 +266,7 @@ function main(): void {
     r.sim.setFields(r.fields);
     void applySolids();
     reset();
-    renderBufferTable();
+    panel.renderBufferTable();
     return true;
   }
 
@@ -298,7 +292,7 @@ function main(): void {
 
   /** The scene animates by the sim time that passed since the last displayed frame (none while paused). */
   function drawFrame(r: VolumeGpu, f: FrameContext): void {
-    camera.update(pollInput(), f.dt);
+    camera.update(input.poll(), f.dt);
     const steps = animateScene && !solidsJob ? 1 : f.steps;
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
@@ -369,214 +363,15 @@ function main(): void {
     $('hud').innerHTML = lines.join('<br>');
   }
 
-  // --- Camera input -----------------------------------------------------------
-  // Orbit: drag orbits, right/shift-drag pans, wheel zooms. First person:
-  // click to lock the pointer (mouse looks, Esc releases), WASD / arrows walk,
-  // Shift runs, Q/E turn, R/F look up/down. A standard-mapping gamepad does
-  // the same in either mode (sticks move and look, triggers zoom).
-
-  const keys = new Set<string>();
-  window.addEventListener('keydown', (e) => {
-    if (isFormControl(e.target)) return;
-    keys.add(e.key.toLowerCase());
-    if (camera.mode === 'walk' && document.pointerLockElement === canvas && e.key.startsWith('Arrow')) e.preventDefault();
+  const panel = setupVolumePanel(params, camera, canvas, {
+    resources: () => app.resources,
+    reset,
+    rebuildGrid,
+    worldChanged,
+    applySolids,
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
-  window.addEventListener('blur', () => keys.clear());
+  const input = bindCameraInput(canvas, camera, params, (x, z) => panel.moveSource(x, z));
 
-  function pollInput(): CameraInput {
-    let input = keyboardInput(keys);
-    for (const pad of navigator.getGamepads?.() ?? []) {
-      if (pad?.connected && pad.mapping === 'standard') input = combineInputs(input, gamepadInput(pad.axes, pad.buttons));
-    }
-    return input;
-  }
-
-  const locked = () => document.pointerLockElement === canvas;
-  canvas.addEventListener('click', () => {
-    if (camera.mode === 'walk' && !locked()) {
-      // Not every browser returns a promise; either may reject outside a user gesture.
-      try {
-        void Promise.resolve(canvas.requestPointerLock()).catch(() => undefined);
-      } catch { /* pointer lock unavailable: drag to look instead */ }
-    }
-  });
-  document.addEventListener('pointerlockchange', () => {
-    canvas.style.cursor = locked() ? 'none' : '';
-  });
-  canvas.addEventListener('mousemove', (e) => {
-    if (locked()) camera.look(e.movementX, e.movementY);
-  });
-
-  // Touch: one finger orbits (first person: looks), two fingers pinch to
-  // zoom (walk forward / back) and drag together to pan, a double tap moves
-  // the selected source like a double-click.
-  const gestures = new PointerGestures();
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('pointerdown', (e) => {
-    if (locked()) return;
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch { /* the pointer is already gone (or synthetic): track it without capture */ }
-    gestures.down(e.pointerId, e.clientX, e.clientY, e.timeStamp, e.button === 2 || e.shiftKey);
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    if (locked()) return;
-    const step = gestures.move(e.pointerId, e.clientX, e.clientY);
-    if (!step) return;
-    if (step.kind === 'rotate') camera.rotate(step.dx, step.dy);
-    else if (step.kind === 'pan') camera.pan(step.dx, step.dy);
-    else {
-      if (camera.mode === 'walk') camera.move(step.dy * 0.02, -step.dx * 0.02);
-      else camera.pan(step.dx, step.dy);
-      if (step.zoom) camera.zoom(step.zoom);
-    }
-  });
-  const lift = (e: PointerEvent) => {
-    const tap = gestures.up(e.pointerId, e.timeStamp, e.type === 'pointercancel');
-    if (tap === 'double-tap' && e.pointerType !== 'mouse') moveSourceTo(e.clientX, e.clientY);
-  };
-  canvas.addEventListener('pointerup', lift);
-  canvas.addEventListener('pointercancel', lift);
-  window.addEventListener('blur', () => gestures.reset());
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    camera.zoom(e.deltaY);
-  }, { passive: false });
-  canvas.addEventListener('dblclick', (e) => moveSourceTo(e.clientX, e.clientY));
-
-  /** Put the selected source where the ray through (clientX, clientY) meets the ground. */
-  function moveSourceTo(clientX: number, clientY: number): void {
-    const vp = viewports(params, canvas.width, canvas.height).yard;
-    const em = params.emitters[selected];
-    if (!vp || !em) return;
-    const rect = canvas.getBoundingClientRect();
-    const px = ((clientX - rect.left) / rect.width) * canvas.width;
-    const py = ((clientY - rect.top) / rect.height) * canvas.height;
-    if (px < vp[0] || py < vp[1] || px > vp[0] + vp[2] || py > vp[1] + vp[3]) return;
-    const ndcX = ((px - vp[0]) / vp[2]) * 2 - 1;
-    const ndcY = 1 - ((py - vp[1]) / vp[3]) * 2;
-    const ray = camera.ray(ndcX, ndcY, vp[2] / vp[3]);
-    const hit = camera.groundHit(ray);
-    if (!hit) return;
-    em.x = hit[0];
-    em.z = hit[2];
-    clampVolumeEmitter(em);
-    params.sideZ = em.z;
-    syncUi();
-  }
-
-  // --- Panel ------------------------------------------------------------------
-
-  let selected = 0;
-  const presetSel = $select('preset');
-  for (const pr of VOLUME_PRESETS) presetSel.add(new Option(pr.label, pr.id));
-  const gridSel = $select('grid');
-  for (const g of tierGrids(params.tier)) gridSel.add(new Option(g.label, g.id));
-
-  function applyPreset(id: string): void {
-    VOLUME_PRESETS.find((p) => p.id === id)?.apply(params);
-    selected = 0;
-    // A preset on other ground re-places the yard (rebuildGrid resets).
-    const f = app.resources?.fields;
-    if (!f || !worldChanged(f) || !rebuildGrid()) reset();
-    syncUi();
-  }
-
-  const terrainSel = $select('terrain');
-  for (const k of TERRAIN_KINDS) terrainSel.add(new Option(TERRAIN_LABEL[k], k));
-  /** Re-place the yard on the selected ground (re-voxelize, restart). */
-  function changeTerrain(): void {
-    const f = app.resources?.fields;
-    if (f && worldChanged(f)) rebuildGrid();
-  }
-
-  const isGridId = (v: string): v is string => tierGrids(params.tier).some((g) => g.id === v);
-
-  const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
-    const el = $input(id);
-    el.addEventListener('change', () => { set(el.checked); syncUi(); });
-    return () => { el.checked = get(); };
-  };
-  const bindRange = (id: string, get: () => number, set: (v: number) => void, fmt: (v: number) => string) => {
-    const el = $input(id);
-    el.addEventListener('input', () => { set(Number(el.value)); syncUi(); });
-    return () => { el.value = String(get()); $(`${id}-v`).textContent = fmt(get()); };
-  };
-  const bindSelect = <T extends string>(
-    id: string, accepts: (v: string) => v is T, get: () => T, set: (v: T) => void,
-  ) => {
-    const el = $select(id);
-    el.addEventListener('change', () => {
-      if (accepts(el.value)) set(el.value);
-      syncUi();
-    });
-    return () => { el.value = get(); };
-  };
-
-  const syncers = [
-    bindCheck('latent', () => params.latentOn, (v) => { params.latentOn = v; }),
-    bindCheck('solids', () => params.solidObstacles, (v) => {
-      params.solidObstacles = v;
-      void applySolids();
-    }),
-    bindRange(physicsRange($input('tamb'), 'tAmb').id, () => params.tAmb,
-      (v) => { params.tAmb = v; }, (v) => formatPhysics('tAmb', v)),
-    bindRange(physicsRange($input('rh'), 'rhAmb').id, () => params.rhAmb,
-      (v) => { params.rhAmb = v; }, (v) => formatPhysics('rhAmb', v)),
-    bindRange(physicsRange($input('wind-speed'), 'windSpeed').id, () => params.windSpeed,
-      (v) => { params.windSpeed = v; }, (v) => formatPhysics('windSpeed', v)),
-    bindRange(physicsRange($input('wind-from'), 'windFromDeg').id, () => params.windFromDeg,
-      (v) => { params.windFromDeg = v; }, (v) => formatPhysics('windFromDeg', v)),
-    bindSelect('grid', isGridId, () => params.gridId, (v) => {
-      const prev = params.gridId;
-      params.gridId = v;
-      if (!rebuildGrid()) params.gridId = prev;
-    }),
-    bindSelect('terrain', isTerrainKind, () => params.terrain, (v) => {
-      params.terrain = v;
-      changeTerrain();
-    }),
-    bindRange('terrain-rise', () => params.terrainRise, (v) => {
-      params.terrainRise = v;
-      changeTerrain();
-    }, (v) => `${v.toFixed(2)} m`),
-    () => { $input('terrain-rise').disabled = params.terrain === 'flat'; },
-    bindSelect('view-mode', isViewMode, () => params.viewMode, (v) => { params.viewMode = v; }),
-    bindSelect('camera-mode', isCameraMode, () => camera.mode, (v) => {
-      camera.mode = v;
-      params.cameraMode = v;
-      if (v !== 'walk' && locked()) document.exitPointerLock();
-    }),
-    bindCheck('show-volume', () => params.showVolume, (v) => { params.showVolume = v; }),
-    bindCheck('show-thermal', () => params.showThermal, (v) => { params.showThermal = v; }),
-    bindRange('contrast', () => params.volumeContrast, (v) => { params.volumeContrast = v; }, (v) => `${v}`),
-    bindCheck('show-drops', () => params.showDroplets, (v) => { params.showDroplets = v; }),
-    bindCheck('show-grass', () => params.showGrass, (v) => { params.showGrass = v; }),
-    bindCheck('show-leaves', () => params.showLeaves, (v) => { params.showLeaves = v; }),
-    bindCheck('show-tracers', () => params.showTracers, (v) => { params.showTracers = v; }),
-    bindCheck('show-dust', () => params.showDust, (v) => { params.showDust = v; }),
-    bindRange('dust-threshold', () => params.dustThreshold, (v) => { params.dustThreshold = v; }, (v) => `${v.toFixed(2)} m/s`),
-    bindSelect('quality', isQuality, () => params.quality, (v) => { params.quality = v; }),
-    bindRange('sun-elev', () => params.sunElevationDeg, (v) => { params.sunElevationDeg = v; }, (v) => `${v.toFixed(0)}°`),
-    bindRange('sun-azim', () => params.sunAzimuthDeg, (v) => { params.sunAzimuthDeg = v; }, (v) => `${v.toFixed(0)}°`),
-    bindRange('exposure', () => params.exposureEv, (v) => { params.exposureEv = v; }, (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} EV`),
-    bindSelect('tonemap', isTonemapper, () => params.tonemap, (v) => { params.tonemap = v; }),
-    bindRange('bloom', () => params.bloom, (v) => { params.bloom = v; }, (v) => v.toFixed(2)),
-    bindRange('mist-gain', () => params.mistGain, (v) => { params.mistGain = v; }, (v) => `×${v.toFixed(1)}`),
-    bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
-    bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
-    bindSelect('side-field', isSideField, () => params.sideField, (v) => { params.sideField = v; }),
-    // Canopy and sun changes reach the GPU at the next frame (VolumeFields.sync).
-    buildPhysicsExtras($('extended-physics'), params, 'volume'),
-  ];
-
-  $('load-preset').addEventListener('click', () => applyPreset(presetSel.value));
-  $('reset').addEventListener('click', reset);
-  $('pause').addEventListener('click', () => {
-    params.paused = !params.paused;
-    $('pause').textContent = params.paused ? 'Resume' : 'Pause';
-  });
   function pause(): void {
     params.paused = true;
     $('pause').textContent = 'Resume';
@@ -588,128 +383,14 @@ function main(): void {
     (reduce) => { if (reduce) pause(); },
   );
   if (viewPrefs.reduceMotion && !harness) pause();
-  $('add-water').addEventListener('click', () => addEmitter(waterEmitter(camera.target[0], camera.target[2])));
-  $('add-air').addEventListener('click', () => addEmitter(airEmitter(camera.target[0], camera.target[2])));
-  $('remove-emitter').addEventListener('click', () => {
-    if (params.emitters.length === 0) return;
-    params.emitters.splice(selected, 1);
-    selected = Math.max(0, Math.min(selected, params.emitters.length - 1));
-    syncUi();
-  });
-  const emitterSel = $select('emitter-select');
-  emitterSel.addEventListener('change', () => {
-    selected = Number(emitterSel.value);
-    syncUi();
-  });
-
-  function addEmitter(em: VolumeEmitter): void {
-    if (params.emitters.length >= MAX_EMITTERS) return;
-    clampVolumeEmitter(em);
-    params.emitters.push(em);
-    selected = params.emitters.length - 1;
-    syncUi();
-  }
-
-  const EMITTER_FIELDS: [NumericEmitterKey, string, number, number, number][] = [
-    ['x', 'x (m)', 0, 32, 0.1], ['z', 'z (m)', 0, 16, 0.1], ['y', 'height (m)', 0.1, 7, 0.05],
-    ['size', 'nozzle radius (m)', 0.02, 1.5, 0.02], ['angleDeg', 'tilt from vertical (°)', 0, 180, 1],
-    ['azimuthDeg', 'azimuth (°, 0 = +x)', -180, 180, 1], ['spreadDeg', 'cone half-angle (°)', 0, 60, 1],
-    ['speed', 'speed (m/s)', 0, 30, 0.5], ['rate', 'parcels or impulses (/s)', 0, 150000, 1000],
-    ['dropsPerParcel', 'drops per parcel', 1, 500, 1],
-    ['rMinUm', 'smallest drop (µm)', 5, 2000, 5], ['rMaxUm', 'largest drop (µm)', 5, 2000, 5],
-  ];
-  function renderEmitterFields(): void {
-    const sel = $select('emitter-select');
-    sel.innerHTML = '';
-    params.emitters.forEach((em, i) => sel.add(new Option(`${i + 1}: ${em.type === 'water' ? 'hose' : 'fan'}`, String(i))));
-    sel.value = String(selected);
-    const host = $('emitter-fields');
-    host.innerHTML = '';
-    const em = params.emitters[selected];
-    if (!em) return;
-    if (em.type === 'water') {
-      host.append(createEl('div', {
-        className: 'hint',
-        textContent: `Water flow ≈ ${waterFlowGs(em).toFixed(0)} g/s (${(waterFlowGs(em) * 0.06).toFixed(1)} L/min)`,
-      }));
-    }
-    if (em.type === 'water') renderDropSizeFields(host, em);
-    for (const [key, label, min, max, step] of EMITTER_FIELDS) {
-      if (em.type === 'air' && (key === 'dropsPerParcel' || key === 'rMinUm' || key === 'rMaxUm')) continue;
-      const row = createEl('label', { className: 'row', textContent: label });
-      const input = createEl('input', {
-        type: 'number', min: String(min), max: String(max), step: String(step),
-        value: em[key].toFixed(step < 1 ? 2 : 0),
-      });
-      input.addEventListener('change', () => {
-        em[key] = Number(input.value);
-        clampVolumeEmitter(em);
-        if (key === 'z') params.sideZ = em.z;
-        syncUi();
-      });
-      row.append(input);
-      host.append(row);
-    }
-  }
-
-  /** Drop-size distribution of a hose: kind, then its scale and shape (src/physics/dropsize.ts). */
-  function renderDropSizeFields(host: HTMLElement, em: VolumeEmitter): void {
-    const row = createEl('label', { className: 'row', textContent: 'drop sizes ' });
-    const sel = createEl('select');
-    for (const d of DROP_SIZE_DISTS) sel.add(new Option(DIST_LABEL[d], d));
-    sel.value = em.dist;
-    sel.addEventListener('change', () => {
-      if (isDropSizeDist(sel.value)) em.dist = sel.value;
-      clampDropSize(em);
-      syncUi();
-    });
-    row.append(sel);
-    host.append(row);
-    if (em.dist === 'loguniform') return;
-    const rr = em.dist === 'rosin-rammler';
-    const fields: [('dScaleUm' | 'dShape'), string, number][] = [
-      ['dScaleUm', rr ? 'characteristic radius X (µm)' : 'median radius (µm)', 5],
-      ['dShape', rr ? 'spread n' : 'spread σ_g', 0.05],
-    ];
-    for (const [key, label, step] of fields) {
-      const r = createEl('label', { className: 'row', textContent: label });
-      const input = createEl('input', { type: 'number', step: String(step), value: em[key].toFixed(step < 1 ? 2 : 0) });
-      input.addEventListener('change', () => {
-        em[key] = Number(input.value);
-        clampDropSize(em);
-        syncUi();
-      });
-      r.append(input);
-      host.append(r);
-    }
-    host.append(createEl('div', {
-      className: 'hint',
-      textContent: `Sauter mean radius r₃₂ ≈ ${(sauterRadius(em) * 1e6).toFixed(0)} µm`,
-    }));
-  }
-
-  function renderBufferTable(): void {
-    const r = app.resources;
-    if (!r) return;
-    const rows = volumeBufferTable(r.fields.grid, params.maxDroplets);
-    const lim = r.device.limits.maxStorageBufferBindingSize;
-    $('buffer-table').innerHTML = `<table>${rows.map((row) =>
-      `<tr><td>${row.name}</td><td class="num${row.bytes > lim ? ' bad' : ''}">${formatBytes(row.bytes)}</td></tr>`).join('')}
-      <tr><td>maxStorageBufferBindingSize</td><td class="num">${formatBytes(lim)}</td></tr></table>`;
-  }
-
-  function syncUi(): void {
-    for (const s of syncers) s();
-    renderEmitterFields();
-  }
-  syncUi();
+  panel.syncUi();
 
   // Not `beforeunload`, which also fires for navigations that then do not
   // happen; a persisted page may come back from the back/forward cache.
   window.addEventListener('pagehide', (e) => { if (!e.persisted) app.dispose(); });
   if (harness) {
     installVolumeHarness(app, params, camera, {
-      applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
+      applyPreset: panel.applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
       animateScene: (on) => { animateScene = on; },
       tool: tool.harness,
     });

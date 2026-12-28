@@ -3,7 +3,7 @@ import { qSat } from './params';
 import { longwaveNet, heatTransferCoeff } from './surface';
 
 /**
- * Soil column under the ground skin (README "Soil column"): CPU twin of
+ * Soil column under the ground skin (docs/physics.md "Soil column"): CPU twin of
  * `soil_step` in apply_scatter.wgsl and of ref/wind_ref.cpp. One column per
  * floor slot: a surface-water store (kg/m²) and SOIL_LAYERS layers of loam,
  * each with a volumetric water content θ (m³/m³) and a temperature (°C).

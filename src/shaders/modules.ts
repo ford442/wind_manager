@@ -19,9 +19,12 @@ import pressureSrc from './pressure.wgsl?raw';
 import instrumentsSrc from './instruments.wgsl?raw';
 import tracersSrc from './tracers.wgsl?raw';
 import environmentSrc from './environment.wgsl?raw';
+import environmentShapesSrc from './environment_shapes.wgsl?raw';
 import renderSrc from './render.wgsl?raw';
 import paletteSrc from './palette.wgsl?raw';
 import volSceneSrc from './vol_scene.wgsl?raw';
+import volScenePlantsSrc from './vol_scene_plants.wgsl?raw';
+import volSceneCompositeSrc from './vol_scene_composite.wgsl?raw';
 import yardCommonSrc from './yard_common.wgsl?raw';
 import yardBindSrc from './yard_bind.wgsl?raw';
 import yardSimSrc from './yard_sim.wgsl?raw';
@@ -114,16 +117,17 @@ export function solverModule<S extends SolverStage>(
  * The yard renderer (src/volume/scene.ts): the volume's prelude and grid
  * helpers (Droplet, q_sat, cell_idx), the yard's uniform and light
  * (yard_common.wgsl) and its single bind group (yard_bind.wgsl), then one
- * stage file per module, after the parts only some of them share (`extra`).
+ * stage file per module, after the parts only some of them share (`extra`);
+ * a long stage goes on in the `rest` files.
  */
 function yardModule<E extends string>(
-  name: string, src: string, entryPoints: readonly E[], extra: readonly WgslPart[] = [],
+  name: string, src: string, entryPoints: readonly E[], extra: readonly WgslPart[] = [], rest: readonly WgslPart[] = [],
 ): ShaderModuleSpec<E> {
   return {
     name,
     parts: [
       part('generated', solverPrelude(VOLUME_VARIANT)), COMMON, DIM_LAYER[3], GRID,
-      part('yard_common.wgsl', yardCommonSrc), part('yard_bind.wgsl', yardBindSrc), PALETTE, ...extra, part(`${name}.wgsl`, src),
+      part('yard_common.wgsl', yardCommonSrc), part('yard_bind.wgsl', yardBindSrc), PALETTE, ...extra, part(`${name}.wgsl`, src), ...rest,
     ],
     entryPoints,
   };
@@ -144,7 +148,9 @@ export const YARD_POST_ENTRIES = ['vs_full', 'fs_bloom_prefilter', 'fs_bloom_dow
 export const yardSimModule = () => yardModule('yard_sim', yardSimSrc, YARD_SIM_ENTRIES);
 export const yardMistModule = () => yardModule('yard_mist', yardMistSrc, YARD_MIST_ENTRIES);
 export const yardCullModule = () => yardModule('yard_cull', yardCullSrc, YARD_CULL_ENTRIES, [FOLIAGE]);
-export const volumeSceneModule = () => yardModule('vol_scene', volSceneSrc, YARD_SCENE_ENTRIES, [FOLIAGE]);
+export const volumeSceneModule = () => yardModule('vol_scene', volSceneSrc, YARD_SCENE_ENTRIES, [FOLIAGE], [
+  part('vol_scene_plants.wgsl', volScenePlantsSrc), part('vol_scene_composite.wgsl', volSceneCompositeSrc),
+]);
 export const yardPostModule = () => yardModule('yard_post', yardPostSrc, YARD_POST_ENTRIES);
 
 /** The yard renderer's uniform struct source (test/volume/yardUniform.test.ts checks its layout). */
@@ -182,7 +188,10 @@ export function tracersModule(): ShaderModuleSpec {
 export function environmentModule(): ShaderModuleSpec {
   return {
     name: 'environment',
-    parts: [maxEmittersPrelude(), COMMON, part('environment.wgsl', environmentSrc)],
+    parts: [
+      maxEmittersPrelude(), COMMON, part('environment.wgsl', environmentSrc),
+      part('environment_shapes.wgsl', environmentShapesSrc),
+    ],
     entryPoints: [
       'env_update', 'vs_env_backdrop', 'fs_env_backdrop', 'vs_env_shapes', 'fs_env_shapes',
       'vs_env_strokes', 'fs_env_strokes',

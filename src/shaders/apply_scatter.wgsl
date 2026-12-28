@@ -205,7 +205,7 @@ fn surface_energy(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 // --- soil column ---------------------------------------------------------------
-// With the soil column on (P.soil_on, src/physics/soil.ts, README "Soil
+// With the soil column on (P.soil_on, src/physics/soil.ts, docs/physics.md "Soil
 // column"), `soil_column` replaces `surface_energy`: under each skin, a store
 // of surface water (kg/m²) and SOIL_LAYERS layers of loam (1, 3, 9, 27 cm)
 // with a water content θ and a temperature each (soil_slot in solver.wgsl).
