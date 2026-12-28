@@ -55,14 +55,13 @@ export function setupSliceExports(
     if (!r || !g) throw new Error('No GPU fields to export yet.');
     const p = session.paramsOf(id);
     const f = g.sim.getFields();
-    return readFieldDump(r.device, f, f.p0, {
-      dim: 2,
+    return readFieldDump(r.device, f, f.p0, 2, () => ({
       n: [p.nx, p.ny, 1],
       h: [p.domainW / p.nx, p.domainH / p.ny, 1],
       tAmb: p.tAmb,
       qAmb: ambientHumidity(p),
       time: g.sim.time,
-    });
+    }));
   }
 
   const exports = setupExportPanel({
@@ -72,9 +71,8 @@ export function setupSliceExports(
     name: () => (session.compare ? 'AB' : 'A'),
     csv,
     vtk: async () => {
-      const id = session.editing;
-      const dump = await readDump(id);
-      return { dump, title: `wind_manager slice scenario ${id}`, name: `fields-${id}` };
+      const dump = await readDump(session.editing);
+      return { dump, title: `wind_manager slice scenario ${session.editing}`, name: `fields-${session.editing}` };
     },
     stills: !opts.harness,
     stillStatus: () => (app.state === 'running' ? 'Capturing the next frame…' : 'The PNG is taken at the next rendered frame.'),

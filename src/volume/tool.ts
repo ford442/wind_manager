@@ -187,14 +187,13 @@ export function setupVolumeTool(
     if (!r) throw new Error('No GPU fields yet.');
     const f = r.fields;
     const g = f.grid;
-    return readFieldDump(r.device, f, f.pressure[0]!.p0, {
-      dim: 3,
+    return readFieldDump(r.device, f, f.pressure[0]!.p0, 3, () => ({
       n: [g.nx, g.ny, g.nz],
       h: spacing(g),
       tAmb: params.tAmb,
       qAmb: ambientHumidity(params),
       time: r.sim.time,
-    });
+    }));
   }
 
   const source = (): [number, number, number] | null => {
