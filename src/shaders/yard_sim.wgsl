@@ -8,7 +8,9 @@
 //   splat_drops / splat_dust  extinction of drops and dust into the mist grid (fixed point)
 //   mist_resolve    accumulators + humidity haze → mist_tex (σ drops, σ haze, σ dust)
 //   sun_volume      transmittance toward the sun and the sky at half the mist resolution,
-//                   through mist, solids and tree crowns: the shadow volume every surface reads
+//                   through mist, solids and tree crowns: the shadow volume the mist and
+//                   the drops read; and toward the sun through mist and terrain alone,
+//                   for surfaces, whose solids' shadows come from the shadow map
 
 // --- bake -----------------------------------------------------------------------
 
@@ -284,39 +286,48 @@ fn mist_resolve(@builtin(global_invocation_id) gid: vec3u) {
 const SOLID_SIGMA : f32 = 60.0; // 1/m: a voxel of wall is opaque
 const LEAF_SIGMA  : f32 = 1.8;  // 1/m inside a crown (leaf area density × G)
 
+// Extinction (1/m) at p: x of everything, y of mist and terrain alone, z of the crowns alone.
 // Solids block by their cells; the ground by its drawn surface (a lit slope's
 // staircase does not shade the next step).
-fn extinction_at(p: vec3f) -> f32 {
+fn extinction_at(p: vec3f) -> vec3f {
   let u = uvw(p);
   let m = textureSampleLevel(mist_tex, samp, u, 0.0).xyz;
   let a = textureSampleLevel(aux_tex, samp, u, 0.0);
-  var s = m.x + m.y + m.z + SOLID_SIGMA * (a.y - a.w);
-  if (has(F_TERRAIN) && p.y < ground_at(p.xz)) { s += SOLID_SIGMA; }
+  var open = m.x + m.y + m.z;
+  var s = open + SOLID_SIGMA * (a.y - a.w);
+  if (has(F_TERRAIN) && p.y < ground_at(p.xz)) {
+    s += SOLID_SIGMA;
+    open += SOLID_SIGMA;
+  }
+  var crowns = 0.0;
   for (var t = 0u; t < U.march.y; t++) {
     let td = trees[t];
     let c = crown_at(t);
     let d = length((p - c) * vec3f(1.0, 1.15, 1.0));
-    s += LEAF_SIGMA * (1.0 - smoothstep(0.55 * td.a.w, td.a.w, d));
+    crowns += LEAF_SIGMA * (1.0 - smoothstep(0.55 * td.a.w, td.a.w, d));
   }
-  return s;
+  return vec3f(s + crowns, open, crowns);
 }
 
-fn transmittance(p: vec3f, dir: vec3f, steps: u32) -> f32 {
+// Transmittance from p along dir, by extinction_at's channels. A wall in the
+// way does not end the march: y goes on behind it, for the light that reaches
+// leaves in shadow. Once y is dark so is everything it lights.
+fn transmittance(p: vec3f, dir: vec3f, steps: u32) -> vec3f {
   let span = yard_span(p, dir);
   let len = max(0.0, span.y);
-  if (len <= 0.0) { return 1.0; }
+  if (len <= 0.0) { return vec3f(1.0); }
   let ds = min(len / f32(steps), 0.5);
-  var tau = 0.0;
+  var tau = vec3f(0.0);
   for (var s = 0u; s < steps; s++) {
     let t = (f32(s) + 0.5) * ds;
     if (t > len) { break; }
     tau += extinction_at(p + dir * t) * ds;
-    if (tau > 8.0) { break; }
+    if (tau.y > 8.0) { break; }
   }
   // Leaving the yard below the ground around it (level beyond the edges).
   if (has(F_TERRAIN)) {
     let exit = p + dir * len;
-    if (exit.y < ground_at(exit.xz) - 1.0e-3) { return 0.0; }
+    if (exit.y < ground_at(exit.xz) - 1.0e-3) { return vec3f(0.0); }
   }
   return exp(-tau);
 }
@@ -336,8 +347,8 @@ fn sun_volume(@builtin(global_invocation_id) gid: vec3u) {
   let side = normalize(vec3f(U.sun_dir.z, 0.0, -U.sun_dir.x) + vec3f(1.0e-4, 0.0, 0.0));
   let up = vec3f(0.0, 1.0, 0.0);
   let half_steps = max(4u, U.march.w / 2u);
-  let t_sky = 0.5 * transmittance(p + up * lead * 0.5, up, half_steps)
-    + 0.25 * transmittance(p, normalize(up + side * 0.84), half_steps)
-    + 0.25 * transmittance(p, normalize(up - side * 0.84), half_steps);
-  textureStore(sun_out, gid, vec4f(t_sun, t_sky, 0.0, 0.0));
+  let t_sky = 0.5 * transmittance(p + up * lead * 0.5, up, half_steps).x
+    + 0.25 * transmittance(p, normalize(up + side * 0.84), half_steps).x
+    + 0.25 * transmittance(p, normalize(up - side * 0.84), half_steps).x;
+  textureStore(sun_out, gid, vec4f(t_sun.x, t_sky, t_sun.y, t_sun.z));
 }

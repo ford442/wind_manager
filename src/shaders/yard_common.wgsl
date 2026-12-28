@@ -20,6 +20,8 @@ const F_SHADOW  : u32 = 128u;  // sun_tex holds this frame's transmittance
 const F_HISTORY : u32 = 256u;  // the mist history is valid (else the march starts over)
 const F_CVD     : u32 = 512u;  // colour-vision-deficiency-safe palette (palette.wgsl)
 const F_TERRAIN : u32 = 1024u; // the ground is terrain (ground_h, yard_bind.wgsl); else flat at y = 0
+const F_MSAA    : u32 = 2048u; // the opaque pass has 4 samples per pixel (else 1)
+const F_PACKED  : u32 = 4096u; // the opaque pass draws to rg11b10ufloat (surface_out dithers its coarse steps)
 
 struct YardU {
   view_proj      : mat4x4f,
@@ -55,6 +57,9 @@ struct YardU {
   march          : vec4u,       // steps, trees, leaves per tree, sun-volume steps
   haze           : vec4f,       // σ0 (1/m), γ, ambient RH, background fog (1/m)
   grass          : vec4f,       // blade patch centre x, z (m), blade spacing (m), patch radius (m)
+  sun_view_proj  : mat4x4f,     // world → the shadow map's clip space (src/volume/sunShadow.ts)
+  shadow         : vec4f,       // shadow map: texels per side, texel size (m, the larger axis), compare taps, 0
+  lod            : vec4f,       // px per metre at 1 m from the eye, curve a blade may lose (px), narrowest blade (px), 0
   emitters       : array<vec4f, MAX_EMITTERS>, // xyz, kind (0 water, 1 air)
 };
 

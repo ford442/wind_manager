@@ -55,6 +55,8 @@ export interface TierRequest {
   compat: boolean;
   /** Ask for `shader-f16` when the adapter has it. */
   f16: boolean;
+  /** Features to ask for when the adapter has them; the page works without. */
+  optional?: readonly GPUFeatureName[];
   /** An emulated adapter (`?gpu=`), or null. */
   profile: GpuProfile | null;
 }
@@ -148,6 +150,7 @@ export async function requestTieredDevice(req: TierRequest): Promise<TieredGpuCo
   if (timestampQuery) requiredFeatures.push('timestamp-query');
   const shaderF16 = req.f16 && caps.features.has('shader-f16');
   if (shaderF16) requiredFeatures.push('shader-f16');
+  requiredFeatures.push(...(req.optional ?? []).filter((f) => caps.features.has(f)));
   // A compatibility adapter that can do core gets a core device unless a compat profile is emulated.
   if (featureLevel === 'core' && adapter.features.has('core-features-and-limits')) {
     requiredFeatures.push('core-features-and-limits');
