@@ -1,18 +1,19 @@
 import { CountInterval } from '../gpu/frameClock';
-import { readBufferOnce } from '../gpu/readback';
 import { createInstruments, type Instruments } from '../instruments/gpu';
 import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord, isProbeKind } from '../instruments/layout';
 import { deriveDiagnostics } from '../instruments/derive';
 import { InstrumentLog, PROBE_QUANTITIES, primaryQuantity, probeKey, probeQuantities, isProbeQuantity } from '../instruments/log';
 import { instrumentsCpu } from '../instruments/cpu';
-import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
 import { ambientHumidity } from '../physics/params';
 import { windVector } from '../physics/wind';
 import { randomSeed, sanitizeSeed } from '../sim/seed';
 import { VOLUME_VARIANT } from '../solver/variant';
 import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, type ChartData, type LineSpec } from '../tool/charts';
-import { CanvasRecorder, composite, downloadBlob, downloadText, exportName } from '../tool/capture';
+import { downloadText, exportName } from '../tool/capture';
 import { renderDiagnosticTable } from '../tool/diagTable';
+import { setupExportPanel } from '../tool/exportPanel';
+import { readFieldDump, type SimDump } from '../tool/fieldDump';
+import { bindInstrumentSettings } from '../tool/instrumentSettings';
 import { ProbeSet, renderProbeChips } from '../tool/probesUi';
 import { setupWeatherImport } from '../tool/weatherUi';
 import { spacing } from './grid';
@@ -135,21 +136,7 @@ export function setupVolumeTool(
   });
   $('probe-clear').addEventListener('click', () => probes.clear());
 
-  // Settings
-  const bindSetting = (id: string, key: keyof InstrumentSettings) => {
-    const el = $input(id);
-    el.value = String(settings[key]);
-    el.addEventListener('change', () => {
-      const v = Number(el.value);
-      if (Number.isFinite(v) && v > 0) settings[key] = v;
-      el.value = String(settings[key]);
-      refresh();
-    });
-  };
-  bindSetting('inst-dtv', 'coldDtv');
-  bindSetting('inst-layer', 'layerH');
-  bindSetting('inst-gust', 'frontSpeed');
-  bindSetting('inst-k', 'froudeK');
+  bindInstrumentSettings(settings, refresh);
 
   // Seed
   const seedEl = $input('seed');
@@ -182,77 +169,32 @@ export function setupVolumeTool(
   );
 
   // Exports
-  const compositeCanvas = document.createElement('canvas');
-  const video = new CanvasRecorder();
-  let pendingPng = false;
-  const status = (msg: string, bad = false) => {
-    const el = $('export-status');
-    el.textContent = msg;
-    el.classList.toggle('bad', bad);
-  };
   const simTime = () => app.resources?.sim.time ?? 0;
-  $('export-csv').addEventListener('click', () => {
-    downloadText(log.store.toCsv(), exportName('yard-probes', simTime(), 'csv'));
-    status(`CSV: ${log.store.length} rows.`);
-  });
-  $('export-png').addEventListener('click', () => {
-    pendingPng = true;
-    status('Capturing the next frame…');
-  });
-  $('export-webm').addEventListener('click', async () => {
-    const btn = $('export-webm');
-    if (video.recording) {
-      const blob = await video.stop();
-      btn.textContent = '● Record WebM';
-      downloadBlob(blob, exportName('yard', simTime(), 'webm'));
-      status(`WebM saved (${(blob.size / 1e6).toFixed(1)} MB).`);
-      return;
-    }
-    try {
-      composite(compositeCanvas, [{ source: canvas }]);
-      video.start(compositeCanvas);
-      btn.textContent = '■ Stop recording';
-      status('Recording…');
-    } catch (e) {
-      status(e instanceof Error ? e.message : String(e), true);
-    }
-  });
-  $('export-vtk').addEventListener('click', async () => {
-    try {
-      const d = await readDump();
-      const bytes = fieldsToVtk(d, 'wind_manager yard volume');
-      downloadBlob(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }), exportName('yard-fields', d.time, 'vtk'));
-      status(`VTK saved: ${d.n.join('×')} cells, ${(bytes.length / 1e6).toFixed(1)} MB (ParaView: File → Open).`);
-    } catch (e) {
-      status(e instanceof Error ? e.message : String(e), true);
-    }
+  const exports = setupExportPanel({
+    panels: () => [{ source: canvas }],
+    footer: () => `wind_manager yard · t = ${simTime().toFixed(2)} s · seed ${params.seed}`,
+    time: simTime,
+    name: () => 'yard',
+    csv: () => {
+      downloadText(log.store.toCsv(), exportName('yard-probes', simTime(), 'csv'));
+      return `CSV: ${log.store.length} rows.`;
+    },
+    vtk: async () => ({ dump: await readDump(), title: 'wind_manager yard volume', name: 'yard-fields' }),
   });
 
-  async function readDump(): Promise<FieldDump & { groundRow: Uint32Array }> {
+  async function readDump(): Promise<SimDump> {
     const r = app.resources;
     if (!r) throw new Error('No GPU fields yet.');
     const f = r.fields;
-    const n = f.n;
-    const read = (b: GPUBuffer, bytes: number) => readBufferOnce(r.device, b, bytes);
-    const [vel, T, q, p, solid] = await Promise.all([
-      read(f.vel0, n * 16), read(f.T0, n * 4), read(f.q0, n * 4), read(f.pressure[0]!.p0, n * 4), read(f.solid, f.solid.size),
-    ]);
-    const words = new Uint32Array(solid);
     const g = f.grid;
-    return {
+    return readFieldDump(r.device, f, f.pressure[0]!.p0, {
       dim: 3,
       n: [g.nx, g.ny, g.nz],
       h: spacing(g),
-      vel: new Float32Array(vel),
-      T: new Float32Array(T),
-      q: new Float32Array(q),
-      p: new Float32Array(p),
-      mask: words.subarray(0, n),
-      groundRow: words.slice(2 * n + f.floorSlots, 2 * n + 2 * f.floorSlots),
       tAmb: params.tAmb,
       qAmb: ambientHumidity(params),
       time: r.sim.time,
-    };
+    });
   }
 
   const source = (): [number, number, number] | null => {
@@ -289,22 +231,12 @@ export function setupVolumeTool(
     },
     afterSubmit(r) {
       r.instruments.collect();
-      if (!pendingPng && !video.recording) return;
-      const footer = `wind_manager yard · t = ${r.sim.time.toFixed(2)} s · seed ${params.seed}`;
-      composite(compositeCanvas, [{ source: canvas }], footer);
-      if (pendingPng) {
-        pendingPng = false;
-        const t = r.sim.time;
-        compositeCanvas.toBlob((blob) => {
-          if (blob) downloadBlob(blob, exportName('yard', t, 'png'));
-          status(blob ? 'PNG saved.' : 'PNG capture failed.', !blob);
-        }, 'image/png');
-      }
+      exports.capture();
     },
     afterFrame() {
       if (refreshDue.due(log.store.length, params.paused)) refresh();
     },
-    recording: () => video.recording,
+    recording: () => exports.recording,
     harness: {
       setProbes: (defs) => probes.set(defs),
       async drain() {

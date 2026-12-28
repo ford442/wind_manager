@@ -11,7 +11,7 @@ import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
 import { windVector } from './physics/wind';
 import { readBufferOnce } from './gpu/readback';
 import type { GpuApp, TierInfo } from './gpu/app';
-import type { ScenarioId, SliceGpu } from './main';
+import type { ScenarioId, SliceGpu } from './slice/gpu';
 import type { ProbeDef, RawRecord } from './instruments/layout';
 import type { ProbeQuantity } from './instruments/log';
 
@@ -75,7 +75,7 @@ export interface SliceHarnessApi {
   }>;
   /**
    * The skin and soil column of every ground column, and its wetness
-   * (README "Soil column"). Not part of `dump`, so parity captures are unchanged.
+   * (docs/physics.md "Soil column"). Not part of `dump`, so parity captures are unchanged.
    */
   soil: () => Promise<SoilReadout>;
   /**

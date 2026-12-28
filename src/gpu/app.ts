@@ -1,21 +1,20 @@
-import {
-  requestGpuDeviceWithLimits, requestTieredDevice,
-  type GpuContext, type NumericLimit, type TierRequest, type TieredGpuContext,
-} from './device';
-import {
-  benchmarkVerdict, median,
-  type AdapterCaps, type BenchmarkResult, type FeatureLevel, type Tier, type TierNeeds,
-} from './tiers';
-import {
-  readScaleChoice, readTierSettings, recalledBenchmark, rememberBenchmark, saveScaleChoice, saveTierChoice,
-  type ScaleChoice,
-} from './tierSettings';
+import { requestAppDevice } from './appDevice';
+import type {
+  FrameStats, GpuAppOptions, GpuAppState, GpuErrorKind, TierInfo,
+} from './appTypes';
+import type { GpuContext } from './device';
+import { benchmarkVerdict, median, type BenchmarkResult, type Tier } from './tiers';
+import { readScaleChoice, rememberBenchmark, saveScaleChoice, saveTierChoice, type ScaleChoice } from './tierSettings';
 import { canvasToneMapping, configureWebGPUCanvas, getWebGPUContext } from './canvas';
 import { createCanvasSizer, type CanvasSizer } from './canvasSize';
 import { FrameClock } from './frameClock';
-import { GpuProfiler, spanPart, type PassTiming, type SpanTimes } from './profiler';
+import { GpuProfiler, spanPart, type SpanTimes } from './profiler';
 import { RenderScaleGovernor, type FrameCost } from './renderScale';
 import { textureToPngDataUrl } from './readback';
+
+export type {
+  FrameContext, FrameStats, GpuAppOptions, GpuAppState, GpuErrorKind, SimOptions, SimState, StepContext, TierInfo, TierOptions,
+} from './appTypes';
 
 /**
  * One WebGPU app: device, render target, frame loop and recovery.
@@ -61,167 +60,6 @@ import { textureToPngDataUrl } from './readback';
  *   (src/gpu/canvasSize.ts) times a render scale, which a governor lowers
  *   while the GPU is over budget (src/gpu/renderScale.ts).
  */
-
-export type GpuAppState =
-  /** Requesting a device and building resources. */
-  | 'starting'
-  /** Frame loop running. */
-  | 'running'
-  /** Ready, loop not running (hidden tab or harness). */
-  | 'idle'
-  /** Device lost; requesting a new one and rebuilding. */
-  | 'recovering'
-  /** An uncaptured GPU error stopped the loop; `restart()` rebuilds. */
-  | 'stopped'
-  /** No device (unsupported, limits not met, or recovery gave up); `restart()` retries. */
-  | 'failed';
-
-/** One displayed frame. */
-export interface FrameContext {
-  enc: GPUCommandEncoder;
-  /** This frame's color target. */
-  view: GPUTextureView;
-  width: number;
-  height: number;
-  /** Seconds since the previous displayed frame (clamped to 50 ms), or the harness step. */
-  dt: number;
-  /** Simulation frames that ran since the previous displayed frame. */
-  steps: number;
-  /** Timestamp slots for a profiler span in a sampled frame, else undefined. */
-  timing: (span: string) => PassTiming | undefined;
-}
-
-/** One simulation frame. */
-export interface StepContext {
-  enc: GPUCommandEncoder;
-  /** Size of the target the next displayed frame draws to. */
-  width: number;
-  height: number;
-  /** This frame's part of the sim's profiler span ({@link SimOptions.span}), in a sampled frame. */
-  timing: PassTiming | undefined;
-  /**
-   * A startup benchmark frame (before `onReady`): step as usual, but skip what
-   * records the run (replay, instruments); the app resets after.
-   */
-  benchmark: boolean;
-}
-
-/** `held`: not paused, but it cannot step now (it waits for something it needs). */
-export type SimState = 'running' | 'paused' | 'held';
-
-export interface SimOptions<R> {
-  state: () => SimState;
-  /** Sim time one simulation frame covers (s): `dt × substeps`. */
-  frameSeconds: () => number;
-  /** Record one simulation frame into `s.enc`; the app submits it before anything else. */
-  record: (resources: R, s: StepContext) => void;
-  /** The profiler span of `record`. */
-  span: string;
-  /** Before a tier's benchmark: put the sim in the state of a run under way (t = 0 is unusually cheap). */
-  prepareBenchmark?: (resources: R) => void;
-}
-
-/** Quality tiers of a page (src/gpu/tiers.ts). */
-export interface TierOptions {
-  /** Page id for the stored tier choice and the remembered benchmark ('slice', 'volume'). */
-  page: string;
-  /** Limits a tier needs on this adapter (a lower tier never needs more). */
-  needs: (tier: Tier, caps: AdapterCaps) => TierNeeds;
-  /** Configure the app's CPU-side state for `tier`; runs before every `build`. */
-  apply: (tier: Tier) => void;
-  /** Fall back to a compatibility-mode adapter when there is no core one. */
-  compat?: boolean;
-  /** Ask for `shader-f16` when the adapter has it (default false; `?f16=1|0` overrides). */
-  f16?: boolean;
-  /** Other features to ask for when the adapter has them. */
-  features?: readonly GPUFeatureName[];
-}
-
-/** How the current tier was chosen. */
-export interface TierInfo {
-  tier: Tier;
-  /** auto: limits, adapter class and benchmark; chosen: `?tier` or the menu; remembered: an earlier benchmark on this adapter. */
-  source: 'auto' | 'chosen' | 'remembered' | 'recovered';
-  /** Why a better tier was not taken. */
-  notes: string[];
-  /** Each benchmark run at startup, best tier first. */
-  benchmarks: { tier: Tier; result: BenchmarkResult }[];
-  adapter: string;
-  featureLevel: FeatureLevel;
-  /** `?gpu` profile being emulated, or null. */
-  profile: string | null;
-  shaderF16: boolean;
-}
-
-export interface FrameStats {
-  fps: number;
-  /** Smoothed wall-clock ms per frame. */
-  frameMs: number;
-}
-
-export interface GpuAppOptions<R> {
-  label: string;
-  canvas: HTMLCanvasElement;
-  /** Element the canvas fills; its size drives the backing store (canvas mode). */
-  container?: HTMLElement;
-  /** Render offscreen at a fixed size and never start the loop (`?harness`). */
-  offscreen?: { width: number; height: number } | null;
-  /**
-   * Ask for an extended-range canvas (`rgba16float`, tone mapping
-   * `extended`); `extendedRange` says whether the browser granted it. The
-   * offscreen harness target stays `rgba8unorm`.
-   */
-  hdr?: boolean;
-  /** Limits to request without `tiers`; called again on every recovery. */
-  limits?: () => Partial<Record<NumericLimit, number>>;
-  /** Check the adapter (e.g. buffer sizes) before a device is created (without `tiers`). */
-  checkAdapter?: (limits: GPUSupportedLimits) => void;
-  /** Quality tiers: pick the best tier the adapter allows (see the class comment). */
-  tiers?: TierOptions;
-  /**
-   * Override the device request (default: `requestTieredDevice(req)` with
-   * `tiers`, else `requestGpuDeviceWithLimits(limits(), checkAdapter)`).
-   * `req` is null without `tiers`.
-   */
-  requestDevice?: (req: TierRequest | null) => Promise<GpuContext | TieredGpuContext>;
-  /** Profiler span names (timestamp pairs). */
-  spans?: readonly string[];
-  /** The spans whose cost follows the number of pixels drawn (for the render scale). */
-  pixelSpans?: readonly string[];
-  /** The simulation; without it only `frame` runs. */
-  sim?: SimOptions<R>;
-  /** Create every GPU resource on `gpu.device`. Called at start and after each recovery. */
-  build: (gpu: GpuContext, format: GPUTextureFormat) => Promise<R>;
-  /** Release `build`'s resources (the device may already be lost). */
-  destroy?: (resources: R) => void;
-  /** After `build`: reset the sim, sync the UI. `recovered` is true after a device loss. */
-  onReady?: (resources: R, gpu: GpuContext, recovered: boolean) => void;
-  /** Draw one displayed frame into `f.enc`; the app submits it. */
-  frame: (resources: R, f: FrameContext) => void;
-  /**
-   * What `frame` draws only changes with the simulation: between two
-   * simulation frames (a fast display, slow motion, pause) redraw at most this
-   * often (ms). Default: draw at every display refresh.
-   */
-  redrawMs?: number;
-  /** The render scale changed (a second canvas follows `renderScale` too). */
-  onRenderScale?: () => void;
-  /** True while the canvas must keep its size (a recording). */
-  holdRenderScale?: () => boolean;
-  /** After each looped frame is submitted (HUD, periodic readbacks). */
-  afterFrame?: (resources: R, stats: FrameStats) => void;
-  /**
-   * After every frame's submit, looped or harness (`run`): start the
-   * `mapAsync` of readbacks the frame copied (never awaited here).
-   */
-  afterSubmit?: (resources: R) => void;
-  /** State changes for the status panel / HUD. */
-  onState?: (state: GpuAppState, message: string) => void;
-  /** An uncaptured GPU error; return 'continue' to keep the loop running. */
-  onGpuError?: (kind: GpuErrorKind, message: string) => 'stop' | 'continue';
-}
-
-export type GpuErrorKind = 'validation' | 'out-of-memory' | 'internal';
 
 /** Attempts and first delay for requesting a new device after a loss. */
 const RECOVERY_ATTEMPTS = 5;
@@ -438,7 +276,10 @@ export class GpuApp<R> {
 
   private async acquire(recovered: boolean): Promise<void> {
     if (!recovered) this.setState('starting', 'Starting WebGPU…');
-    const { gpu, bench } = await this.requestDevice(recovered);
+    const { gpu, bench, tierInfo } = await requestAppDevice(this.opts, {
+      recovered, harness: this.harness, previousTier: this.tierInfo?.tier ?? null,
+    });
+    if (tierInfo) this.tierInfo = tierInfo;
     const device = gpu.device;
     let lost = false;
     device.lost.then((info) => {
@@ -520,59 +361,6 @@ export class GpuApp<R> {
     for (const resolve of this.readyWaiters.splice(0)) resolve();
     this.setState('idle', '');
     this.startLoop();
-  }
-
-  /** The device for this start or recovery, and whether to benchmark its tier. */
-  private async requestDevice(recovered: boolean): Promise<{ gpu: GpuContext; bench: boolean }> {
-    const t = this.opts.tiers;
-    if (!t) {
-      const gpu = await (this.opts.requestDevice?.(null) ??
-        requestGpuDeviceWithLimits(this.opts.limits?.() ?? {}, this.opts.checkAdapter));
-      return { gpu, bench: false };
-    }
-    const settings = readTierSettings(t.page, location.search, !this.harness);
-    // A recovery keeps the tier it had; a harness stays deterministic (no
-    // adapter-class ceiling, no benchmark) unless `?gpu` / `?bench` ask for them.
-    const keep = recovered ? this.tierInfo?.tier ?? null : null;
-    const plan: { source: TierInfo['source']; bench: boolean } = { source: 'auto', bench: false };
-    const req: TierRequest = {
-      needs: t.needs,
-      compat: t.compat ?? false,
-      f16: settings.f16 ?? t.f16 ?? false,
-      optional: t.features ?? [],
-      profile: settings.profile,
-      start: (caps) => {
-        if (keep) {
-          plan.source = 'recovered';
-          return { tier: keep, heuristics: false };
-        }
-        if (settings.chosen) {
-          plan.source = 'chosen';
-          return { tier: settings.chosen, heuristics: false };
-        }
-        const recalled = this.harness || settings.bench === true ? null : recalledBenchmark(t.page, caps.label);
-        if (recalled) {
-          plan.source = 'remembered';
-          return { tier: recalled, heuristics: false };
-        }
-        plan.bench = settings.bench ?? !this.harness;
-        return { tier: 'high', heuristics: !this.harness || settings.profile !== null };
-      },
-    };
-    const gpu = await (this.opts.requestDevice?.(req) ?? requestTieredDevice(req));
-    const tiered = gpu as Partial<TieredGpuContext>;
-    this.tierInfo = {
-      tier: tiered.tier ?? 'high',
-      source: plan.source,
-      notes: tiered.tierNotes ?? [],
-      benchmarks: [],
-      adapter: tiered.caps?.label ?? '',
-      featureLevel: gpu.featureLevel ?? 'core',
-      profile: settings.profile ? settings.profileName : null,
-      shaderF16: Boolean(gpu.shaderF16),
-    };
-    if (this.tierInfo.notes.length) console.warn(`[${this.opts.label}] quality tier ${this.tierInfo.tier}: ${this.tierInfo.notes.join('; ')}`);
-    return { gpu, bench: plan.bench };
   }
 
   /**

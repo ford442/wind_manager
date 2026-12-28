@@ -306,7 +306,7 @@ export const VOLUME_PRESETS: readonly VolumePreset[] = [
       base(p, [hose, airEmitter(hose.x - 1.5, hose.z, { y: 0.35, angleDeg: 88, azimuthDeg: 0 })]);
     },
   },
-  // --- Extended physics (README "Extended physics"): one preset per term. ---
+  // --- Extended physics (docs/physics.md "Extended physics"): one preset per term. ---
   {
     id: 'les-hose',
     label: 'Hose with Smagorinsky LES (eddy mixing)',

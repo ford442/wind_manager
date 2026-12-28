@@ -1,4 +1,4 @@
-// The soil column under the ground skin (README "Soil column", src/physics/soil.ts).
+// The soil column under the ground skin (docs/physics.md "Soil column", src/physics/soil.ts).
 // Its values are pinned by the golden table (test/ref/goldens.test.ts); these
 // tests check what the GPU relies on and what the model promises: every store
 // stays in range at any dt, water and energy budgets close exactly, the

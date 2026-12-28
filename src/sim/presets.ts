@@ -288,7 +288,7 @@ export const SIM_PRESETS: SimPreset[] = [
       }),
     ],
   },
-  // --- Extended physics (README "Extended physics"): one preset per term. ---
+  // --- Extended physics (docs/physics.md "Extended physics"): one preset per term. ---
   {
     id: 'les-front',
     label: 'LES outflow front — Smagorinsky eddy mixing',

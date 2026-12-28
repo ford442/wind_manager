@@ -1,22 +1,16 @@
 import { MAX_EMITTERS } from '../sim/emitters';
-import { viewPrefs } from '../ui/viewPrefs';
 import { UniformWriter } from '../sim/uniformWriter';
-import { compileShaderModule, withValidationScope } from '../gpu/shader';
 import { passTimestamps, type PassTiming } from '../gpu/profiler';
-import {
-  volumeSceneModule, yardCullModule, yardMistModule, yardPostModule, yardSimModule,
-  type YARD_CULL_ENTRIES, type YARD_MIST_ENTRIES, type YARD_POST_ENTRIES, type YARD_SCENE_ENTRIES, type YARD_SIM_ENTRIES,
-} from '../shaders/modules';
 import type { VolumeFields } from './fields';
-import { VOLUME_DOMAIN, spacing, type VolumeGrid } from './grid';
+import type { VolumeGrid } from './grid';
 import type { VolumeParams } from './params';
 import type { YardCamera } from './camera';
-import { MAX_TREES, MESH_VERTEX_BYTES, packYardMeshes, type YardScene } from './yardScene';
-import { emitterWorldY } from './terrain';
-import { windVector } from '../physics/wind';
-import { crownBoxes, meshBoxes, sunView } from './sunShadow';
+import { MAX_TREES, packYardMeshes, type YardScene } from './yardScene';
+import { meshBoxes } from './sunShadow';
+import { DEPTH, HDR, SHADOW_DEPTH, USES, createYardPipelines, type OpaqueName, type PipeName, type YardPipelines } from './scenePipelines';
+import { packYardUniform, type SceneMotion } from './sceneUniform';
 import {
-  CULL_LISTS, DRAW_ARGS_BYTES, QUALITY, YARD_FLAGS, YARD_LAYOUT, bladeCount, cullSizes, mistDims, sunSky,
+  CULL_LISTS, DRAW_ARGS_BYTES, QUALITY, YARD_LAYOUT, bladeCount, cullSizes, mistDims,
   type CullList, type QualityTier,
 } from './yardUniform';
 import { BLUE_NOISE_SIZE, blueNoiseTexels } from './blueNoise';
@@ -63,9 +57,6 @@ export type YardSpan = (typeof YARD_SPANS)[number];
 /** Those whose cost follows the number of pixels drawn (the render scale's lever). */
 export const YARD_PIXEL_SPANS: readonly YardSpan[] = ['opaque', 'resolve', 'volume', 'post'];
 
-/** Optional feature: the 4-sample colour target takes half the memory with it. */
-export const PACKED_COLOR_FEATURE: GPUFeatureName = 'rg11b10ufloat-renderable';
-
 export interface DrawArgs {
   enc: GPUCommandEncoder;
   /** The canvas (or harness) colour target. */
@@ -95,80 +86,12 @@ export function viewports(p: VolumeParams, w: number, h: number): Viewports {
   return { yard: [0, 0, w, Math.max(1, h - sideH)], side: [0, h - sideH, w, sideH] };
 }
 
-type SimEntry = (typeof YARD_SIM_ENTRIES)[number];
-type MistEntry = (typeof YARD_MIST_ENTRIES)[number];
-type CullEntry = (typeof YARD_CULL_ENTRIES)[number];
-type SceneEntry = (typeof YARD_SCENE_ENTRIES)[number];
-type PostEntry = (typeof YARD_POST_ENTRIES)[number];
-
-/**
- * Bindings (yard_bind.wgsl) each pipeline's entry points statically use.
- * Every yard pipeline has layout 'auto', whose group 0 holds exactly these;
- * a bind group with one more or one fewer is a validation error.
- */
-const USES = {
-  bake: [0, 20, 21, 32, 33, 34, 35, 36],
-  tree_sway_update: [0, 1, 2, 7, 19, 24],
-  grass_update: [0, 1, 2, 19, 25],
-  particles_update: [0, 1, 2, 3, 19, 26],
-  splat_drops: [0, 17, 27],
-  splat_dust: [0, 16, 27],
-  mist_resolve: [0, 1, 3, 22, 28],
-  sun_volume: [0, 1, 3, 4, 7, 8, 19, 23],
-  mist_march: [0, 1, 2, 4, 5, 6, 9, 29, 30],
-  mist_temporal: [0, 1, 10, 11, 12, 31],
-  cull_grass: [0, 1, 3, 15, 19, 40, 41],
-  cull_leaves: [0, 1, 2, 7, 8, 40, 41],
-  cull_drops: [0, 17, 40, 41],
-  cull_scan: [0, 41, 43],
-  cull_compact: [0, 40, 41, 42],
-  shadow_mesh: [0, 7, 8, 18],
-  shadow_cores: [0, 7, 8],
-  shadow_leaves: [0, 1, 2, 7, 8],
-  sky: [0],
-  ground: [0, 1, 3, 5, 15, 19, 38, 39],
-  mesh: [0, 1, 5, 7, 8, 18, 19, 38, 39],
-  blobs: [0, 1, 5, 7, 8, 38, 39],
-  leaves: [0, 1, 2, 5, 7, 8, 37, 38, 39],
-  grass: [0, 1, 3, 5, 15, 19, 37, 38, 39],
-  grass_far: [0, 1, 3, 5, 15, 19, 37, 38, 39],
-  resolve: [0, 44, 45],
-  composite: [0, 9, 11, 12],
-  drops: [0, 1, 5, 17, 37],
-  tracers: [0, 16],
-  prefilter: [0, 1, 13],
-  down: [1, 14],
-  up: [1, 14],
-  output: [0, 1, 6, 13, 14],
-  side: [0, 1, 2, 3, 19],
-} as const satisfies Record<string, readonly number[]>;
-type PipeName = keyof typeof USES;
-/** Drawn in the opaque pass: a pipeline each for 1 and for 4 samples per pixel. */
-type OpaqueName = Extract<PipeName, 'mesh' | 'blobs' | 'leaves' | 'grass' | 'grass_far' | 'ground' | 'sky'>;
-
 /** yard_foliage.wgsl `CROWN_BLOBS`, vol_scene.wgsl `DISC_VERTS`. */
 const CROWN_BLOBS = 6;
 const DISC_VERTS = 30;
 const TREE_BYTES = 48;
 const STATE_PER_TREE = 4;
 const PARTICLE_BYTES = 32;
-const HDR: GPUTextureFormat = 'rgba16float';
-const DEPTH: GPUTextureFormat = 'depth32float';
-/** The shadow map: its depth range is the yard's plus some room (sunShadow.ts), so a step is about 1 mm. */
-const SHADOW_DEPTH: GPUTextureFormat = 'depth16unorm';
-/** Narrowest blade (px): a sample apart at 4 samples per pixel, a pixel at 1. */
-const MIN_BLADE_PX = { 1: 1, 4: 0.7 } as const;
-/** Bloom threshold (scene radiance) and the dust puff cross-section (m²). */
-const BLOOM_THRESHOLD = 1.6;
-const DUST_AREA = 0.004;
-/** Tracer streak: the path over the last 0.8 s (capped at 1 m in the shader). */
-const STREAK_SECONDS = 0.8;
-/** Humidity haze: σ0 (1/m) and the Hänel growth exponent; background fog (1/m). */
-const HAZE_SIGMA0 = 0.002;
-const HAZE_GAMMA = 0.65;
-const FOG = 0.0011;
-const LAWN: [number, number, number] = [0.06, 0.12, 0.032];
-
 type Res = GPUBuffer | GPUTextureView | GPUSampler;
 
 /** Vertices of the ground draw: one quad on flat ground, the terrain's node grid otherwise (vol_scene.wgsl `vs_ground`). */
@@ -177,117 +100,10 @@ export const groundVertices = (g: VolumeGrid, terrain: boolean): number => (terr
 export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextureFormat, initialYard: YardScene): Promise<YardRenderer> {
   let yard = initialYard;
   let meshCasters = meshBoxes(yard);
-  const specs = [yardSimModule(), yardMistModule(), yardCullModule(), volumeSceneModule(), yardPostModule()];
-  const [simMod, mistMod, cullMod, sceneMod, postMod] = await Promise.all(
-    specs.map((s) => compileShaderModule(device, s.name, s.parts)),
-  ) as [GPUShaderModule, GPUShaderModule, GPUShaderModule, GPUShaderModule, GPUShaderModule];
-  const packed = device.features.has(PACKED_COLOR_FEATURE);
-  const msFormat: GPUTextureFormat = packed ? 'rg11b10ufloat' : HDR;
-
-  // --- Pipelines ---------------------------------------------------------------------
-  const compute = (entry: SimEntry | MistEntry | CullEntry, module: GPUShaderModule) =>
-    device.createComputePipelineAsync({ label: entry, layout: 'auto', compute: { module, entryPoint: entry } });
-  const depthState = (write: boolean, compare: GPUCompareFunction = 'less'): GPUDepthStencilState =>
-    ({ format: DEPTH, depthWriteEnabled: write, depthCompare: compare });
-  const over: GPUBlendState = {
-    color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-  };
-  // dst · T + in-scatter: the composite writes (radiance, transmittance).
-  const attenuate: GPUBlendState = {
-    color: { srcFactor: 'one', dstFactor: 'src-alpha' },
-    alpha: { srcFactor: 'zero', dstFactor: 'one' },
-  };
-  const add: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
-  const meshBuffers: GPUVertexBufferLayout[] = [{
-    arrayStride: MESH_VERTEX_BYTES,
-    attributes: [
-      { shaderLocation: 0, offset: 0, format: 'float32x3' },
-      { shaderLocation: 1, offset: 12, format: 'float32x3' },
-      { shaderLocation: 2, offset: 24, format: 'uint32' },
-    ],
-  }];
-  const render = (
-    label: string, module: GPUShaderModule, vs: SceneEntry | PostEntry, fs: SceneEntry | PostEntry,
-    o: {
-      format?: GPUTextureFormat; depth?: GPUDepthStencilState; blend?: GPUBlendState; strip?: boolean;
-      buffers?: GPUVertexBufferLayout[]; samples?: number;
-    } = {},
-  ) => device.createRenderPipelineAsync({
-    label,
-    layout: 'auto',
-    vertex: { module, entryPoint: vs, ...(o.buffers && { buffers: o.buffers }) },
-    fragment: { module, entryPoint: fs, targets: [{ format: o.format ?? HDR, ...(o.blend && { blend: o.blend }) }] },
-    primitive: { topology: o.strip ? 'triangle-strip' : 'triangle-list', cullMode: 'none' },
-    ...(o.depth && { depthStencil: o.depth }),
-    ...(o.samples && { multisample: { count: o.samples } }),
-  });
-  /** A depth-only pipeline of the shadow pass. */
-  const caster = (label: string, vs: SceneEntry, buffers?: GPUVertexBufferLayout[]) => device.createRenderPipelineAsync({
-    label,
-    layout: 'auto',
-    vertex: { module: sceneMod, entryPoint: vs, ...(buffers && { buffers }) },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: {
-      format: SHADOW_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5,
-    },
-  });
-  /** The opaque pass's pipelines at one sample count. */
-  const opaquePipes = async (samples: 1 | 4): Promise<Record<OpaqueName, GPURenderPipeline>> => {
-    const o = { samples, format: samples > 1 ? msFormat : HDR, depth: depthState(true) };
-    const label = (name: OpaqueName) => `${name} x${samples}`;
-    const [mesh, blobs, leaves, grass, grass_far, ground, sky] = await Promise.all([
-      render(label('mesh'), sceneMod, 'vs_mesh', 'fs_mesh', { ...o, buffers: meshBuffers }),
-      render(label('blobs'), sceneMod, 'vs_blobs', 'fs_blobs', o),
-      render(label('leaves'), sceneMod, 'vs_leaves', 'fs_leaves', o),
-      render(label('grass'), sceneMod, 'vs_grass', 'fs_grass', { ...o, strip: true }),
-      render(label('grass_far'), sceneMod, 'vs_grass_far', 'fs_grass', o),
-      render(label('ground'), sceneMod, 'vs_ground', 'fs_ground', o),
-      render(label('sky'), sceneMod, 'vs_sky', 'fs_sky', { ...o, depth: depthState(false, 'less-equal') }),
-    ]);
-    return { mesh, blobs, leaves, grass, grass_far, ground, sky };
-  };
-
-  const pipes = await withValidationScope(device, 'yard pipelines', async () => {
-    const [
-      bake, tree_sway_update, grass_update, particles_update, splat_drops, splat_dust, mist_resolve, sun_volume,
-      mist_march, mist_temporal,
-      cull_grass, cull_leaves, cull_drops, cull_scan, cull_compact,
-      shadow_mesh, shadow_cores, shadow_leaves,
-      opaque1, opaque4, resolve, composite, drops, tracers,
-      prefilter, down, up, output, side,
-    ] = await Promise.all([
-      compute('bake', simMod), compute('tree_sway_update', simMod), compute('grass_update', simMod),
-      compute('particles_update', simMod), compute('splat_drops', simMod), compute('splat_dust', simMod),
-      compute('mist_resolve', simMod), compute('sun_volume', simMod),
-      compute('mist_march', mistMod), compute('mist_temporal', mistMod),
-      compute('cull_grass', cullMod), compute('cull_leaves', cullMod), compute('cull_drops', cullMod),
-      compute('cull_scan', cullMod), compute('cull_compact', cullMod),
-      caster('shadow mesh', 'vs_shadow_mesh', meshBuffers), caster('shadow cores', 'vs_shadow_cores'),
-      caster('shadow leaves', 'vs_shadow_leaves'),
-      opaquePipes(1), opaquePipes(4),
-      render('resolve', sceneMod, 'vs_full', 'fs_resolve', { depth: depthState(true, 'always') }),
-      render('composite', sceneMod, 'vs_full', 'fs_composite', { depth: depthState(false, 'always'), blend: attenuate }),
-      render('drops', sceneMod, 'vs_drops', 'fs_drops', { depth: depthState(false), blend: over }),
-      render('tracers', sceneMod, 'vs_tracers', 'fs_tracers', { depth: depthState(false), blend: over }),
-      render('bloom prefilter', postMod, 'vs_full', 'fs_bloom_prefilter'),
-      render('bloom down', postMod, 'vs_full', 'fs_bloom_down'),
-      render('bloom up', postMod, 'vs_full', 'fs_bloom_up', { blend: add }),
-      render('output', postMod, 'vs_full', 'fs_output', { format: outFormat }),
-      render('side', postMod, 'vs_full', 'fs_side', { format: outFormat }),
-    ]);
-    return {
-      bake, tree_sway_update, grass_update, particles_update, splat_drops, splat_dust, mist_resolve, sun_volume,
-      mist_march, mist_temporal, cull_grass, cull_leaves, cull_drops, cull_scan, cull_compact,
-      shadow_mesh, shadow_cores, shadow_leaves, resolve, composite, drops, tracers,
-      prefilter, down, up, output, side,
-      opaque: { 1: opaque1, 4: opaque4 },
-    };
-  });
-  type Pipes = typeof pipes;
+  const { pipes, packed, msFormat } = await createYardPipelines(device, outFormat);
   type SingleName = Exclude<PipeName, OpaqueName>;
-  type ComputeName = { [K in SingleName]: Pipes[K] extends GPUComputePipeline ? K : never }[SingleName];
-  type RenderName = { [K in SingleName]: Pipes[K] extends GPURenderPipeline ? K : never }[SingleName];
+  type ComputeName = { [K in SingleName]: YardPipelines[K] extends GPUComputePipeline ? K : never }[SingleName];
+  type RenderName = { [K in SingleName]: YardPipelines[K] extends GPURenderPipeline ? K : never }[SingleName];
 
   // --- Static resources ---------------------------------------------------------------
   const owned: (GPUBuffer | GPUTexture)[] = [];
@@ -509,9 +325,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
   let frame = 0;
   let parity = 0;
   let historyValid = false;
-  let prevViewProj: Float32Array | null = null;
-  /** Scene clock (s): advances by each frame's scene step, so it stops while paused. */
-  let clock = 0;
+  const motion: SceneMotion = { clock: 0, prevViewProj: null };
 
   function reset(): void {
     device.queue.writeBuffer(state, 0, new Float32Array(MAX_TREES * STATE_PER_TREE));
@@ -520,97 +334,6 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       device.queue.writeBuffer(vol.particles, 0, new Float32Array(vol.particleSlots * PARTICLE_BYTES / 4));
     }
     historyValid = false;
-  }
-
-  /** What a frame draws. */
-  interface FrameCounts { blades: number; leaves: number; drops: number; tracers: number; dust: number; march: boolean; sunlit: boolean }
-
-  function writeUniform(a: DrawArgs, vp: Viewports, v: Volumes, s: Screen | null, tier: QualityTier): FrameCounts {
-    const L = YARD_LAYOUT;
-    const p = a.params;
-    const g = a.fields.grid;
-    const yardRect = vp.yard ?? [0, 0, 1, 1];
-    const cam = a.camera.viewProj(yardRect[2] / Math.max(1, yardRect[3]));
-    const vpm = Float32Array.from(cam.viewProj);
-    const f32 = (off: number, vals: readonly number[]) => vals.forEach((x, i) => writer.f32(off + i * 4, x));
-    const u32 = (off: number, vals: readonly number[]) => vals.forEach((x, i) => writer.u32(off + i * 4, x));
-    f32(L.view_proj, [...vpm]);
-    f32(L.inv_view_proj, [...cam.invViewProj]);
-    f32(L.prev_view_proj, [...(prevViewProj ?? vpm)]);
-    prevViewProj = vpm;
-    f32(L.cam_pos, cam.eye);
-    clock += a.dt;
-    writer.f32(L.time, clock);
-    f32(L.domain, [VOLUME_DOMAIN.w, VOLUME_DOMAIN.h, VOLUME_DOMAIN.d]);
-    writer.f32(L.t_amb, p.tAmb);
-    f32(L.h, spacing(g));
-    writer.f32(L.dt, a.dt);
-    u32(L.n, [g.nx, g.ny, g.nz]);
-    u32(L.mist_n, v.mist);
-    writer.u32(L.frame, frame);
-    const sun = sunSky(p.sunElevationDeg, p.sunAzimuthDeg);
-    f32(L.sun_dir, sun.dir);
-    writer.f32(L.exposure, 2 ** p.exposureEv);
-    f32(L.sun_color, sun.color);
-    writer.f32(L.mist_gain, p.showVolume ? p.mistGain : 0);
-    f32(L.sky_zenith, sun.zenith);
-    writer.f32(L.haze_gain, p.showVolume ? p.hazeGain : 0);
-    f32(L.sky_horizon, sun.horizon);
-    writer.f32(L.contrast, Math.max(0.2, p.volumeContrast));
-    f32(L.ground_color, LAWN);
-    const blades = p.showGrass ? bladeCount(tier) : 0;
-    writer.u32(L.n_blades, blades);
-    f32(L.screen, s ? [s.w, s.h, s.hw, s.hh] : [1, 1, 1, 1]);
-    f32(L.yard_rect, yardRect);
-    f32(L.side_rect, vp.side ?? [0, 0, 1, 1]);
-    f32(L.side, [p.sideZ, p.sideField === 'speed' ? 1 : 0, a.width, a.height]);
-    const ems = p.emitters.slice(0, MAX_EMITTERS);
-    const tracers = p.showTracers ? tier.tracers : 0;
-    const dust = p.showDust ? tier.dust : 0;
-    u32(L.counts, [p.maxDroplets, ems.length, tracers, dust]);
-    f32(L.post, [p.bloom, BLOOM_THRESHOLD, p.tonemap === 'agx' ? 0 : p.tonemap === 'aces' ? 1 : 2, a.headroom]);
-    f32(L.wind_vis, [1, p.dustThreshold, DUST_AREA, STREAK_SECONDS]);
-    u32(L.march, [tier.marchSteps, Math.min(MAX_TREES, yard.trees.length), tier.leavesPerTree, tier.sunSteps]);
-    f32(L.haze, [HAZE_SIGMA0, HAZE_GAMMA, p.rhAmb / 100, FOG]);
-    // The blade patch: ahead of the walker; between the orbit target and the eye.
-    const eye = cam.eye;
-    const fwd = a.camera.forward();
-    const fl = Math.hypot(fwd[0], fwd[2]) || 1;
-    const centre = a.camera.mode === 'walk'
-      ? [eye[0] + (fwd[0] / fl) * tier.grassRadius * 0.45, eye[2] + (fwd[2] / fl) * tier.grassRadius * 0.45]
-      : [(a.camera.target[0] + eye[0]) / 2, (a.camera.target[2] + eye[2]) / 2];
-    f32(L.grass, [centre[0]!, centre[1]!, tier.grassSpacing, tier.grassRadius]);
-    const sv = sunView(sun.dir, [...meshCasters, ...crownBoxes(yard, windVector(p))]);
-    f32(L.sun_view_proj, [...sv.viewProj]);
-    f32(L.shadow, [tier.shadowSize, Math.max(...sv.extent) / tier.shadowSize, tier.shadowTaps, 0]);
-    f32(L.lod, [yardRect[3] / 2 / Math.tan(a.camera.fovY / 2), tier.bladeErrorPx, MIN_BLADE_PX[tier.samples], 0]);
-    ems.forEach((em, i) => f32(L.emitters + i * 16, [em.x, emitterWorldY(a.fields.ground, em), em.z, em.type === 'air' ? 1 : 0]));
-
-    // The march draws the mist and the dust: either one needs it.
-    const march = p.showVolume || dust > 0;
-    let flags = YARD_FLAGS.shadow;
-    if (march) flags |= YARD_FLAGS.volume;
-    if (p.showDroplets) flags |= YARD_FLAGS.drops;
-    if (p.showGrass) flags |= YARD_FLAGS.grass;
-    if (p.showLeaves) flags |= YARD_FLAGS.leaves;
-    if (p.showThermal) flags |= YARD_FLAGS.thermal;
-    if (tracers) flags |= YARD_FLAGS.tracers;
-    if (dust) flags |= YARD_FLAGS.dust;
-    if (historyValid) flags |= YARD_FLAGS.history;
-    if (viewPrefs.palette === 'cvd') flags |= YARD_FLAGS.cvd;
-    if (!a.fields.ground.flat) flags |= YARD_FLAGS.terrain;
-    if (tier.samples > 1) {
-      flags |= YARD_FLAGS.msaa;
-      if (packed) flags |= YARD_FLAGS.packed;
-    }
-    writer.u32(L.flags, flags);
-    device.queue.writeBuffer(uniform, 0, writer.buffer);
-    return {
-      blades, tracers, dust, march,
-      leaves: p.showLeaves ? yard.trees.length * tier.leavesPerTree : 0,
-      drops: p.showDroplets ? p.maxDroplets : 0,
-      sunlit: sun.color.some((c) => c > 0),
-    };
   }
 
   const ceil = (a: number, b: number) => Math.ceil(a / b);
@@ -623,7 +346,10 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     const vp = viewports(p, a.width, a.height);
     const s = vp.yard ? ensureScreen(vp.yard[2], vp.yard[3], tier.bloomLevels, tier.samples) : null;
     const d = ensureDraws(tier, p.maxDroplets);
-    const u = writeUniform(a, vp, v, s, tier);
+    const u = packYardUniform(writer, a, vp, {
+      yard, meshCasters, mist: v.mist, screen: s, tier, frame, historyValid, packed,
+    }, motion);
+    device.queue.writeBuffer(uniform, 0, writer.buffer);
     frame++;
     const [nx, ny, nz] = v.n;
     const readHistory = s ? s.history[parity]! : null;
