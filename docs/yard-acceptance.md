@@ -26,7 +26,7 @@ TAA wins while the camera stands still and flickers less in far grass. It ties o
 
 ## Acceptance runs
 
-Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before 248b224`): **17 / 17 checks pass.** The solver itself is unchanged; its numbers moved slightly from the first volume's (−z front 6.3 m instead of 6.7 m, crown sway 3.5 cm instead of 2.7 cm) because the solids now come from the asset: the back fence is new and the trunks are voxelized from meshes. Re-run with `--only flat` after terrain was added: the same 17 checks pass with the same numbers.
+Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots at *medium*, `--before b4f4e04`, the last revision without culling, shadow map and MSAA): **17 / 17 checks pass**, with the same numbers as before that work: it changed the drawing only, and `npm run parity` finds every solver field bit-identical.
 
 | Done when | Measured |
 |---|---|
@@ -36,7 +36,7 @@ Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots a
 | Latent heat OFF does not produce that front | Same spray: no front in any direction, no cooling, and the tree is drawn 1.0 cm *toward* the hose (entrainment) instead of pushed away |
 | A house stops velocity in 3D as in 2D | Hose aimed at the left house: |u| = 0 in all 681 solid cells and 0 into every solid face; cold air piles against the wall in the side view |
 | 60 fps on the default grid on a mid-range GPU | **Not measured on a real GPU yet**: no machine this was developed on had one. SwiftShader (CPU) takes ~0.77 s per frame for the solver + bake + side view, which says nothing about a GPU. On a GPU with `timestamp-query`, the *GPU budget* panel shows each pass group against 16.7 ms: that is the number to check, and *Light → quality* is the knob. |
-| *medium* costs no more than before culling, shadow map and MSAA | **Not measured on a real GPU yet.** `npm run bench:yard -- --before b4f4e04` prints the table that belongs here. On SwiftShader, where vertices cost far more than on a GPU, the orbit view's yard passes at 960 × 600 take 2.1 s instead of 6.3 s. |
+| *medium* costs no more than before culling, shadow map and MSAA | **Not measured on a real GPU yet.** `npm run bench:yard -- --before b4f4e04` prints the table that belongs here. On SwiftShader, where vertices cost far more than on a GPU, the yard's passes at 960 × 600 take 2.2 s per frame instead of 6.7 s from the orbit camera, and 2.0 s instead of 6.2 s in first person. |
 
 | Latent heat ON (orbit) | Latent heat OFF (orbit) |
 |---|---|
@@ -59,6 +59,8 @@ Last run (SwiftShader, default grid, `--dt 0.0167`, 20 s per experiment, shots a
 |---|
 | ![The yard on a 2 m slope: the spray, wet lawn, and in the side view the cold outflow running farther down the staircase than up it](../public/gallery/volume-slope-hose.jpg) |
 
-Before | after (`check:volume --before 248b224`, same preset, same sim time):
+Before | after culling, the shadow map and MSAA (`check:volume --before b4f4e04`, same preset, same sim time), from the orbit camera and in first person:
 
-![Before: the first volume's temperature ray march; after: the lit yard](../public/gallery/compare-volume-latent-on.jpg)
+![Orbit. Before: a white disc on the wet lawn, dark balls in the tree crowns, blurred shadows. After: none of the disc or the balls, and shadows shaped like the trees and houses that cast them](../public/gallery/compare-volume-latent-on.jpg)
+
+![First person. Before: jagged edges on the leaves and the roof. After: clean edges, and the eaves cast a sharp shadow on the wall](../public/gallery/compare-volume-first-person.jpg)
