@@ -6,8 +6,9 @@
 //   1. Replay: a run with a seed, probes and recorded changes (ambient
 //      temperature, the ambient wind switched on, and a burst) yields a replay link. Two pages opened
 //      on that link render the identical frame, and it is the frame of the
-//      original run (byte-for-byte PNG). The same link with another seed
-//      renders a different frame.
+//      original run (byte-for-byte PNG), also when the page draws only after
+//      every fourth simulation frame, as on a slow display. The same link with
+//      another seed renders a different frame.
 //   2. Export: a probe's CSV series equals what the probe chart draws, row by
 //      row (time and value), and the CSV parses back to the stored numbers.
 //      Checked for scenario A alone and for A beside B (charts on a joined
@@ -17,7 +18,8 @@
 //   4. A/B: scenario B, a copy of A with the same seed, renders A's frame
 //      (two instances on one device do not interfere).
 //   5. The yard volume's instruments (3D: four ground sectors, trilinear
-//      probes) agree with the CPU twin too, and its CSV has a row per frame.
+//      probes) agree with the CPU twin too, its CSV has a row per frame, and
+//      its last record is the same with three simulation frames per draw.
 //
 // Usage: npm run check:tool   [-- --frames 40]
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
@@ -129,15 +131,16 @@ function compareRecords(g, c) {
  * Run `frames` frames, wait for the GPU and the instrument samples, snapshot.
  * @param {any} page
  * @param {number} frames
+ * @param {number} [perDraw] simulation frames per drawn frame
  * @returns {Promise<string>}
  */
-async function runAndSnap(page, frames) {
-  return page.evaluate(async (/** @type {number} */ n) => {
+async function runAndSnap(page, frames, perDraw = 1) {
+  return page.evaluate(async (/** @type {[number, number]} */ [n, k]) => {
     const h = /** @type {any} */ (window).__wmSlice;
-    await h.run(n);
+    await h.run(n, k);
     await h.tool.drain();
     return h.snapshot();
-  }, frames);
+  }, [frames, perDraw]);
 }
 
 const t0 = Date.now();
@@ -213,9 +216,13 @@ try {
   const p2 = await open(link.hash);
   const s2 = await runAndSnap(p2, FRAMES);
   await p2.close();
+  const slow = await open(link.hash);
+  const s4 = await runAndSnap(slow, FRAMES, 4);
+  await slow.close();
   check('two pages on one replay link render the same frame', s1 === s2, `${s1.length} / ${s2.length} bytes of PNG data URL`);
   check('the replay renders the original run\'s frame', s1 === original.snap && left === 0,
     `${s1 === original.snap ? 'identical' : 'different'}; ${left} change(s) left unreplayed`);
+  check('a display that draws every 4th simulation frame shows the same run', s4 === s1, s4 === s1 ? 'identical' : 'different');
   const other = await open(encodeHash({ ...state, seed: 778 }));
   const s3 = await runAndSnap(other, FRAMES);
   await other.close();
@@ -268,7 +275,7 @@ try {
     const err = await page.evaluate(() => /** @type {any} */ (window).__wmVolumeError);
     if (err) throw new Error(`volume failed to start: ${String(err)}`);
     const n = Math.max(6, Math.floor(HALF / 2));
-    /** @type {{ raw: any, cpu: any, rows: number }} */
+    /** @type {{ raw: any, cpu: any, rows: number, slowRaw: any }} */
     const v = await page.evaluate(async (/** @type {number} */ frames) => {
       const h = /** @type {any} */ (window).__wmVolume;
       h.tool.setProbes([
@@ -278,13 +285,19 @@ try {
       h.reset();
       await h.run(frames);
       await h.tool.drain();
-      return { raw: h.tool.latestRaw(), cpu: await h.tool.cpuRecord(), rows: h.tool.csv().trim().split('\n').length - 1 };
+      const once = { raw: h.tool.latestRaw(), cpu: await h.tool.cpuRecord(), rows: h.tool.csv().trim().split('\n').length - 1 };
+      h.reset();
+      await h.run(frames, 3);
+      await h.tool.drain();
+      return { ...once, slowRaw: h.tool.latestRaw() };
     }, n);
     await page.close();
     const bad = v.raw ? compareRecords(v.raw, v.cpu) : ['no sample delivered'];
     check('yard volume: GPU instruments match the CPU twin', bad.length === 0,
       bad.length ? bad.slice(0, 6).join('; ') : `outflow ${v.raw.outflow.toFixed(3)} m/s, min T ${v.raw.minT.toFixed(2)} °C, 2 probes`);
     check('yard volume: one CSV row per frame', v.rows === n, `${v.rows} rows for ${n} frames`);
+    const same = JSON.stringify(v.slowRaw) === JSON.stringify(v.raw);
+    check('yard volume: 3 simulation frames per draw give the same record', same, same ? 'identical' : 'different');
   }
 } finally {
   await browser.close();

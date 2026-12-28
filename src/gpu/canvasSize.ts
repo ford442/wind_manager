@@ -1,129 +1,120 @@
-export interface CanvasSize {
+/**
+ * Canvas backing-store size: the element's size in device pixels, with the
+ * density capped (a 3.5× phone screen would otherwise draw twice the pixels
+ * anyone can see), times the render scale (src/gpu/renderScale.ts), within
+ * the device's texture limit.
+ */
+
+/** Device pixels drawn per CSS pixel, at most. */
+export const MAX_DENSITY = 2.5;
+/** WebGPU's guaranteed `maxTextureDimension2D` on core devices. */
+const DEFAULT_MAX_TEXTURE = 8192;
+
+export interface BackingSizeInput {
   cssWidth: number;
   cssHeight: number;
-  pixelWidth: number;
-  pixelHeight: number;
-  dpr: number;
+  /** `window.devicePixelRatio`. */
+  density: number;
+  /** The element's exact size in device pixels, where the browser reports it. */
+  devicePixels?: { width: number; height: number } | undefined;
+  /** Render scale (default 1). */
+  scale?: number;
+  maxDensity?: number;
+  maxTexture?: number;
 }
 
-/** Cap DPR for performance on 3× mobile / Retina displays. */
-export function getDisplayDpr(max = 2.5): number {
-  return Math.min(window.devicePixelRatio || 1, max);
+export function backingSize(i: BackingSizeInput): { width: number; height: number } {
+  const density = i.density > 0 ? i.density : 1;
+  const full = i.devicePixels ?? { width: i.cssWidth * density, height: i.cssHeight * density };
+  const wanted = Math.min(1, (i.maxDensity ?? MAX_DENSITY) / density) * (i.scale ?? 1);
+  const k = Math.min(wanted, (i.maxTexture ?? DEFAULT_MAX_TEXTURE) / Math.max(full.width, full.height, 1));
+  // k = 1 keeps the exact device pixels (no resampling by the compositor).
+  return { width: Math.max(1, Math.round(full.width * k)), height: Math.max(1, Math.round(full.height * k)) };
 }
 
-export function measureElement(el: HTMLElement): { width: number; height: number } {
-  const rect = el.getBoundingClientRect();
-  return {
-    width: Math.max(1, rect.width),
-    height: Math.max(1, rect.height),
-  };
+/** Keeps one canvas's backing store at its element's size. */
+export interface CanvasSizer {
+  /**
+   * Resize the canvas if anything changed. Resizing clears it, so call this
+   * at the start of a frame, before drawing: never after.
+   */
+  apply: () => void;
+  /** The scale or the texture limit changed: recompute at the next {@link apply}. */
+  invalidate: () => void;
+  dispose: () => void;
 }
 
-export function applyCanvasBackingStore(
-  canvas: HTMLCanvasElement,
-  cssWidth: number,
-  cssHeight: number,
-  dpr: number,
-  pixelWidth?: number,
-  pixelHeight?: number,
-): { pixelWidth: number; pixelHeight: number; changed: boolean } {
-  const pw = pixelWidth ?? Math.max(1, Math.round(cssWidth * dpr));
-  const ph = pixelHeight ?? Math.max(1, Math.round(cssHeight * dpr));
-  const changed = canvas.width !== pw || canvas.height !== ph;
-  if (changed) {
-    canvas.width = pw;
-    canvas.height = ph;
-  }
-  return { pixelWidth: pw, pixelHeight: ph, changed };
-}
-
-function readPixelBox(
-  entry: ResizeObserverEntry | undefined,
-  cssWidth: number,
-  cssHeight: number,
-  dpr: number,
-): { pixelWidth: number; pixelHeight: number; usedDeviceBox: boolean } {
-  const box = entry?.devicePixelContentBoxSize?.[0];
-  if (box && box.inlineSize > 0 && box.blockSize > 0) {
-    return {
-      pixelWidth: box.inlineSize,
-      pixelHeight: box.blockSize,
-      usedDeviceBox: true,
-    };
-  }
-  return {
-    pixelWidth: Math.max(1, Math.round(cssWidth * dpr)),
-    pixelHeight: Math.max(1, Math.round(cssHeight * dpr)),
-    usedDeviceBox: false,
-  };
-}
-
-export function setupCanvasResize(options: {
+export function createCanvasSizer(options: {
   container: HTMLElement;
-  canvases: HTMLCanvasElement[];
-  onResize: (size: CanvasSize) => void;
-  maxDpr?: number;
-}): () => void {
-  const { container, canvases, onResize, maxDpr = 2.5 } = options;
-  let raf = 0;
-  let lastEntry: ResizeObserverEntry | undefined;
-  let dprMql: MediaQueryList | null = null;
+  canvas: HTMLCanvasElement;
+  scale: () => number;
+  /** The device's `maxTextureDimension2D`, once there is one. */
+  maxTexture: () => number | undefined;
+  /** The element's own size or density changed (not the scale); runs from {@link CanvasSizer.apply}. */
+  onLayout?: () => void;
+}): CanvasSizer {
+  const { container, canvas, scale, maxTexture, onLayout } = options;
+  let dirty = true;
+  let layoutChanged = false;
+  let box: ResizeObserverSize | undefined;
+  let densityQuery: MediaQueryList | null = null;
 
-  const update = (): void => {
-    raf = 0;
-    const { width: cssWidth, height: cssHeight } = measureElement(container);
-    const dpr = getDisplayDpr(maxDpr);
-    const { pixelWidth, pixelHeight } = readPixelBox(lastEntry, cssWidth, cssHeight, dpr);
-
-    for (const canvas of canvases) {
-      applyCanvasBackingStore(canvas, cssWidth, cssHeight, dpr, pixelWidth, pixelHeight);
-    }
-    onResize({ cssWidth, cssHeight, pixelWidth, pixelHeight, dpr });
+  const layout = (): void => {
+    dirty = true;
+    layoutChanged = true;
   };
 
-  const schedule = (entries?: ResizeObserverEntry[]): void => {
-    if (entries?.[0]) lastEntry = entries[0];
-    if (!raf) raf = requestAnimationFrame(update);
-  };
-
-  const bindDprListener = (): void => {
-    dprMql?.removeEventListener('change', onDprChange);
-    const dpr = window.devicePixelRatio || 1;
-    dprMql = window.matchMedia(`(resolution: ${dpr}dppx)`);
-    dprMql.addEventListener('change', onDprChange);
-  };
-
-  const onDprChange = (): void => {
-    lastEntry = undefined;
-    bindDprListener();
-    schedule();
-  };
-
-  let ro: ResizeObserver;
+  const observer = new ResizeObserver((entries) => {
+    box = entries[entries.length - 1]?.devicePixelContentBoxSize?.[0];
+    layout();
+  });
   try {
-    ro = new ResizeObserver((entries) => schedule(entries));
-    ro.observe(container, { box: 'device-pixel-content-box' } as ResizeObserverOptions);
+    observer.observe(container, { box: 'device-pixel-content-box' });
   } catch {
-    ro = new ResizeObserver((entries) => schedule(entries));
-    ro.observe(container);
+    observer.observe(container); // no device-pixel boxes: CSS size × density
   }
 
-  const onViewportChange = (): void => schedule();
-  window.addEventListener('orientationchange', onViewportChange);
-  window.addEventListener('resize', onViewportChange);
-  window.visualViewport?.addEventListener('resize', onViewportChange);
-  window.visualViewport?.addEventListener('scroll', onViewportChange);
-  bindDprListener();
+  const onDensity = (): void => {
+    box = undefined; // the observer reports the new one
+    watchDensity();
+    layout();
+  };
+  function watchDensity(): void {
+    densityQuery?.removeEventListener('change', onDensity);
+    densityQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    densityQuery.addEventListener('change', onDensity);
+  }
+  watchDensity();
 
-  update();
+  const apply = (): void => {
+    if (!dirty) return;
+    dirty = false;
+    const rect = container.getBoundingClientRect();
+    const limit = maxTexture();
+    const { width, height } = backingSize({
+      cssWidth: rect.width,
+      cssHeight: rect.height,
+      density: window.devicePixelRatio,
+      devicePixels: box && box.inlineSize > 0 && box.blockSize > 0
+        ? { width: box.inlineSize, height: box.blockSize } : undefined,
+      scale: scale(),
+      ...(limit !== undefined && { maxTexture: limit }),
+    });
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    if (layoutChanged) {
+      layoutChanged = false;
+      onLayout?.();
+    }
+  };
+  apply();
 
-  return () => {
-    ro.disconnect();
-    dprMql?.removeEventListener('change', onDprChange);
-    window.removeEventListener('orientationchange', onViewportChange);
-    window.removeEventListener('resize', onViewportChange);
-    window.visualViewport?.removeEventListener('resize', onViewportChange);
-    window.visualViewport?.removeEventListener('scroll', onViewportChange);
-    if (raf) cancelAnimationFrame(raf);
+  return {
+    apply,
+    invalidate: () => { dirty = true; },
+    dispose() {
+      observer.disconnect();
+      densityQuery?.removeEventListener('change', onDensity);
+    },
   };
 }

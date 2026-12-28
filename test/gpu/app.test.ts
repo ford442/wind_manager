@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GpuApp, type GpuAppOptions, type GpuAppState } from '../../src/gpu/app';
+import { GpuApp, type GpuAppOptions, type GpuAppState, type SimOptions, type SimState, type StepContext } from '../../src/gpu/app';
 import type { GpuContext } from '../../src/gpu/device';
 
 /**
@@ -17,7 +17,7 @@ class FakeDevice {
   readonly id = ++nextId;
   destroyed = false;
   readonly lost: Promise<{ reason: string; message: string }>;
-  readonly queue = { submit: vi.fn(), onSubmittedWorkDone: () => Promise.resolve() };
+  readonly queue = { submit: vi.fn(), onSubmittedWorkDone: (): Promise<void> => Promise.resolve() };
   private resolveLost!: (info: { reason: string; message: string }) => void;
   private readonly errorListeners: ((ev: { error: unknown }) => void)[] = [];
 
@@ -251,7 +251,7 @@ describe('GpuApp quality tiers', () => {
   };
 
   /** A tiered app on fake devices; each frame "takes" `frameMs` of wall clock. */
-  function tiered(search: string, frameMs: number) {
+  function tiered(search: string, frameMs: number, sim?: SimOptions<Res>) {
     vi.stubGlobal('location', { search });
     let now = 0;
     // The benchmark reads the clock before and after each frame.
@@ -259,6 +259,7 @@ describe('GpuApp quality tiers', () => {
     const applied: string[] = [];
     const devices: FakeDevice[] = [];
     const t = setup({
+      ...(sim && { sim }),
       tiers: { page: 'test', needs: () => ({}), apply: (tier) => { applied.push(tier); } },
       requestDevice: async (req) => {
         const start = req!.start(caps);
@@ -284,9 +285,19 @@ describe('GpuApp quality tiers', () => {
     expect(t.app.tierInfo?.tier).toBe('low');
     expect(t.app.tierInfo?.benchmarks.map((b) => b.tier)).toEqual(['high', 'medium', 'low']);
     expect(t.app.tierInfo?.benchmarks[0]?.result.source).toBe('wall');
-    // Benchmark frames are marked, so the app skips what records a run.
-    expect(t.frame.mock.calls.every(([, f]) => (f as { benchmark: boolean }).benchmark)).toBe(true);
     expect(t.ready).toEqual([false]);
+  });
+
+  it('benchmarks a run under way, on frames marked so the app skips what records a run', async () => {
+    const calls: string[] = [];
+    const t = tiered('?bench=1', 5, {
+      state: () => 'running', frameSeconds: () => 1 / 60, span: 'solver',
+      prepareBenchmark: () => calls.push('prepare'),
+      record: (_r, s) => calls.push(s.benchmark ? 'benchmark' : 'run'),
+    });
+    await t.app.start();
+    expect(calls[0]).toBe('prepare');
+    expect(calls.slice(1)).toEqual(new Array(t.frame.mock.calls.length).fill('benchmark'));
   });
 
   it('keeps the best tier when frames are within budget', async () => {
@@ -323,5 +334,115 @@ describe('GpuApp quality tiers', () => {
     expect(t.devices[0]!.destroyed).toBe(true);
     expect(t.app.tierInfo?.tier).toBe('low');
     expect(t.app.state).toBe('idle');
+  });
+});
+
+describe('GpuApp simulation frames', () => {
+  /** What reached the queue, in order: `sim` or `draw`, by command buffer. */
+  function simulated(state: () => SimState = () => 'running') {
+    const log: string[] = [];
+    const record = vi.fn((_r: Res, _s: StepContext) => { log.push('sim'); });
+    const sim: SimOptions<Res> = { state, frameSeconds: () => 1 / 60, span: 'solver', record };
+    const frame = vi.fn(() => { log.push('draw'); });
+    return { log, record, sim, frame };
+  }
+
+  it('harness: one simulation frame per displayed frame, each in its own submit', async () => {
+    const s = simulated();
+    const t = setup({ sim: s.sim, frame: s.frame });
+    await t.app.start();
+    await t.app.run(3);
+    expect(s.log).toEqual(['sim', 'draw', 'sim', 'draw', 'sim', 'draw']);
+    expect(t.current().queue.submit).toHaveBeenCalledTimes(6);
+  });
+
+  it('paused: draws only, and stepOnce() runs exactly one', async () => {
+    const s = simulated(() => 'paused');
+    const t = setup({ sim: s.sim, frame: s.frame });
+    await t.app.start();
+    await t.app.run(2);
+    t.app.stepOnce();
+    await t.app.run(3);
+    expect(s.log).toEqual(['draw', 'draw', 'sim', 'draw', 'draw', 'draw']);
+  });
+
+  it('a single step waits while the sim is held', async () => {
+    let state: SimState = 'held';
+    const s = simulated(() => state);
+    const t = setup({ sim: s.sim, frame: s.frame });
+    await t.app.start();
+    t.app.stepOnce();
+    await t.app.run(2);
+    expect(s.record).not.toHaveBeenCalled();
+    state = 'paused';
+    await t.app.run(2);
+    expect(s.record).toHaveBeenCalledTimes(1);
+  });
+
+  /** The live loop on a fake canvas, with the test calling the animation frames. */
+  async function live(overrides: Partial<GpuAppOptions<Res>>) {
+    let next: FrameRequestCallback | null = null;
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { next = fn; return 1; });
+    vi.stubGlobal('cancelAnimationFrame', () => { next = null; });
+    vi.stubGlobal('GPUCanvasContext', class {});
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
+    const context = { configure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}) }) };
+    const canvas = { width: 800, height: 200, getContext: () => context } as unknown as HTMLCanvasElement;
+    const t = setup({ offscreen: null, canvas, ...overrides });
+    await t.app.start();
+    expect(t.app.state).toBe('running');
+    let now = 1000;
+    return {
+      ...t,
+      /** Animation frames at `hz`; `after(ms)` runs after each (what the GPU got done). */
+      async play(hz: number, seconds: number, after?: (now: number) => void) {
+        for (let i = 0; i < Math.round(hz * seconds); i++) {
+          const fn = next;
+          next = null;
+          fn?.(now += 1000 / hz);
+          after?.(now);
+          await Promise.resolve(); // let the GPU's "done" callbacks run
+        }
+      },
+    };
+  }
+
+  for (const hz of [30, 60, 120, 144]) {
+    it(`simulates one second per second on a ${hz} Hz display`, async () => {
+      const s = simulated();
+      const t = await live({ sim: s.sim, frame: s.frame });
+      await t.play(hz, 5);
+      expect(s.record.mock.calls.length / 60).toBeCloseTo(5, 0);
+      expect(Math.abs(s.record.mock.calls.length - 300)).toBeLessThanOrEqual(3);
+      expect(s.frame).toHaveBeenCalledTimes(hz * 5);
+    });
+  }
+
+  it('redrawMs: a fast display draws only what the sim changed', async () => {
+    const s = simulated();
+    const t = await live({ sim: s.sim, frame: s.frame, redrawMs: 15 });
+    await t.play(144, 5);
+    expect(s.frame.mock.calls.length).toBeLessThanOrEqual(s.record.mock.calls.length + 2);
+    expect(Math.abs(s.record.mock.calls.length - 300)).toBeLessThanOrEqual(3);
+  });
+
+  it('waits for a GPU that is behind instead of queueing more, and says so', async () => {
+    const s = simulated();
+    const t = await live({ sim: s.sim, frame: s.frame });
+    // 100 ms per displayed frame, however many are asked for.
+    const waiting: (() => void)[] = [];
+    let longest = 0;
+    t.current().queue.onSubmittedWorkDone = () => new Promise((resolve) => { waiting.push(resolve); });
+    let free = 0;
+    await t.play(60, 10, (now) => {
+      longest = Math.max(longest, waiting.length);
+      if (waiting.length > 0 && now >= free) {
+        waiting.shift()!();
+        free = now + 100;
+      }
+    });
+    expect(longest).toBeLessThanOrEqual(5);
+    expect(s.frame.mock.calls.length).toBeLessThan(120);
+    expect(t.app.clock.behind).toBe(true);
   });
 });

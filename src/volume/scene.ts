@@ -564,12 +564,12 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     mist.end();
 
     // 3. Opaque surfaces.
-    const tOpaque = a.timing('opaque');
+    const tOpaque = passTimestamps(a.timing('opaque'), true, true);
     const opaque = enc.beginRenderPass({
       label: 'yard opaque',
       colorAttachments: [{ view: s.hdr, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       depthStencilAttachment: { view: s.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
-      ...(tOpaque && { timestampWrites: { querySet: tOpaque.querySet, beginningOfPassWriteIndex: tOpaque.begin, endOfPassWriteIndex: tOpaque.end } }),
+      ...(tOpaque && { timestampWrites: tOpaque }),
     });
     const drawWith = (pass: GPURenderPassEncoder, name: PipeName, verts: number, instances = 1) => {
       if (verts <= 0 || instances <= 0) return;
@@ -597,11 +597,12 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       dispatch(march, 'mist_temporal', ceil(s.hw, 8), ceil(s.hh, 8));
     }
     march.end();
+    const tComp = passTimestamps(tVol, false, true);
     const comp = enc.beginRenderPass({
       label: 'yard composite',
       colorAttachments: [{ view: s.hdr, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: { view: s.depth, depthReadOnly: true },
-      ...(tVol && { timestampWrites: { querySet: tVol.querySet, endOfPassWriteIndex: tVol.end } }),
+      ...(tComp && { timestampWrites: tComp }),
     });
     if (u.march) {
       // The composite reads the history just written.
@@ -624,10 +625,11 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     const tPost = a.timing('post');
     const bloomOn = Boolean(s) && a.params.bloom > 0;
     const full = (view: GPUTextureView, name: PipeName, resolve: (b: number) => Res, first: boolean, blend = false) => {
+      const timestampWrites = passTimestamps(tPost, first, false);
       const pass = enc.beginRenderPass({
         label: `yard ${name}`,
         colorAttachments: [{ view, loadOp: blend ? 'load' : 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
-        ...(first && tPost && { timestampWrites: { querySet: tPost.querySet, beginningOfPassWriteIndex: tPost.begin } }),
+        ...(timestampWrites && { timestampWrites }),
       });
       pass.setPipeline(pipes[name] as GPURenderPipeline);
       pass.setBindGroup(0, group(name, resolve));
@@ -640,15 +642,11 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       for (let i = 1; i < mips.length; i++) full(mips[i]!, 'down', (b) => (b === 14 ? mips[i - 1]! : base(b)), false);
       for (let i = mips.length - 2; i >= 0; i--) full(mips[i]!, 'up', (b) => (b === 14 ? mips[i + 1]! : base(b)), false, true);
     }
+    const tOutput = passTimestamps(tPost, !bloomOn, true);
     const pass = enc.beginRenderPass({
       label: 'yard output',
       colorAttachments: [{ view: a.target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.03, g: 0.04, b: 0.06, a: 1 } }],
-      ...(tPost && {
-        timestampWrites: {
-          querySet: tPost.querySet, endOfPassWriteIndex: tPost.end,
-          ...(!bloomOn && { beginningOfPassWriteIndex: tPost.begin }),
-        },
-      }),
+      ...(tOutput && { timestampWrites: tOutput }),
     });
     if (s && vp.yard) {
       pass.setViewport(...vp.yard, 0, 1);

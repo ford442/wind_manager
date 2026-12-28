@@ -55,8 +55,11 @@ export interface SliceHarnessApi {
   applyPreset: (id: string) => Promise<void>;
   set: (patch: Partial<Params>) => Promise<void>;
   reset: () => Promise<void>;
-  /** Advance `frames` frames (fixed 1/60 s wall clock each), then wait for the GPU. */
-  run: (frames: number) => Promise<void>;
+  /**
+   * Advance `frames` simulation frames, then wait for the GPU. One is drawn
+   * per simulation frame, or per `perDraw` (default 1): the result is the same.
+   */
+  run: (frames: number, perDraw?: number) => Promise<void>;
   /** Raw readback of the current fields. */
   dump: () => Promise<Record<string, number[]>>;
   /** The solid mask, one word per cell (0 fluid); not part of `dump`. */
@@ -143,7 +146,7 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       hooks.resetSim();
       await settle();
     },
-    run: (frames) => app.run(frames, 1 / 60),
+    run: (frames, perDraw) => app.run(frames, 1 / 60, perDraw),
     async dump() {
       const r = res();
       const f = r.sim.getFields();

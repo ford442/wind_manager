@@ -6,10 +6,15 @@ import {
   benchmarkVerdict, median,
   type AdapterCaps, type BenchmarkResult, type FeatureLevel, type Tier, type TierNeeds,
 } from './tiers';
-import { readTierSettings, recalledBenchmark, rememberBenchmark, saveTierChoice } from './tierSettings';
+import {
+  readScaleChoice, readTierSettings, recalledBenchmark, rememberBenchmark, saveScaleChoice, saveTierChoice,
+  type ScaleChoice,
+} from './tierSettings';
 import { canvasToneMapping, configureWebGPUCanvas, getWebGPUContext } from './canvas';
-import { setupCanvasResize } from './canvasSize';
-import { GpuProfiler, type PassTiming } from './profiler';
+import { createCanvasSizer, type CanvasSizer } from './canvasSize';
+import { FrameClock } from './frameClock';
+import { GpuProfiler, spanPart, type PassTiming, type SpanTimes } from './profiler';
+import { RenderScaleGovernor, type FrameCost } from './renderScale';
 import { textureToPngDataUrl } from './readback';
 
 /**
@@ -17,9 +22,9 @@ import { textureToPngDataUrl } from './readback';
  *
  * The slice (`src/main.ts`) and the yard volume (`src/volume/main.ts`) each
  * build one `GpuApp` and supply what is theirs: the limits they need, a
- * `build` that creates every GPU resource from the app's CPU-side state, and a
- * `frame` that records one frame into the encoder it is given. Everything else
- * lives here:
+ * `build` that creates every GPU resource from the app's CPU-side state, a
+ * `sim.record` that records one simulation frame and a `frame` that draws the
+ * result, each into the encoder it is given. Everything else lives here:
  *
  * - **Device**: adapter + device with explicit limits. With `tiers`, the best
  *   quality tier the adapter allows (src/gpu/tiers.ts): the app's `apply`
@@ -43,8 +48,18 @@ import { textureToPngDataUrl } from './readback';
  *   texture that `snapshot()` can read back.
  * - **Profiling**: a `GpuProfiler` with the app's named spans when the
  *   adapter has `timestamp-query`.
- * - **Frame loop**: `requestAnimationFrame`, stopped while the tab is hidden;
- *   in harness mode frames run only through `run(frames)`.
+ * - **Frame loop**: `requestAnimationFrame`, stopped while the tab is hidden.
+ *   Each displayed frame runs the simulation frames that are due
+ *   (src/gpu/frameClock.ts), so sim speed does not depend on the display. In
+ *   harness mode frames run only through `run(frames)`, one simulation frame
+ *   each. The loop skips a refresh while the GPU is behind.
+ * - **Submits**: every simulation frame is its own command buffer, submitted
+ *   before the next is recorded, and drawing is one more. Queue writes and
+ *   submits run in order, so each may `writeBuffer` its uniforms: two
+ *   simulation frames in one command buffer would both read the second's.
+ * - **Resolution**: the canvas follows its element's device pixels
+ *   (src/gpu/canvasSize.ts) times a render scale, which a governor lowers
+ *   while the GPU is over budget (src/gpu/renderScale.ts).
  */
 
 export type GpuAppState =
@@ -61,21 +76,49 @@ export type GpuAppState =
   /** No device (unsupported, limits not met, or recovery gave up); `restart()` retries. */
   | 'failed';
 
+/** One displayed frame. */
 export interface FrameContext {
   enc: GPUCommandEncoder;
   /** This frame's color target. */
   view: GPUTextureView;
   width: number;
   height: number;
-  /** Seconds since the previous frame (clamped to 50 ms), or the harness step. */
+  /** Seconds since the previous displayed frame (clamped to 50 ms), or the harness step. */
   dt: number;
+  /** Simulation frames that ran since the previous displayed frame. */
+  steps: number;
   /** Timestamp slots for a profiler span in a sampled frame, else undefined. */
   timing: (span: string) => PassTiming | undefined;
+}
+
+/** One simulation frame. */
+export interface StepContext {
+  enc: GPUCommandEncoder;
+  /** Size of the target the next displayed frame draws to. */
+  width: number;
+  height: number;
+  /** This frame's part of the sim's profiler span ({@link SimOptions.span}), in a sampled frame. */
+  timing: PassTiming | undefined;
   /**
-   * A startup benchmark frame (before `onReady`): step and draw as usual, but
-   * skip what records the run (replay, instruments); the app resets after.
+   * A startup benchmark frame (before `onReady`): step as usual, but skip what
+   * records the run (replay, instruments); the app resets after.
    */
   benchmark: boolean;
+}
+
+/** `held`: not paused, but it cannot step now (it waits for something it needs). */
+export type SimState = 'running' | 'paused' | 'held';
+
+export interface SimOptions<R> {
+  state: () => SimState;
+  /** Sim time one simulation frame covers (s): `dt × substeps`. */
+  frameSeconds: () => number;
+  /** Record one simulation frame into `s.enc`; the app submits it before anything else. */
+  record: (resources: R, s: StepContext) => void;
+  /** The profiler span of `record`. */
+  span: string;
+  /** Before a tier's benchmark: put the sim in the state of a run under way (t = 0 is unusually cheap). */
+  prepareBenchmark?: (resources: R) => void;
 }
 
 /** Quality tiers of a page (src/gpu/tiers.ts). */
@@ -141,14 +184,28 @@ export interface GpuAppOptions<R> {
   requestDevice?: (req: TierRequest | null) => Promise<GpuContext | TieredGpuContext>;
   /** Profiler span names (timestamp pairs). */
   spans?: readonly string[];
+  /** The spans whose cost follows the number of pixels drawn (for the render scale). */
+  pixelSpans?: readonly string[];
+  /** The simulation; without it only `frame` runs. */
+  sim?: SimOptions<R>;
   /** Create every GPU resource on `gpu.device`. Called at start and after each recovery. */
   build: (gpu: GpuContext, format: GPUTextureFormat) => Promise<R>;
   /** Release `build`'s resources (the device may already be lost). */
   destroy?: (resources: R) => void;
   /** After `build`: reset the sim, sync the UI. `recovered` is true after a device loss. */
   onReady?: (resources: R, gpu: GpuContext, recovered: boolean) => void;
-  /** Record one frame into `f.enc`; the app submits it. */
+  /** Draw one displayed frame into `f.enc`; the app submits it. */
   frame: (resources: R, f: FrameContext) => void;
+  /**
+   * What `frame` draws only changes with the simulation: between two
+   * simulation frames (a fast display, slow motion, pause) redraw at most this
+   * often (ms). Default: draw at every display refresh.
+   */
+  redrawMs?: number;
+  /** The render scale changed (a second canvas follows `renderScale` too). */
+  onRenderScale?: () => void;
+  /** True while the canvas must keep its size (a recording). */
+  holdRenderScale?: () => boolean;
   /** After each looped frame is submitted (HUD, periodic readbacks). */
   afterFrame?: (resources: R, stats: FrameStats) => void;
   /**
@@ -180,6 +237,15 @@ const LOSS_WINDOW_MS = 30_000;
 const BENCH_WARM = 3;
 const BENCH_FRAMES = 8;
 
+/**
+ * The loop waits while two or more displayed frames are unfinished on the GPU
+ * and the oldest was submitted longer ago than this (ms). Browsers do not
+ * reliably slow `requestAnimationFrame` down for a busy WebGPU queue; without
+ * the wait, frames would pile up there (input lags, and the clock and the
+ * render scale would take a drowning GPU for an idle one).
+ */
+const GPU_LAG_MS = 50;
+
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -199,18 +265,30 @@ export class GpuApp<R> {
   extendedRange = false;
   /** The current quality tier and how it was chosen (null without `tiers` or before the first device). */
   tierInfo: TierInfo | null = null;
+  /** Runs the sim at real time × `clock.speed`. */
+  readonly clock = new FrameClock();
+  /** 'auto': the governor picks; a number: fixed. */
+  scaleChoice: ScaleChoice = 'auto';
 
   private readonly opts: GpuAppOptions<R>;
+  private readonly governor = new RenderScaleGovernor();
   private context: GPUCanvasContext | null = null;
   private offscreen: GPUTexture | null = null;
   private looping = false;
   private raf = 0;
-  private last = 0;
+  /** Timestamps (ms) of the last animation frame and the last one drawn; null: none since the loop started. */
+  private last: number | null = null;
+  private drawn: number | null = null;
+  /** When each displayed frame the GPU has not finished was submitted (ms), oldest first. */
+  private unfinished: number[] = [];
+  /** Single steps asked for while paused. */
+  private stepsAsked = 0;
+  private samplesSeen = 0;
   private fpsStart = 0;
   private fpsFrames = 0;
   private busy = false;
   private disposed = false;
-  private cleanupResize: (() => void) | null = null;
+  private sizer: CanvasSizer | null = null;
   private readyWaiters: (() => void)[] = [];
   private losses: number[] = [];
 
@@ -234,6 +312,26 @@ export class GpuApp<R> {
     return this.opts.canvas.height;
   }
 
+  /** Share of the canvas's own resolution (per axis) that is drawn. */
+  get renderScale(): number {
+    if (this.harness) return 1;
+    return this.scaleChoice === 'auto' ? this.governor.scale : this.scaleChoice;
+  }
+
+  /** Fix the render scale, or leave it to the governor; remembered per page. */
+  setRenderScale(choice: ScaleChoice): void {
+    if (choice === this.scaleChoice) return;
+    this.scaleChoice = choice;
+    if (this.opts.tiers) saveScaleChoice(this.opts.tiers.page, choice);
+    this.governor.reset();
+    this.scaleChanged();
+  }
+
+  /** Run one simulation frame at the next displayed frame (while paused). */
+  stepOnce(): void {
+    this.stepsAsked++;
+  }
+
   /** Acquire the first device and start. Failures land in state 'failed', not a throw. */
   async start(): Promise<void> {
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -247,11 +345,14 @@ export class GpuApp<R> {
       if (!this.opts.offscreen) {
         this.context = getWebGPUContext(this.opts.canvas);
         this.format = this.opts.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat();
+        if (this.opts.tiers) this.scaleChoice = readScaleChoice(this.opts.tiers.page);
         if (this.opts.container) {
-          this.cleanupResize = setupCanvasResize({
+          this.sizer = createCanvasSizer({
             container: this.opts.container,
-            canvases: [this.opts.canvas],
-            onResize: () => this.configureCanvas(),
+            canvas: this.opts.canvas,
+            scale: () => this.renderScale,
+            maxTexture: () => this.gpu?.device.limits.maxTextureDimension2D,
+            onLayout: () => this.governor.reset(),
           });
         }
       }
@@ -296,12 +397,20 @@ export class GpuApp<R> {
     return this.whenGeneration(next);
   }
 
-  /** Harness: record and submit `frames` frames of `dt` seconds, then wait for the GPU. */
-  async run(frames: number, dt = 1 / 60): Promise<void> {
-    for (let i = 0; i < frames; i++) {
+  /**
+   * Harness: run `frames` simulation frames, `perDraw` for each displayed
+   * frame (as a slow display would), then wait for the GPU. While paused, only draw.
+   */
+  async run(frames: number, dt = 1 / 60, perDraw = 1): Promise<void> {
+    for (let done = 0, sinceWait = 0; done < frames; done += perDraw) {
       if (!this.resources || !this.gpu) return;
-      this.renderFrame(dt);
-      if (i % 8 === 7) await this.gpu.device.queue.onSubmittedWorkDone();
+      const steps = Math.min(perDraw, frames - done);
+      this.renderFrame(steps * this.stepsDue(null), dt);
+      sinceWait += steps;
+      if (sinceWait >= 8) {
+        await this.gpu.device.queue.onSubmittedWorkDone();
+        sinceWait = 0;
+      }
     }
     await this.gpu?.device.queue.onSubmittedWorkDone();
   }
@@ -316,7 +425,7 @@ export class GpuApp<R> {
   dispose(): void {
     this.disposed = true;
     this.stopLoop();
-    this.cleanupResize?.();
+    this.sizer?.dispose();
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.releaseResources();
     this.gpu?.device.destroy();
@@ -364,11 +473,18 @@ export class GpuApp<R> {
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
     } else {
+      // This device's texture limit may differ from the last one's.
+      this.sizer?.invalidate();
+      this.sizer?.apply();
       this.configureCanvas();
     }
     if (gpu.timestampQuery && this.opts.spans?.length) {
       this.profiler = new GpuProfiler(device, this.opts.spans);
     }
+    this.unfinished = [];
+    this.samplesSeen = 0;
+    this.stepsAsked = 0;
+    this.governor.reset();
     let resources: R;
     try {
       if (this.tierInfo) this.opts.tiers?.apply(this.tierInfo.tier);
@@ -488,11 +604,13 @@ export class GpuApp<R> {
     const profiler = gpu.timestampQuery && spans.length ? new GpuProfiler(gpu.device, spans, 1) : null;
     const gpuMs: number[] = [];
     const wallMs: number[] = [];
+    const steps = this.opts.sim ? 1 : 0;
+    this.opts.sim?.prepareBenchmark?.(r);
     try {
       for (let i = 0; i < BENCH_WARM + BENCH_FRAMES && this.gpu === gpu; i++) {
         if (profiler) profiler.latest = null;
         const t0 = performance.now();
-        this.encodeFrame(gpu, r, 1 / 60, profiler, true);
+        this.encodeFrame(gpu, r, steps, 1 / 60, profiler, true);
         await gpu.device.queue.onSubmittedWorkDone();
         const wall = performance.now() - t0;
         await profiler?.settle();
@@ -598,56 +716,142 @@ export class GpuApp<R> {
 
   // --- frames ------------------------------------------------------------------
 
-  private renderFrame(dt: number): void {
+  /**
+   * Simulation frames for a displayed frame `elapsed` seconds after the last
+   * one; null (harness): one per displayed frame.
+   */
+  private stepsDue(elapsed: number | null): number {
+    const sim = this.opts.sim;
+    if (!sim) return 0;
+    const state = sim.state();
+    if (state === 'running') {
+      this.stepsAsked = 0;
+      return elapsed === null ? 1 : this.clock.advance(elapsed, sim.frameSeconds());
+    }
+    this.clock.rest();
+    if (state === 'held' || this.stepsAsked === 0) return 0;
+    this.stepsAsked--;
+    return 1;
+  }
+
+  private renderFrame(steps: number, dt: number): void {
     const gpu = this.gpu;
     const r = this.resources;
     if (!gpu || !r) return;
-    if (this.encodeFrame(gpu, r, dt, this.profiler, false)) this.opts.afterSubmit?.(r);
+    if (this.encodeFrame(gpu, r, steps, dt, this.profiler, false)) this.opts.afterSubmit?.(r);
   }
 
-  /** Record and submit one frame; false when there is no target. */
-  private encodeFrame(gpu: GpuContext, r: R, dt: number, profiler: GpuProfiler | null, benchmark: boolean): boolean {
+  /** Record and submit `steps` simulation frames and one displayed frame; false when there is no target. */
+  private encodeFrame(
+    gpu: GpuContext, r: R, steps: number, dt: number, profiler: GpuProfiler | null, benchmark: boolean,
+  ): boolean {
     const target = this.offscreen ?? this.context?.getCurrentTexture();
     if (!target) return false;
-    const enc = gpu.device.createCommandEncoder({ label: `${this.opts.label} frame` });
-    profiler?.beginFrame();
+    const { device } = gpu;
+    const { width, height } = this;
+    const sim = this.opts.sim;
+    profiler?.beginFrame(steps, steps > 0 || sim?.state() !== 'running');
+    if (sim) {
+      for (let i = 0; i < steps; i++) {
+        const enc = device.createCommandEncoder({ label: `${this.opts.label} simulation frame` });
+        const timing = spanPart(profiler?.span(sim.span), i === 0, i === steps - 1);
+        sim.record(r, { enc, width, height, timing, benchmark });
+        device.queue.submit([enc.finish()]);
+      }
+    }
+    const enc = device.createCommandEncoder({ label: `${this.opts.label} frame` });
     this.opts.frame(r, {
-      enc,
-      view: target.createView(),
-      width: this.width,
-      height: this.height,
-      dt,
-      timing: (span) => profiler?.span(span),
-      benchmark,
+      enc, view: target.createView(), width, height, dt, steps, timing: (span) => profiler?.span(span),
     });
     profiler?.endFrame(enc);
-    gpu.device.queue.submit([enc.finish()]);
+    device.queue.submit([enc.finish()]);
     profiler?.poll();
     return true;
   }
 
-  private readonly tick = (): void => {
+  /** `now`: the animation frame's vsync timestamp (ms), steadier than the time this callback runs. */
+  private readonly tick = (now: number): void => {
     if (!this.looping) return;
-    const now = performance.now();
-    const elapsed = now - this.last;
+    if (this.unfinished.length >= 2 && now - this.unfinished[0]! > GPU_LAG_MS) {
+      // Not a frame: the time counts toward the next one.
+      this.raf = requestAnimationFrame(this.tick);
+      return;
+    }
+    const elapsed = this.last === null ? 0 : Math.max(0, now - this.last);
     this.last = now;
-    this.stats.frameMs = this.stats.frameMs * 0.9 + elapsed * 0.1;
-    this.renderFrame(Math.min(0.05, elapsed / 1000));
-    this.fpsFrames++;
+    if (elapsed > 0) this.stats.frameMs = this.stats.frameMs * 0.9 + elapsed * 0.1;
+    const steps = this.stepsDue(elapsed / 1000);
+    const sinceDrawn = this.drawn === null ? Infinity : now - this.drawn;
+    if (steps > 0 || sinceDrawn >= (this.opts.redrawMs ?? 0)) {
+      this.drawn = now;
+      // Resizing clears the canvas, so it comes before drawing, never after.
+      this.sizer?.apply();
+      this.renderFrame(steps, Math.min(0.05, Number.isFinite(sinceDrawn) ? sinceDrawn / 1000 : 0));
+      this.trackSubmit(now);
+      this.fpsFrames++;
+      if (this.resources) this.opts.afterFrame?.(this.resources, this.stats);
+    }
     if (now - this.fpsStart > 500) {
       this.stats.fps = (this.fpsFrames * 1000) / (now - this.fpsStart);
       this.fpsFrames = 0;
       this.fpsStart = now;
     }
-    if (this.resources) this.opts.afterFrame?.(this.resources, this.stats);
+    if (elapsed > 0) this.governScale(elapsed);
     if (this.looping) this.raf = requestAnimationFrame(this.tick);
   };
+
+  private trackSubmit(now: number): void {
+    const queued = this.unfinished; // a new device starts a new list
+    queued.push(now);
+    const done = () => { queued.shift(); };
+    this.gpu?.device.queue.onSubmittedWorkDone().then(done, done);
+  }
+
+  /** Let the governor see this frame: a new profiler sample or, without timestamps, the frame's interval. */
+  private governScale(elapsedMs: number): void {
+    if (this.scaleChoice !== 'auto' || this.opts.holdRenderScale?.()) return;
+    const p = this.profiler;
+    let changed: boolean;
+    // Some drivers report only zeros: then the interval has to do.
+    if (p && (!p.latest || Object.values(p.latest).some((ms) => ms > 0))) {
+      if (!p.latest || p.samples === this.samplesSeen) return;
+      this.samplesSeen = p.samples;
+      changed = this.governor.sample(this.frameCost(p.latest, p.latestSteps));
+    } else {
+      changed = this.governor.frame(elapsedMs);
+    }
+    if (changed) this.scaleChanged();
+  }
+
+  /**
+   * A sampled frame's cost at 60 fps. A slower display runs several simulation
+   * frames per displayed frame; counting them all would blame the resolution
+   * for work that goes away once frames are fast again.
+   */
+  private frameCost(spans: SpanTimes, steps: number): FrameCost {
+    const sim = this.opts.sim;
+    const pixel = this.opts.pixelSpans ?? [];
+    const cost: FrameCost = { pixelMs: 0, otherMs: 0 };
+    for (const [name, ms] of Object.entries(spans)) {
+      if (pixel.includes(name)) cost.pixelMs += ms;
+      else if (sim && name === sim.span) cost.otherMs += (ms / Math.max(1, steps)) * (this.clock.speed / (60 * sim.frameSeconds()));
+      else cost.otherMs += ms;
+    }
+    return cost;
+  }
+
+  private scaleChanged(): void {
+    this.sizer?.invalidate();
+    this.opts.onRenderScale?.();
+  }
 
   private startLoop(): void {
     if (this.looping || this.opts.offscreen || document.hidden || !this.resources) return;
     if (this.state !== 'idle') return;
     this.looping = true;
-    this.last = this.fpsStart = performance.now();
+    this.last = this.drawn = null;
+    this.clock.rest();
+    this.fpsStart = performance.now();
     this.fpsFrames = 0;
     this.raf = requestAnimationFrame(this.tick);
     this.setState('running', '');

@@ -9,7 +9,7 @@ import {
 import { UniformWriter } from '../sim/uniformWriter';
 import { blendedColorTarget, opaqueColorTarget, renderPipeline } from './webgpu';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
-import type { PassTiming } from '../gpu/profiler';
+import { passTimestamps, type PassTiming } from '../gpu/profiler';
 
 import { sliceRenderModule } from '../shaders/modules';
 import { viewPrefs } from '../ui/viewPrefs';
@@ -235,6 +235,7 @@ export async function createRenderer(
       });
       device.queue.writeBuffer(emitterBuf, 0, emitVis.buffer);
 
+      const timestampWrites = passTimestamps(timing, true, true);
       const pass = enc.beginRenderPass({
         colorAttachments: [{
           view,
@@ -242,7 +243,7 @@ export async function createRenderer(
           storeOp: 'store',
           clearValue: { r: 0.03, g: 0.04, b: 0.06, a: 1 },
         }],
-        ...(timing && { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.begin, endOfPassWriteIndex: timing.end } }),
+        ...(timestampWrites && { timestampWrites }),
       });
 
       pass.setPipeline(overlayPipe);

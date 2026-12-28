@@ -21,7 +21,7 @@ export function getWebGPUContext(canvas: HTMLCanvasElement): GPUCanvasContext {
  *   shows up to the display's headroom. A browser without the option ignores
  *   it and clamps as `standard` does; {@link canvasToneMapping} reports which.
  *
- * Call again after a resize.
+ * A resized canvas keeps its configuration; a new device needs another call.
  */
 export function configureWebGPUCanvas(
   context: GPUCanvasContext,

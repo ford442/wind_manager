@@ -1,4 +1,4 @@
-import { compileShaderModule, withValidationScope } from '../gpu/shader';
+import { PipelineValidationError, compileShaderModule } from '../gpu/shader';
 import type { ShaderModuleSpec } from '../shaders/modules';
 
 /** Workgroup counts for one dispatch (missing axes are 1). */
@@ -37,9 +37,9 @@ type Compiled<P extends PassMap> = {
 };
 
 /**
- * Compile the modules the passes use (each once, concurrently) and create
- * one pipeline per pass inside a validation scope, so a bad shader or layout
- * fails here with file:line errors rather than mid-frame.
+ * Compile the modules the passes use (each once, concurrently), then one
+ * pipeline per pass, also concurrently and without blocking the page. A bad
+ * shader or layout fails here with file:line errors rather than mid-frame.
  */
 export async function compilePasses<P extends PassMap>(
   device: GPUDevice,
@@ -58,18 +58,21 @@ export async function compilePasses<P extends PassMap>(
       [...specs.values()].map(async (s) => [s.name, await compileShaderModule(device, s.name, s.parts)] as const),
     ),
   );
-  return withValidationScope(device, label, () => {
-    const out: Record<string, CompiledPass<object, unknown>> = {};
-    for (const [key, p] of Object.entries(passes) as [string, ComputePass<object, unknown>][]) {
-      const pipeline = device.createComputePipeline({
-        label: p.name,
-        layout: 'auto',
-        compute: { module: modules.get(p.module.name)!, entryPoint: p.entry },
-      });
-      out[key] = { ...p, pipeline };
-    }
-    return out as Compiled<P>;
-  });
+  const compiled = await Promise.all(
+    (Object.entries(passes) as [string, ComputePass<object, unknown>][]).map(async ([key, p]) => {
+      try {
+        const pipeline = await device.createComputePipelineAsync({
+          label: p.name,
+          layout: 'auto',
+          compute: { module: modules.get(p.module.name)!, entryPoint: p.entry },
+        });
+        return [key, { ...p, pipeline }] as const;
+      } catch (e) {
+        throw new PipelineValidationError(`${label}: ${p.name}`, e instanceof Error ? e.message : String(e));
+      }
+    }),
+  );
+  return Object.fromEntries(compiled) as Compiled<P>;
 }
 
 /**

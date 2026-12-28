@@ -1,5 +1,6 @@
 import { isTier, type GpuProfile, type Tier } from './tiers';
 import { profileFromName } from './device';
+import { RENDER_SCALES } from './renderScale';
 
 /**
  * Where a page's quality tier comes from, besides the adapter:
@@ -76,13 +77,20 @@ export function saveTierChoice(page: string, choice: Tier | 'auto'): void {
   } catch { /* unavailable */ }
 }
 
+/**
+ * What the startup benchmark measures. Raise it when that changes: results of
+ * another version are ignored, and the benchmark runs again.
+ * 1 (not stored): from t = 0, with hardly any drops. 2: with as many as a run holds.
+ */
+const BENCHMARK_VERSION = 2;
+
 /** The tier a previous benchmark settled on for this adapter, or null. */
 export function recalledBenchmark(page: string, adapter: string): Tier | null {
   try {
     const raw = storage()?.getItem(storageKey(page, 'bench'));
     if (!raw) return null;
-    const v = JSON.parse(raw) as { adapter?: unknown; tier?: unknown };
-    return v.adapter === adapter && isTier(v.tier) ? v.tier : null;
+    const v = JSON.parse(raw) as { version?: unknown; adapter?: unknown; tier?: unknown };
+    return v.version === BENCHMARK_VERSION && v.adapter === adapter && isTier(v.tier) ? v.tier : null;
   } catch {
     return null;
   }
@@ -90,6 +98,28 @@ export function recalledBenchmark(page: string, adapter: string): Tier | null {
 
 export function rememberBenchmark(page: string, adapter: string, tier: Tier): void {
   try {
-    storage()?.setItem(storageKey(page, 'bench'), JSON.stringify({ adapter, tier }));
+    storage()?.setItem(storageKey(page, 'bench'), JSON.stringify({ version: BENCHMARK_VERSION, adapter, tier }));
+  } catch { /* unavailable */ }
+}
+
+/** The panel's render scale: 'auto' (src/gpu/renderScale.ts), or fixed. */
+export type ScaleChoice = 'auto' | number;
+
+export function parseScaleChoice(raw: unknown): ScaleChoice {
+  const v = Number(raw);
+  return RENDER_SCALES.some((s) => s === v) ? v : 'auto';
+}
+
+export function readScaleChoice(page: string): ScaleChoice {
+  try {
+    return parseScaleChoice(storage()?.getItem(storageKey(page, 'scale')));
+  } catch {
+    return 'auto';
+  }
+}
+
+export function saveScaleChoice(page: string, choice: ScaleChoice): void {
+  try {
+    storage()?.setItem(storageKey(page, 'scale'), String(choice));
   } catch { /* unavailable */ }
 }

@@ -1,5 +1,5 @@
 import { volumeGrid, volumeQAmb, volumeSpacing, type VolumeParams } from './params';
-import { cellCount, type VolumeGrid, VOL_BYTES } from './grid';
+import { cellCount, type VolumeGrid, VOLUME_DOMAIN, VOL_BYTES } from './grid';
 import { volPressureHierarchy } from './pressure';
 import { countSolid } from './voxelize';
 import {
@@ -9,6 +9,7 @@ import {
 import { volumeCellData, volumeCellDataKey, volumeCellGrid, type VolCrown } from './cellData';
 import { volumeGround, type VolumeGround } from './terrain';
 import { windField, windVector } from '../physics/wind';
+import { spreadPoint } from '../sim/droplets';
 
 export interface VolPressureLevel {
   nx: number;
@@ -20,6 +21,9 @@ export interface VolPressureLevel {
   graph: GPUBuffer;
   uniform: GPUBuffer;
 }
+
+/** How long a sprayed parcel stays in the air, roughly (s): the default run settles near this many seconds of spray. */
+const FLIGHT_SECONDS = 2;
 
 /**
  * GPU buffers of the yard volume. Sizes are exactly the rows of
@@ -70,6 +74,8 @@ export interface VolumeFields {
   dropCounter: GPUBuffer;
   /** Zero every field to ambient; the mask is left as it is. */
   reset: (queue: GPUQueue, p: VolumeParams) => void;
+  /** As many parcels as a run of `p` keeps in the air, spread over the yard (startup benchmark). */
+  fillDrops: (queue: GPUQueue, p: VolumeParams) => void;
   /**
    * Adopt `mask` (already in `solid` on the GPU: the voxelizer wrote it, or
    * pass `upload`) and rebuild the pressure graphs around it.
@@ -149,6 +155,18 @@ export function createVolumeFields(
     drops: mk('vol droplets', p.maxDroplets * VOL_BYTES.droplet),
     dropCounter: mk('vol drop counter', 4),
     reset,
+    fillDrops(queue, params) {
+      const rate = params.emitters.reduce((sum, em) => sum + (em.type === 'water' ? em.rate : 0), 0);
+      const count = Math.min(params.maxDroplets, Math.ceil(rate * params.parcelScale * FLIGHT_SECONDS));
+      const words = VOL_BYTES.droplet / 4;
+      const data = new Float32Array(params.maxDroplets * words);
+      for (let i = 0; i < count; i++) {
+        const [x, y, z] = spreadPoint(i);
+        // Droplet (dim3.wgsl): pos, radius, vel, mult.
+        data.set([x * VOLUME_DOMAIN.w, y * VOLUME_DOMAIN.h, z * VOLUME_DOMAIN.d, 3e-4, 0, -2, 0, 1], i * words);
+      }
+      queue.writeBuffer(f.drops, 0, data);
+    },
     setMask,
     sync,
     destroy: () => { for (const b of all) b.destroy(); },

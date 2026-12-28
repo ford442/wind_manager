@@ -232,7 +232,9 @@
             <button id="load-preset">Load</button>
             <button id="reset">Reset</button>
             <button id="pause">Pause</button>
+            <button id="sim-step" title="Pause and advance one simulation frame">Step</button>
           </div>
+          <label class="row" title="Simulated time against real time. The result is the same at every speed.">Speed <select id="sim-speed"></select></label>
           <label class="row">Latent heat <input type="checkbox" id="latent" checked></label>
           <label class="row">Solid houses / trunks / fence <input type="checkbox" id="solids" checked></label>
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
@@ -244,6 +246,7 @@
           <label class="row">Terrain rise <input type="range" id="terrain-rise" min="0.25" max="3" step="0.25"><span class="val" id="terrain-rise-v"></span></label>
           <label class="row" title="Grids, droplet pool and render quality for this GPU. Auto picks from the GPU's limits and a short benchmark at start.">Quality tier <select id="tier-select"></select></label>
           <div class="hint" id="tier-status">—</div>
+          <label class="row" title="Share of the display's resolution to draw. Auto lowers it while the GPU needs more than a 60 fps frame. The simulation is not affected.">Resolution <select id="render-scale"></select></label>
         </div>
         <div class="panel">
           <h2>Extended physics</h2>

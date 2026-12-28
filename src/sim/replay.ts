@@ -11,7 +11,7 @@
  * `{ emitters: { $i: { 0: { x } } } }`, not the whole emitter list).
  *
  * Events are keyed by sim frame, not time: the sim advances a fixed `dt ×
- * substeps` per frame, so frame k of the replay is frame k of the original
+ * substeps` per sim frame, so frame k of the replay is frame k of the original
  * whatever the frame rate of either machine.
  */
 

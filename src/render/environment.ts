@@ -14,13 +14,17 @@ import { environmentModule } from '../shaders/modules';
  * Stylized backyard (sky, ground, grass, trees, houses, clouds, mist) drawn in
  * WebGPU from the sim's velocity buffer. Nothing is read back to the CPU.
  *
- * Per frame, recorded into the caller's encoder after the sim step:
- * - {@link EnvironmentRenderer.update}: writes the 192-byte `EnvParams` uniform
- *   (once per frame, before submit) and records `env_update`, which advances the
- *   stateful sway filters (blade angles, tree trunk/foliage lag, flags, cloud
- *   drift) in a small GPU state buffer.
+ * - {@link EnvironmentRenderer.step}, per simulation frame, into its encoder
+ *   after the sim step: records `env_update`, which advances the stateful sway
+ *   filters (blade angles, tree trunk/foliage lag, flags, cloud drift) in a
+ *   small GPU state buffer.
+ * - {@link EnvironmentRenderer.prepare}, per displayed frame: the uniform for
+ *   the current toggles and canvas size.
  * - {@link EnvironmentRenderer.draw}: issues the backdrop / shape / stroke draws
  *   inside the field render pass. Vertex shaders sample `vel` themselves.
+ *
+ * `step` and `prepare` both write the 192-byte `EnvParams` uniform, so they
+ * must go into different submits (GpuApp submits every simulation frame).
  *
  * Houses and trunks are drawn from the solid boxes the sim rasterized
  * (`Fields.solids`), re-uploaded whenever the mask is rewritten, so a drawn
@@ -30,18 +34,18 @@ import { environmentModule } from '../shaders/modules';
  * ones mirrored here must stay in sync with it.
  */
 export interface EnvironmentRenderer {
-  update: (
-    enc: GPUCommandEncoder,
-    p: Params,
-    f: Fields,
-    simTime: number,
-    dt: number,
-    canvasW: number,
-    canvasH: number,
-  ) => void;
+  /** Advance sway and drift by `dt` seconds of sim time. */
+  step: (enc: GPUCommandEncoder, p: Params, f: Fields, v: EnvView, dt: number) => void;
+  prepare: (p: Params, f: Fields, v: EnvView) => void;
   draw: (pass: GPURenderPassEncoder, p: Params) => void;
   /** Zero sway / drift state (e.g. on sim reset). */
   reset: () => void;
+}
+
+export interface EnvView {
+  simTime: number;
+  canvasW: number;
+  canvasH: number;
 }
 
 /** Mirrors of environment.wgsl constants. */
@@ -307,47 +311,52 @@ export async function createEnvironmentRenderer(
   }
   reset();
 
+  /** Consumed by the next submit only. */
+  function writeUniform(p: Params, f: Fields, v: EnvView, dt: number): void {
+    syncSolids(f);
+    const stiffness = Math.max(0.02, Math.min(0.98, p.grassStiffness));
+    writer.u32(L.nx, p.nx);
+    writer.u32(L.ny, p.ny);
+    writer.f32(L.h, cellSize(p));
+    writer.u32(L.nBlades, bladeCount(p));
+    writer.f32(L.domainW, p.domainW);
+    writer.f32(L.domainH, p.domainH);
+    writer.f32(L.canvasW, v.canvasW);
+    writer.f32(L.canvasH, v.canvasH);
+    writer.f32(L.simTime, v.simTime);
+    writer.f32(L.dt, dt);
+    writer.f32(L.skyAlpha, p.overlay === 0 ? 0.72 : 0.38);
+    writer.u32(L.flags, envFlags(p));
+    writer.f32(L.grassResp, (1 - stiffness) * 14);
+    writer.f32(L.rhAmb, p.rhAmb / 100);
+    let water = 0;
+    for (const em of p.emitters) {
+      if (em.type !== 'water' || water >= MAX_EMITTERS) continue;
+      writer.f32(L.water + water * 16, em.x);
+      writer.f32(L.water + water * 16 + 4, em.y);
+      water++;
+    }
+    writer.u32(L.waterCount, water);
+    device.queue.writeBuffer(uniform, 0, writer.buffer);
+  }
+
   return {
     reset,
 
-    update(enc, p, f, simTime, dt, canvasW, canvasH) {
+    step(enc, p, f, v, dt) {
+      if (!envOverlayActive(p)) return;
+      writeUniform(p, f, v, dt);
+      const pass = enc.beginComputePass({ label: 'env_update' });
+      pass.setPipeline(pipes.update);
+      pass.setBindGroup(0, computeGroup(f));
+      pass.dispatchWorkgroups(workgroups1d(OBJ_THREADS + bladeCount(p), 64));
+      pass.end();
+    },
+
+    prepare(p, f, v) {
       frameGroup = null;
       if (!p.stylizedView) return;
-      syncSolids(f);
-      const nBlades = bladeCount(p);
-      const stiffness = Math.max(0.02, Math.min(0.98, p.grassStiffness));
-      writer.u32(L.nx, p.nx);
-      writer.u32(L.ny, p.ny);
-      writer.f32(L.h, cellSize(p));
-      writer.u32(L.nBlades, nBlades);
-      writer.f32(L.domainW, p.domainW);
-      writer.f32(L.domainH, p.domainH);
-      writer.f32(L.canvasW, canvasW);
-      writer.f32(L.canvasH, canvasH);
-      writer.f32(L.simTime, simTime);
-      writer.f32(L.dt, dt);
-      writer.f32(L.skyAlpha, p.overlay === 0 ? 0.72 : 0.38);
-      writer.u32(L.flags, envFlags(p));
-      writer.f32(L.grassResp, (1 - stiffness) * 14);
-      writer.f32(L.rhAmb, p.rhAmb / 100);
-      let water = 0;
-      for (const em of p.emitters) {
-        if (em.type !== 'water' || water >= MAX_EMITTERS) continue;
-        writer.f32(L.water + water * 16, em.x);
-        writer.f32(L.water + water * 16 + 4, em.y);
-        water++;
-      }
-      writer.u32(L.waterCount, water);
-      // Written once per frame and consumed by this frame's submit only.
-      device.queue.writeBuffer(uniform, 0, writer.buffer);
-
-      if (envOverlayActive(p)) {
-        const pass = enc.beginComputePass({ label: 'env_update' });
-        pass.setPipeline(pipes.update);
-        pass.setBindGroup(0, computeGroup(f));
-        pass.dispatchWorkgroups(workgroups1d(OBJ_THREADS + nBlades, 64));
-        pass.end();
-      }
+      writeUniform(p, f, v, 0);
       frameGroup = renderGroup(f);
     },
 
