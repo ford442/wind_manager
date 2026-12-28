@@ -39,7 +39,7 @@ import { BLUE_NOISE_SIZE, blueNoiseTexels } from './blueNoise';
  *             HDR canvas, sRGB encode; the side view.
  */
 export interface YardRenderer {
-  /** Zero the tree sway, lawn and particles and drop the mist history (sim reset). */
+  /** Zero the tree sway, lawn, particles and scene clock and drop the mist history (sim reset). */
   reset: () => void;
   draw: (args: DrawArgs) => void;
   /** Tree sway (4 floats per tree: trunk x, z, crown x, z); the probe reads the hero tree's. */
@@ -334,6 +334,12 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       device.queue.writeBuffer(vol.particles, 0, new Float32Array(vol.particleSlots * PARTICLE_BYTES / 4));
     }
     historyValid = false;
+    // The jitter sequence and the scene clock start over too: the same run
+    // draws the same frames on any page (replay links).
+    frame = 0;
+    parity = 0;
+    motion.clock = 0;
+    motion.prevViewProj = null;
   }
 
   const ceil = (a: number, b: number) => Math.ceil(a / b);

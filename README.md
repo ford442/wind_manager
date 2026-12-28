@@ -120,7 +120,7 @@ Fields are compared relative to their own variation, with gates that tighten tow
 
 #### Tool acceptance (`npm run check:tool`)
 
-`scripts/tool-acceptance.mjs` drives the [measure-and-compare tool](#measure-compare-export) headlessly (SwiftShader without a GPU, a few minutes): it records a run with a seed, probes, an ambient change and a burst, then checks that two pages opened on its replay link render the identical frame and that it is the original run's frame (byte-for-byte PNG), also when the page draws only every fourth simulation frame, that another seed renders a different one, that each probe's CSV series equals what its chart draws (scenario A alone, and B on the joined A/B time axis), that the GPU instruments agree with their CPU twin on the same fields (slice and yard volume), that scenario B, a copy of A, renders A's frame, and that switching A/B off destroys every buffer and texture B created.
+`scripts/tool-acceptance.mjs` drives the [measure-and-compare tool](#measure-compare-export) headlessly (SwiftShader without a GPU, a few minutes): it records a run with a seed, probes, an ambient change and a burst, then checks that two pages opened on its replay link render the identical frame and that it is the original run's frame (byte-for-byte PNG), also when the page draws only every fourth simulation frame, that another seed renders a different one, that each probe's CSV series equals what its chart draws (scenario A alone, and B on the joined A/B time axis), that the GPU instruments agree with their CPU twin on the same fields (slice and yard volume), that scenario B, a copy of A, renders A's frame, and that switching A/B off destroys every buffer and texture B created. Last, it records a yard run with changes (a source, wind, sun, solids off mid-run) and checks that two pages opened on its replay link render the same frame, the original run's.
 
 ```bash
 npm run check:tool              # -- --frames 40 (frames per run)
@@ -219,9 +219,11 @@ The slice's budgets are per metre of depth. Thresholds and k are under *Instrume
 - Every random number the GPU draws hashes a per-dispatch seed that the CPU counts up from the run's seed (`src/sim/seed.ts`; seed 1 is the counter the solver always used, so default runs are unchanged).
 - Where a new drop or tracer lands in its pool is assigned on the CPU (`Emitter.slot`), not by an atomic counter racing between threads; the two-way coupling already sums in fixed-point integers, which do not depend on order.
 - The sim advances a fixed `dt × substeps` per simulation frame, and grass, trees and sparkle follow the sim's time, never the wall clock; bursts count down in sim time. A display refresh runs zero, one or several simulation frames ([below](#simulation-speed-and-display)), which changes when a frame is shown, not what is in it.
-- The recorder logs every parameter change as a patch keyed by the sim frame it first applies to (`src/sim/replay.ts`); *Copy replay link* puts the state at the last reset, the seed and that log in the URL (share codec **v2**; v1 links still load, with seed 1). Opening it replays the changes at the same frames. A replay link loads its parameters exactly as recorded: the stability nudge a plain link gets on load (more substeps for a coarse grid) is skipped.
+- The recorder logs every parameter change as a patch keyed by the sim frame it first applies to (`src/sim/replay.ts`); *Copy replay link* puts the state at the last reset, the seed and that log in the URL (share codec **v2**; v1 links still load, with seed 1). Opening it replays the changes at the same frames. A replay link loads its parameters exactly as recorded: the stability nudge a plain link gets on load (more substeps for a coarse grid) is skipped. The yard records and replays the same way (*Copy replay link* in its Share panel).
 
 Two pages on one replay link therefore render identical frames on the same GPU (`npm run check:tool` checks it, and that the frame is the original run's). One exception: with **coalescence** on, which drops pair up in a cell depends on which thread reaches the cell's slot first, so on a GPU that schedules threads nondeterministically such runs are reproducible statistically, not bit for bit (SwiftShader's are bit for bit).
+
+**Yard links.** The yard's *Share* panel has **Copy link**, **Copy replay link** and **Export / Copy / Import JSON**. A yard link (`volume.html#y=…`, codec `src/volume/state.ts`, version 1) holds the grid, terrain, sources, physics, sun and view settings, the camera pose and the seed. A replay link adds the change log; the camera is the pose it was copied at, not the path that led there. The quality tier belongs to the device: a grid its tier does not offer becomes the tier's default, and a replay saved on another tier, whose droplet pool differs, will not match drop for drop. Links and files are untrusted input: every value is type-checked and clamped, lists are capped, unknown keys are ignored, and the panel says what it adjusted. Slice links (`#s=…`) and yard links open only in their own app.
 
 **Weather.** *Import weather* (Ambient section) takes a place name or "lat, lon", asks [Open-Meteo](https://open-meteo.com/) (no key; only that text is sent) for the current temperature, humidity and wind, and sets ambient T and RH, clamped to the solver's ranges. The wind is not applied by the import: **Use imported wind** then sets it as the [ambient wind](docs/physics.md#ambient-wind), so an import never changes a scenario's air flow by itself. The report is the 10 m wind; the solver blows it at every height, and the slider stops at 10 m/s.
 
@@ -358,7 +360,7 @@ Schematic previews below — load the matching preset in-app for the full intera
 | **Katabatic drain** | Spray at the top of a 2 m slope: the cold pool drains downhill | — |
 | **Sunny afternoon** | Sun-heated lawn, cool shadows under trees and houses; the outflow pushes through thermals | — |
 
-**Reproducibility:** use **Share → Copy link** to encode the full state in the URL hash (`#s=…`), or **Export JSON** for offline archives.
+**Reproducibility:** use **Share → Copy link** to encode the full state in the URL hash (`#s=…` for the slice, `#y=…` for the yard), or **Export JSON** for offline archives.
 
 ---
 
@@ -421,7 +423,7 @@ src/
   solver/       the shared solver: variant (dimension + policies + prelude), pass graph, substep
   physics/      PhysicsParams schema shared by both apps
   sim/          slice: params, fields, solids, droplets, tracers, step (emitter planning), uniforms, presets,
-                state (share codec v2), seed, replay (recorder / player)
+                state (share codec v2), seed, replay (recorder / player, both apps), base64url
   render/       overlays, webgpu, fieldDiagnostics, grass, trees, sceneData
   ui/           controls, dom, emitters (pointer + keyboard), presets, share, help, viewPrefs (palette,
                 reduced motion, slider names)
@@ -436,12 +438,13 @@ src/
                 table, CPU ground mask, placing the yard on it), pressure hierarchy,
                 fields, step, scene (renderer), scenePipelines, sceneUniform, yardUniform, sunShadow (the
                 shadow map's view), blueNoise, camera, gestures (touch), input (keyboard, gamepad,
-                pointer), probe, panel (controls), tool (measure panel), tiers, harness, main
+                pointer), probe, panel (controls), tool (measure panel), state (share codec), replay,
+                share (links, JSON, replay links), tiers, harness, main
   styles/       slice.css (index.html)
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, frame clock,
                render scale, canvas size, params, state, presets, grid,
                camera + input, glTF, voxelizer, volume terrain, yard uniform layout, sun shadow map, blue noise, instruments layout + CPU twin,
-               theory, series/CSV, VTK, weather, seeds and replay)
+               theory, series/CSV, VTK, weather, seeds and replay, the yard's share codec)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
                volume-acceptance.mjs, tool-acceptance.mjs, gpu-check.mjs, offline-check.mjs, parity.mjs

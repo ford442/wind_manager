@@ -235,6 +235,10 @@ export function clampVolumeEmitter(em: VolumeEmitter): void {
   em.z = Math.max(m, Math.min(VOLUME_DOMAIN.d - m, em.z));
   em.y = Math.max(0.1, Math.min(VOLUME_DOMAIN.h - 1, em.y));
   em.size = Math.max(0.02, Math.min(1.5, em.size));
+  em.angleDeg = Math.max(0, Math.min(180, em.angleDeg));
+  if (Math.abs(em.azimuthDeg) > 180) em.azimuthDeg = ((((em.azimuthDeg + 180) % 360) + 360) % 360) - 180;
+  em.spreadDeg = Math.max(0, Math.min(60, em.spreadDeg));
+  em.speed = Math.max(0, Math.min(30, em.speed));
   em.dropsPerParcel = Math.max(1, Math.min(500, em.dropsPerParcel));
   em.rate = Math.max(0, Math.min(150000, em.rate));
   em.rMinUm = Math.max(5, Math.min(2000, em.rMinUm));

@@ -13,6 +13,7 @@ import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/para
 import { DROP_SIZE_DEFAULTS, clampDropSize, isDropSizeDist, type DropSizeDist } from '../physics/dropsize';
 import { DEFAULT_SEED, sanitizeSeed } from './seed';
 import { parseReplayLog, type ReplayLog } from './replay';
+import { fromBase64Url, toBase64Url } from './base64url';
 
 /**
  * Codec version. v2 adds the run seed, the burst settings and an optional
@@ -325,20 +326,6 @@ export function importStateJson(json: string): { state: SavedState } | { error: 
     return { error: 'Invalid JSON syntax' };
   }
   return parseSavedState(raw);
-}
-
-function toBase64Url(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(encoded: string): string {
-  const pad = encoded.length % 4 === 0 ? '' : '='.repeat(4 - (encoded.length % 4));
-  const bin = atob(encoded.replace(/-/g, '+').replace(/_/g, '/') + pad);
-  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
 }
 
 export function encodeStateHash(p: Params): string {

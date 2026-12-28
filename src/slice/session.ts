@@ -10,7 +10,7 @@ import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
 /** CPU-side state of a scenario: survives device rebuilds. */
 export class ScenarioState {
   readonly log: InstrumentLog;
-  readonly recorder = new ReplayRecorder(GRID_KEYS);
+  readonly recorder = new ReplayRecorder<SavedState>(GRID_KEYS);
   /** The state at the last reset: the start of the run a replay link reproduces. */
   base: SavedState | null = null;
   lastRaw: RawRecord | null = null;

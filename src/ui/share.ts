@@ -1,4 +1,4 @@
-import type { ApplyStateResult, SavedState } from '../sim/state';
+import type { ApplyStateResult } from '../sim/state';
 import {
   applySavedState,
   exportStateJson,
@@ -12,7 +12,21 @@ import { syncControlsUI } from './controls';
 import { syncEmitterPanelUI } from './emitterPanel';
 import { $, $button, $input, $textarea, bySelector, createEl } from './dom';
 
-function showStatus(msg: string, isError = false): void {
+/** What the share controls of an app do with its configuration. */
+export interface ShareCodec {
+  /** File name of an exported JSON file. */
+  fileName: string;
+  /** The current configuration as indented JSON. */
+  json: () => string;
+  /** A link that restores it. */
+  link: () => string;
+  /** After a link was made (the address bar). */
+  linked: (url: string) => void;
+  /** Apply JSON text from the text area or a file. */
+  load: (text: string) => { error: string } | { message: string };
+}
+
+export function showShareStatus(msg: string, isError = false): void {
   const el = $('share-status');
   el.textContent = msg;
   el.style.color = isError ? 'var(--bad)' : 'var(--muted)';
@@ -25,7 +39,7 @@ function formatApplyResult(result: ApplyStateResult): string {
   return parts.join(' ');
 }
 
-async function copyText(text: string, btn: HTMLButtonElement, okLabel: string): Promise<boolean> {
+export async function copyText(text: string, btn: HTMLButtonElement, okLabel: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     const prev = btn.textContent;
@@ -57,14 +71,78 @@ async function copyText(text: string, btn: HTMLButtonElement, okLabel: string): 
   }
 }
 
-function downloadJson(json: string): void {
+function downloadJson(json: string, fileName: string): void {
   const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-  const a = createEl('a', { href: url, download: 'wind_manager-config.json' });
+  const a = createEl('a', { href: url, download: fileName });
   a.click();
   URL.revokeObjectURL(url);
 }
 
+/** Wire the share panel's export, copy, link and import controls to `codec`. */
+export function bindShareControls(codec: ShareCodec): void {
+  const textarea = $textarea('share-json');
+  const exportBtn = $button('share-export');
+  const copyBtn = $button('share-copy');
+  const linkBtn = $button('share-link');
+  const importBtn = $button('share-import-btn');
+  const fileBtn = $button('share-file-btn');
+  const fileInput = $input('share-file');
+
+  function load(text: string): void {
+    const result = codec.load(text);
+    if ('error' in result) showShareStatus(result.error, true);
+    else showShareStatus(result.message);
+  }
+
+  exportBtn.addEventListener('click', () => {
+    const json = codec.json();
+    textarea.value = json;
+    downloadJson(json, codec.fileName);
+    showShareStatus('Exported JSON — also shown in the text area.');
+  });
+
+  copyBtn.addEventListener('click', async () => {
+    const json = codec.json();
+    textarea.value = json;
+    const ok = await copyText(json, copyBtn, 'Copied!');
+    showShareStatus(ok ? 'JSON copied to clipboard.' : 'Copy failed — use Export or select the text area.', !ok);
+  });
+
+  linkBtn.addEventListener('click', async () => {
+    const url = codec.link();
+    const ok = await copyText(url, linkBtn, 'Link copied!');
+    showShareStatus(
+      ok
+        ? 'Shareable link copied — bookmark or send to reproduce this experiment.'
+        : 'Copy failed — copy the URL from the address bar after adjusting controls.',
+      !ok,
+    );
+    codec.linked(url);
+  });
+
+  importBtn.addEventListener('click', () => load(textarea.value.trim()));
+
+  fileBtn.addEventListener('click', () => fileInput.click());
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? '');
+      textarea.value = text;
+      load(text.trim());
+    };
+    reader.onerror = () => {
+      showShareStatus('Failed to read file', true);
+    };
+    reader.readAsText(file);
+    fileInput.value = '';
+  });
+}
+
+/** The slice's share panel: {@link bindShareControls} plus the address bar following the panel. */
 export function setupShare(
   params: Params,
   {
@@ -80,13 +158,6 @@ export function setupShare(
     keepHash?: boolean;
   },
 ): { notifyChange: () => void } {
-  const textarea = $textarea('share-json');
-  const exportBtn = $button('share-export');
-  const copyBtn = $button('share-copy');
-  const linkBtn = $button('share-link');
-  const importBtn = $button('share-import-btn');
-  const fileBtn = $button('share-file-btn');
-  const fileInput = $input('share-file');
   const panel = bySelector('.panel', HTMLElement);
 
   function syncAll(): void {
@@ -95,84 +166,34 @@ export function setupShare(
     syncEmitterPanelUI(params);
   }
 
-  function applyFromParsed(parsed: { state: SavedState }): void {
-    const result = applySavedState(params, parsed.state);
-    syncAll();
-    onApply(result);
-    pushStateToUrl(params);
-    showStatus(formatApplyResult(result));
-  }
-
   let hashTimer = 0;
   function notifyChange(): void {
     clearTimeout(hashTimer);
     hashTimer = window.setTimeout(() => pushStateToUrl(params), 400);
   }
 
-  exportBtn.addEventListener('click', () => {
-    const json = exportStateJson(params);
-    textarea.value = json;
-    downloadJson(json);
-    showStatus('Exported JSON — also shown in the text area.');
-  });
-
-  copyBtn.addEventListener('click', async () => {
-    const json = exportStateJson(params);
-    textarea.value = json;
-    const ok = await copyText(json, copyBtn, 'Copied!');
-    showStatus(ok ? 'JSON copied to clipboard.' : 'Copy failed — use Export or select the text area.', !ok);
-  });
-
-  linkBtn.addEventListener('click', async () => {
-    const url = shareableUrl(params);
-    const ok = await copyText(url, linkBtn, 'Link copied!');
-    showStatus(
-      ok
-        ? 'Shareable link copied — bookmark or send to reproduce this experiment.'
-        : 'Copy failed — copy the URL from the address bar after adjusting controls.',
-      !ok,
-    );
-    pushStateToUrl(params);
-  });
-
-  importBtn.addEventListener('click', () => {
-    const parsed = importStateJson(textarea.value.trim());
-    if ('error' in parsed) {
-      showStatus(parsed.error, true);
-      return;
-    }
-    applyFromParsed(parsed);
-  });
-
-  fileBtn.addEventListener('click', () => fileInput.click());
-
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result ?? '');
-      textarea.value = text;
-      const parsed = importStateJson(text.trim());
-      if ('error' in parsed) {
-        showStatus(parsed.error, true);
-        return;
-      }
-      applyFromParsed(parsed);
-    };
-    reader.onerror = () => {
-      showStatus('Failed to read file', true);
-    };
-    reader.readAsText(file);
-    fileInput.value = '';
+  bindShareControls({
+    fileName: 'wind_manager-config.json',
+    json: () => exportStateJson(params),
+    link: () => shareableUrl(params),
+    linked: () => pushStateToUrl(params),
+    load(text) {
+      const parsed = importStateJson(text);
+      if ('error' in parsed) return parsed;
+      const result = applySavedState(params, parsed.state);
+      syncAll();
+      onApply(result);
+      pushStateToUrl(params);
+      return { message: formatApplyResult(result) };
+    },
   });
 
   panel.addEventListener('input', notifyChange);
   panel.addEventListener('change', notifyChange);
 
   if (!keepHash) pushStateToUrl(params);
-  if (hashError) showStatus(hashError, true);
-  else if (loadedFromHash) showStatus('Loaded experiment from URL hash.');
+  if (hashError) showShareStatus(hashError, true);
+  else if (loadedFromHash) showShareStatus('Loaded experiment from URL hash.');
 
   return { notifyChange };
 }

@@ -21,6 +21,8 @@
 //   5. The yard volume's instruments (3D: four ground sectors, trilinear
 //      probes) agree with the CPU twin too, its CSV has a row per frame, and
 //      its last record is the same with three simulation frames per draw.
+//   6. The yard's replay link: two pages opened on one render the same frame,
+//      and it is the original run's (frame and temperature field).
 //
 // Usage: npm run check:tool   [-- --frames 40]
 // Needs Playwright with Chromium (PLAYWRIGHT_MODULE=/path/to/playwright to
@@ -347,6 +349,58 @@ try {
     check('yard volume: one CSV row per frame', v.rows === n, `${v.rows} rows for ${n} frames`);
     const same = JSON.stringify(v.slowRaw) === JSON.stringify(v.raw);
     check('yard volume: 3 simulation frames per draw give the same record', same, same ? 'identical' : 'different');
+  }
+
+  // --- 6. the yard's replay link ----------------------------------------------------
+  {
+    const openYard = async (hash = '') => {
+      const page = await browser.newPage();
+      page.on('pageerror', (/** @type {Error} */ e) => console.log('[volume error]', e.message));
+      await page.goto(`${base}volume.html?harness${hash}`, { waitUntil: 'load' });
+      await page.waitForFunction(() => {
+        const w = /** @type {any} */ (window);
+        return w.__wmVolume || w.__wmVolumeError;
+      }, null, { timeout: 180000 });
+      const err = await page.evaluate(() => /** @type {any} */ (window).__wmVolumeError);
+      if (err) throw new Error(`volume failed to start: ${String(err)}`);
+      return page;
+    };
+    const third = Math.max(3, Math.floor(HALF / 3));
+    const rec = await openYard();
+    // A run with a different seed, a moved camera and changes on the way: wind,
+    // sun and a source, then solids off (a re-voxelization in mid-replay).
+    /** @type {{ link: string, snap: string, T: number[] }} */
+    const run = await rec.evaluate(async (/** @type {number} */ k) => {
+      const h = /** @type {any} */ (window).__wmVolume;
+      await h.set({ seed: 777 });
+      h.camera({ mode: 'orbit', target: [14, 1, 8], yaw: 0.7, pitch: 0.4, dist: 17 });
+      h.reset();
+      await h.run(k);
+      await h.set({ windSpeed: 2, windFromDeg: 250, sunElevationDeg: 18 });
+      h.params.emitters[0].speed = 9;
+      await h.run(k);
+      await h.set({ solidObstacles: false });
+      await h.run(k);
+      return { link: h.replayLink(), snap: await h.snapshot(), T: (await h.dump()).T };
+    }, third);
+    await rec.close();
+    const hash = new URL(run.link).hash;
+    const replayed = [];
+    for (let i = 0; i < 2; i++) {
+      const page = await openYard(hash);
+      replayed.push(await page.evaluate(async (/** @type {number} */ n) => {
+        const h = /** @type {any} */ (window).__wmVolume;
+        await h.run(n);
+        return { snap: await h.snapshot(), T: (await h.dump()).T, seed: h.params.seed };
+      }, 3 * third));
+      await page.close();
+    }
+    const [a, b] = replayed;
+    check('yard volume: two pages on one replay link render the same frame', a.snap === b.snap,
+      `${a.snap.length} / ${b.snap.length} bytes of PNG data URL`);
+    const sameT = JSON.stringify(a.T) === JSON.stringify(run.T);
+    check('yard volume: the replay reproduces the original run', sameT && a.snap === run.snap && a.seed === 777,
+      `temperature field ${sameT ? 'identical' : 'different'}, frame ${a.snap === run.snap ? 'identical' : 'different'}, seed ${a.seed}`);
   }
 } finally {
   await browser.close();

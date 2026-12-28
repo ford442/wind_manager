@@ -13,6 +13,7 @@ import type { YardCamera } from './camera';
 import { gridById, spacing } from './grid';
 import { createVoxelizer, voxelizeCpu } from './voxelize';
 import type { VolumeToolHarness } from './tool';
+import type { YardShare } from './share';
 import { NO_INPUT } from './camera';
 import { compileShaderModule } from '../gpu/shader';
 import { voxelizeModule } from '../shaders/modules';
@@ -37,6 +38,8 @@ export interface VolumeHarnessApi {
    * updated and drawn after each, or after every `perDraw` (default 1).
    */
   run: (frames: number, perDraw?: number) => Promise<void>;
+  /** The run so far as a replay link (null before there is one). */
+  replayLink: () => string | null;
   /**
    * Draw `frames` frames without advancing the solver (the mist's temporal
    * accumulation converges on a still scene): what a screenshot needs. With
@@ -138,6 +141,7 @@ interface VolumeHooks {
   solidsPending: () => Promise<void> | null;
   /** While on, a paused frame still steps the scene (not the solver). */
   animateScene: (on: boolean) => void;
+  share: Pick<YardShare, 'play' | 'replaying' | 'replayLink'>;
   tool: VolumeToolHarness;
 }
 
@@ -169,10 +173,22 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     reset: hooks.reset,
     // Each frame's scene step is `substeps × dt` (see recordFrame), whatever
     // wall-clock step the app passes. The solver waits for a pending voxelization.
-    async run(frames, perDraw) {
+    async run(frames, perDraw = 1) {
       await hooks.solidsPending();
-      await app.run(frames, 1 / 60, perDraw);
+      if (!hooks.share.replaying()) return app.run(frames, 1 / 60, perDraw);
+      // Replaying: draw one at a time and count the frames stepped. Recorded
+      // changes land between frames, as the user's did, and a new mask is
+      // waited for before the next draw.
+      const end = res().sim.frame + frames;
+      while (res().sim.frame < end) {
+        const from = res().sim.frame;
+        hooks.share.play(from);
+        await hooks.solidsPending();
+        await app.run(Math.min(perDraw, end - from), 1 / 60, perDraw);
+        if (res().sim.frame === from && !hooks.solidsPending()) return; // paused
+      }
     },
+    replayLink: () => hooks.share.replayLink()?.url ?? null,
     async render(frames, animate = false) {
       const paused = params.paused;
       params.paused = true;

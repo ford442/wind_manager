@@ -1,6 +1,7 @@
 /**
  * Recorded parameter changes: what turns a seed + starting state into a run
- * someone else can reproduce frame for frame.
+ * someone else can reproduce frame for frame. Both apps use it, each with its
+ * own state type (src/sim/state.ts, src/volume/state.ts).
  *
  * The recorder snapshots the serialized state (a plain JSON object) at the
  * sim reset, then at every frame before the step compares the current
@@ -37,6 +38,8 @@ export interface ReplayLog {
 export const MAX_REPLAY_EVENTS = 4000;
 
 const SPARSE = '$i';
+/** Keys no state has, and which would reach an object's prototype if a log from a link did. */
+const UNSAFE: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainObject(v: unknown): v is Record<string, Json> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -70,6 +73,7 @@ export function diffState(prevState: object, nextState: object, ignore: Readonly
 /** Apply a {@link diffState} patch to a state object in place. */
 export function applyPatch(target: Record<string, unknown>, patch: Patch): void {
   for (const [k, v] of Object.entries(patch)) {
+    if (UNSAFE.has(k)) continue;
     if (isPlainObject(v) && SPARSE in v && Array.isArray(target[k])) {
       const arr = target[k] as Record<string, unknown>[];
       const sparse = v[SPARSE];
@@ -84,7 +88,7 @@ export function applyPatch(target: Record<string, unknown>, patch: Patch): void 
   }
 }
 
-export class ReplayRecorder {
+export class ReplayRecorder<S extends object> {
   private last: Record<string, unknown> = {};
   private list: ReplayEvent[] = [];
   /** True once {@link MAX_REPLAY_EVENTS} was hit: later changes are not in the log. */
@@ -94,14 +98,14 @@ export class ReplayRecorder {
   constructor(private readonly ignore: ReadonlySet<string> = new Set()) {}
 
   /** Start a new recording from `base`, the state at the sim reset. */
-  restart(base: object): void {
+  restart(base: S): void {
     this.last = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
     this.list = [];
     this.truncated = false;
   }
 
   /** Log what changed since the last call (call before stepping `frame`). */
-  observe(frame: number, now: object): void {
+  observe(frame: number, now: S): void {
     const set = diffState(this.last, now, this.ignore);
     if (!set) return;
     this.last = JSON.parse(JSON.stringify(now)) as Record<string, unknown>;
@@ -138,12 +142,13 @@ export class ReplayRecorder {
   }
 }
 
-export class ReplayPlayer {
+export class ReplayPlayer<S extends object> {
   private next = 0;
   /** True once a frame was taken (a reset after that ends the replay). */
   begun = false;
 
-  constructor(readonly log: ReplayLog) {}
+  /** `ignore`: keys a patch may not change, as for the recorder. */
+  constructor(readonly log: ReplayLog, private readonly ignore: ReadonlySet<string> = new Set()) {}
 
   /** Events that apply before stepping `frame` (and any skipped earlier ones). */
   take(frame: number): ReplayEvent[] {
@@ -151,6 +156,16 @@ export class ReplayPlayer {
     const out: ReplayEvent[] = [];
     const ev = this.log.events;
     while (this.next < ev.length && ev[this.next]!.f <= frame) out.push(ev[this.next++]!);
+    return out;
+  }
+
+  /**
+   * A copy of `state` with `ev`'s changes. The log is untrusted: validate the
+   * result as any saved state before applying it.
+   */
+  patched(state: S, ev: ReplayEvent): Record<string, unknown> {
+    const out = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+    if (ev.set) applyPatch(out, Object.fromEntries(Object.entries(ev.set).filter(([k]) => !this.ignore.has(k))));
     return out;
   }
 

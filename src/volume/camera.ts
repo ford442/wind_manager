@@ -117,6 +117,16 @@ export const LOOK_RATE = 2.4;
 export const MOUSE_LOOK = 0.0022;
 /** Radius of the body for collision against solids (m). */
 export const BODY_RADIUS = 0.25;
+/** The ranges the camera keeps its pose in (radians, metres): input and share links alike. */
+export const CAMERA_LIMITS = {
+  pitch: [0.03, 1.45],
+  walkPitch: [-1.3, 1.3],
+  dist: [3, 60],
+  x: [-5, VOLUME_DOMAIN.w + 5],
+  z: [-5, VOLUME_DOMAIN.d + 5],
+} as const satisfies Record<string, readonly [number, number]>;
+
+const within = (v: number, [min, max]: readonly [number, number]) => Math.max(min, Math.min(max, v));
 
 /**
  * Radial dead zone for a stick: inside `dz` reads zero, outside it the
@@ -251,7 +261,7 @@ export class YardCamera {
       this.walkPitch = clampPitch(this.walkPitch - dy * 0.004);
     } else {
       this.yaw += dx * 0.005;
-      this.pitch = Math.max(0.03, Math.min(1.45, this.pitch + dy * 0.005));
+      this.pitch = within(this.pitch + dy * 0.005, CAMERA_LIMITS.pitch);
     }
   }
 
@@ -286,7 +296,7 @@ export class YardCamera {
       this.move(-delta * 0.01, 0);
       return;
     }
-    this.dist = Math.max(3, Math.min(60, this.dist * Math.exp(delta * 0.001)));
+    this.dist = within(this.dist * Math.exp(delta * 0.001), CAMERA_LIMITS.dist);
   }
 
   /** Walk: forward/back and strafe in metres, staying at eye height inside the yard. */
@@ -325,7 +335,7 @@ export class YardCamera {
       return;
     }
     this.yaw += input.lookX * turn;
-    this.pitch = Math.max(0.03, Math.min(1.45, this.pitch - input.lookY * turn));
+    this.pitch = within(this.pitch - input.lookY * turn, CAMERA_LIMITS.pitch);
     const pace = this.dist * 0.8 * dt * (input.run ? 2.5 : 1);
     // The view looks along -(cos yaw, sin yaw) in the ground plane; screen right is (sin yaw, -cos yaw).
     const ahead: V3 = [-Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
@@ -334,7 +344,7 @@ export class YardCamera {
       this.target[0] + (right[0] * input.strafe + ahead[0] * input.forward) * pace,
       this.target[2] + (right[2] * input.strafe + ahead[2] * input.forward) * pace,
     );
-    if (input.zoom) this.dist = Math.max(3, Math.min(60, this.dist * Math.exp(-input.zoom * 1.5 * dt)));
+    if (input.zoom) this.dist = within(this.dist * Math.exp(-input.zoom * 1.5 * dt), CAMERA_LIMITS.dist);
   }
 
   /**
@@ -417,6 +427,6 @@ export class YardCamera {
 /** Least height (m) of the orbit eye above the ground. */
 export const ORBIT_CLEARANCE = 0.3;
 
-const clampPitch = (p: number) => Math.max(-1.3, Math.min(1.3, p));
-const clampX = (x: number) => Math.max(-5, Math.min(VOLUME_DOMAIN.w + 5, x));
-const clampZ = (z: number) => Math.max(-5, Math.min(VOLUME_DOMAIN.d + 5, z));
+const clampPitch = (p: number) => within(p, CAMERA_LIMITS.walkPitch);
+const clampX = (x: number) => within(x, CAMERA_LIMITS.x);
+const clampZ = (z: number) => within(z, CAMERA_LIMITS.z);
