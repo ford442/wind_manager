@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { casterBoxes, sunView, type Box } from '../../src/volume/sunShadow';
+import { crownBoxes, meshBoxes, sunView, type Box } from '../../src/volume/sunShadow';
 import { sunSky, type Vec3 } from '../../src/volume/yardUniform';
 import type { YardScene } from '../../src/volume/yardScene';
+import yardSimSrc from '../../src/shaders/yard_sim.wgsl?raw';
 
 const HOUSE: Box = { min: [3, 0, 2], max: [9, 4, 7] };
 const FENCE: Box = { min: [0, 0, 15], max: [32, 1.8, 15.2] };
@@ -27,9 +28,10 @@ describe("the sun's view", () => {
           expect(z).toBeGreaterThanOrEqual(-1e-5);
           expect(z).toBeLessThanOrEqual(1 + 1e-5);
         }
-        // Depth spans the casters exactly.
-        expect(Math.min(...pts.map((p) => p[2]))).toBeCloseTo(0, 4);
-        expect(Math.max(...pts.map((p) => p[2]))).toBeCloseTo(1, 4);
+        // As much depth is free before the casters as behind them.
+        const near = Math.min(...pts.map((p) => p[2])), far = 1 - Math.max(...pts.map((p) => p[2]));
+        expect(near).toBeGreaterThan(0.02);
+        expect(far).toBeCloseTo(near, 4);
       });
     }
   }
@@ -59,7 +61,7 @@ describe("the sun's view", () => {
   });
 });
 
-describe('casterBoxes', () => {
+describe('what casts a shadow', () => {
   const object = (visible: boolean, positions: number[]) =>
     ({ visible, primitives: [{ positions: new Float32Array(positions) }] });
   const yard = {
@@ -68,17 +70,36 @@ describe('casterBoxes', () => {
       object(false, [-50, 0, -50, 50, 9, 50, 0, 0, 0]), // an invisible collider casts none
       object(true, []),
     ],
-    trees: [{ crown: [10, 4, 5], crownRadius: 1.5 }],
+    trees: [{ crown: [10, 4, 5], crownRadius: 1.5, windAmp: 1.5, depth: 0.9 }],
   } as unknown as YardScene;
 
-  it('boxes what is drawn, with room for sway and loose leaves', () => {
-    const boxes = casterBoxes(yard);
-    expect(boxes).toHaveLength(2);
-    const [mesh, crown] = boxes as [Box, Box];
+  it('boxes the meshes that are drawn', () => {
+    const boxes = meshBoxes(yard);
+    expect(boxes).toHaveLength(1);
+    const [mesh] = boxes as [Box];
     [1, 0, 1].forEach((v, a) => expect(mesh.min[a]).toBeLessThan(v));
     [2, 3, 4].forEach((v, a) => expect(mesh.max[a]).toBeGreaterThan(v));
     expect(mesh.max[0]).toBeLessThan(3);
-    expect(crown.min[1]).toBeLessThan(4 - 1.5);
-    expect(crown.max[0]).toBeGreaterThan(10 + 1.5);
+  });
+
+  it('boxes the crowns with room for gusts and loose leaves', () => {
+    const [crown] = crownBoxes(yard, { x: 0, z: 0 }) as [Box];
+    [10, 4, 5].forEach((v, a) => {
+      expect(crown.min[a]).toBeLessThan(v - 1.5);
+      expect(crown.max[a]).toBeGreaterThan(v + 1.5);
+      expect(crown.max[a]! - v).toBeCloseTo(v - crown.min[a]!, 6);
+    });
+  });
+
+  it('follows the crowns to where the ambient wind holds them', () => {
+    const calm = crownBoxes(yard, { x: 0, z: 0 })[0]!;
+    const [blown] = crownBoxes(yard, { x: 4, z: -2 }) as [Box];
+    // The steady state of `tree_sway_update`: 1.15 m per m/s, windAmp and depth.
+    const k = Number(/goal\.x \* (1[.\d]*)/.exec(yardSimSrc)![1]) * 1.5 * 0.9;
+    expect(blown.max[0]).toBeCloseTo(calm.max[0] + 4 * k, 6);
+    expect(blown.min[2]).toBeCloseTo(calm.min[2] - 2 * k, 6);
+    // Its rest place stays covered: it is there while the wind picks up.
+    expect(blown.min[0]).toBe(calm.min[0]);
+    expect(blown.max[2]).toBe(calm.max[2]);
   });
 });

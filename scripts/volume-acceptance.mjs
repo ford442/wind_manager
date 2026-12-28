@@ -112,7 +112,7 @@ const PHYSICS_VIEW = {
 /** What the shots draw: the default view at the chosen quality. */
 const SHOT_VIEW = {
   viewMode: 'split', showVolume: true, showDroplets: true, showGrass: true,
-  showLeaves: true, showTracers: true, showDust: false, quality: QUALITY,
+  showLeaves: true, showTracers: true, showDust: false, mistGain: 1, hazeGain: 1, quality: QUALITY,
 };
 const FRONT_SPEED = 0.15; // m/s, as src/volume/probe.ts
 const EYE_HEIGHT = 1.7; // m, as src/volume/camera.ts
@@ -217,6 +217,7 @@ try {
     if (!SHOTS) return;
     mkdirSync(SHOTS, { recursive: true });
     const data = await drawShot(page, shot);
+    if (data === null) throw new Error(`${shot.name}: the harness cannot place the camera`);
     shots.set(shot.name, data);
     savePng(shot.name, data);
   };
@@ -442,14 +443,23 @@ try {
 
 /**
  * Draw the lit yard (sim paused) on a harness page; its PNG as a data URL.
- * Leaves the page with the physics view.
+ * Leaves the page with the physics view. A revision whose harness has no
+ * `camera` and `render` yet (`--before 248b224`) draws its own orbit view, one
+ * simulation frame on; null for a shot from anywhere else.
  * @param {PageLike} page
  * @param {Shot} shot
- * @returns {Promise<string>}
+ * @returns {Promise<string | null>}
  */
 async function drawShot(page, { view = {}, pose = ORBIT_VIEW }) {
-  const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, unknown, number, number]} */ [v, p, orbit, warm, frames]) => {
+  const data = await page.evaluate(async (/** @type {[Record<string, unknown>, unknown, unknown, number, number, boolean]} */ [v, p, orbit, warm, frames, own]) => {
     const h = /** @type {Harness} */ (window.__wmVolume);
+    if (!('camera' in h && 'render' in h)) {
+      const old = /** @type {Harness} */ (h);
+      if (!own) return null;
+      await old.set(v);
+      await old.run(1);
+      return old.snapshot();
+    }
     h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (p));
     // Warm up without drawing the spray (the slow part in software): the
     // scene steps the same; the mist history starts with the still frames.
@@ -460,7 +470,7 @@ async function drawShot(page, { view = {}, pose = ORBIT_VIEW }) {
     const png = await h.snapshot();
     h.camera(/** @type {import('../src/volume/harness').CameraPose} */ (orbit));
     return png;
-  }, /** @type {[Record<string, unknown>, unknown, unknown, number, number]} */ ([{ ...SHOT_VIEW, ...view }, pose, ORBIT_VIEW, WARM_FRAMES, SHOT_FRAMES]));
+  }, /** @type {[Record<string, unknown>, unknown, unknown, number, number, boolean]} */ ([{ ...SHOT_VIEW, ...view }, pose, ORBIT_VIEW, WARM_FRAMES, SHOT_FRAMES, pose === ORBIT_VIEW]));
   await page.evaluate((/** @type {Record<string, unknown>} */ v) => /** @type {Harness} */ (window.__wmVolume).set(v), PHYSICS_VIEW);
   return data;
 }
@@ -507,6 +517,10 @@ async function compareWithBefore(rev, pictures, after, page) {
       for (const shot of list) {
         const { name } = shot;
         const data = await drawShot(old, shot);
+        if (data === null) {
+          console.log(`  skipped ${name}: ${rev} cannot place the camera`);
+          continue;
+        }
         savePng(`before-${name}`, data);
         const now = after.get(name);
         if (!now) continue;

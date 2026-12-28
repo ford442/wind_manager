@@ -43,11 +43,13 @@ fn shadow_tap(uv: vec2f, z: f32) -> f32 {
 
 // Share of the sun that reaches p past the solids and crowns, filtered over
 // `taps` bilinear compares (tent filters of 3 and 5 texels, Castaño 2013).
-// The map covers what casts shadows: a point beside it is lit, one beyond its
-// far plane is compared there. Callers lift p off its own surface.
+// The map covers what casts shadows (src/volume/sunShadow.ts): a point beside it
+// has only a crown a gust carried out there above it, which the transmittance
+// volume follows; one beyond its far plane is compared there. Callers lift p
+// off its own surface.
 fn shadow_filtered(p: vec3f, taps: f32) -> f32 {
   let c = U.sun_view_proj * vec4f(p, 1.0);
-  if (any(abs(c.xy) >= vec2f(1.0))) { return 1.0; }
+  if (any(abs(c.xy) >= vec2f(1.0))) { return sun_through_crowns(p); }
   let uv = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
   let z = clamp(c.z, 0.0, 1.0);
   if (taps < 2.0) { return shadow_tap(uv, z); }

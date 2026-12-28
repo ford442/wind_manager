@@ -5,9 +5,10 @@
  *
  * The map is an orthographic view along the sunlight, fitted to what casts a
  * shadow (houses, fence, trunks, crowns), not to what receives one: a point
- * outside the map has nothing between it and the sun, and one past its far
- * plane is compared at that plane. So the map spends its texels on the casters
- * and shadows still reach as far over the lawn as a low sun throws them.
+ * outside the map has at most a gust-blown crown between it and the sun, and
+ * one past its far plane is compared at that plane. So the map spends its
+ * texels on the casters and shadows still reach as far over the lawn as a low
+ * sun throws them.
  */
 
 import type { Vec3 } from './yardUniform';
@@ -22,15 +23,23 @@ export interface SunView {
   extent: [number, number];
 }
 
-/** Room (m) around a crown for its sway and leaves carried off their rest place. */
+/** Room (m) around a crown for gusts and for leaves carried off their place. */
 const CROWN_MARGIN = 0.9;
+/** Metres a steady 1 m/s moves a crown, per windAmp and depth (yard_sim.wgsl `tree_sway_update`). */
+const CROWN_SWAY = 1.15;
 /** Room (m) around the meshes: a swaying trunk, and texels for the filter's edge. */
 const MESH_MARGIN = 0.15;
 /** Neither axis covers less than this share of the other, so texels stay near square. */
 const MIN_ASPECT = 0.5;
+/**
+ * Depth (m) kept free before and behind the casters: a crown blown farther than
+ * its box still casts a shadow on what the map covers. Beside the map the
+ * shader reads the crowns' shadows from the transmittance volume.
+ */
+const DEPTH_ROOM = 5;
 
-/** What casts a shadow in the yard: a box per visible object and per crown. */
-export function casterBoxes(yard: YardScene): Box[] {
+/** What casts a shadow and stands still: a box per visible object. */
+export function meshBoxes(yard: YardScene): Box[] {
   const boxes: Box[] = [];
   for (const o of yard.objects) {
     if (!o.visible) continue;
@@ -44,10 +53,21 @@ export function casterBoxes(yard: YardScene): Box[] {
     }
     if (b.min[0] <= b.max[0]) boxes.push(grow(b, MESH_MARGIN));
   }
-  for (const t of yard.trees) {
-    boxes.push(grow({ min: [...t.crown], max: [...t.crown] }, t.crownRadius + CROWN_MARGIN));
-  }
   return boxes;
+}
+
+/** A box per crown, from where it rests to where the ambient wind (x, z; m/s) holds it. */
+export function crownBoxes(yard: YardScene, wind: { x: number; z: number }): Box[] {
+  return yard.trees.map((t) => {
+    const k = CROWN_SWAY * t.windAmp * t.depth;
+    const [x, y, z] = t.crown;
+    const to: Vec3 = [x + k * wind.x, y, z + k * wind.z];
+    const box: Box = {
+      min: [Math.min(x, to[0]), y, Math.min(z, to[2])],
+      max: [Math.max(x, to[0]), y, Math.max(z, to[2])],
+    };
+    return grow(box, t.crownRadius + CROWN_MARGIN);
+  });
 }
 
 const grow = (b: Box, m: number): Box => ({
@@ -78,6 +98,8 @@ export function sunView(dir: Vec3, boxes: readonly Box[]): SunView {
     });
   }
   if (boxes.length === 0) { lo.fill(-1); hi.fill(1); }
+  lo[2]! -= DEPTH_ROOM;
+  hi[2]! += DEPTH_ROOM;
   const mid = lo.map((l, a) => (l + hi[a]!) / 2);
   const size = lo.map((l, a) => Math.max(1e-3, hi[a]! - l));
   const eu = Math.max(size[0]!, size[1]! * MIN_ASPECT);

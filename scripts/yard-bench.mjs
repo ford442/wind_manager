@@ -35,15 +35,30 @@ import { createServer } from 'vite';
  */
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] ?? dflt : dflt;
+  if (i < 0) return dflt;
+  const v = process.argv[i + 1];
+  if (v === undefined || v.startsWith('--')) throw new Error(`--${name} needs a value`);
+  return v;
+};
+/**
+ * A whole number of at least 1.
+ * @param {string} name
+ * @param {string} text
+ */
+const count = (name, text) => {
+  const v = Number(text);
+  if (!Number.isInteger(v) || v < 1) throw new Error(`--${name}: ${text} is not a whole number of at least 1`);
+  return v;
 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BEFORE = arg('before', '');
-const [WIDTH = 1920, HEIGHT = 1080] = arg('size', '1920x1080').split('x').map(Number);
+const [WIDTH, HEIGHT] = /** @type {[number, number]} */ (/^(\d+)x(\d+)$/.exec(arg('size', '1920x1080'))?.slice(1).map((n) => count('size', n)) ?? []);
+if (!HEIGHT) throw new Error('--size: write it as 1920x1080');
 const QUALITY = arg('quality', 'medium');
 const SECONDS = Number(arg('seconds', '10'));
-const ROUNDS = Math.max(1, Number(arg('rounds', '8')));
-const FRAMES = Math.max(1, Number(arg('frames', '30')));
+if (!(SECONDS >= 0 && SECONDS < Infinity)) throw new Error(`--seconds: ${arg('seconds', '')} is not a time`);
+const ROUNDS = count('rounds', arg('rounds', '8'));
+const FRAMES = count('frames', arg('frames', '30'));
 const CHANNEL = arg('channel', '');
 const JSON_OUT = arg('json', '');
 const SOFTWARE = process.argv.includes('--software');

@@ -13,7 +13,8 @@ import type { VolumeParams } from './params';
 import type { YardCamera } from './camera';
 import { MAX_TREES, MESH_VERTEX_BYTES, packYardMeshes, type YardScene } from './yardScene';
 import { emitterWorldY } from './terrain';
-import { casterBoxes, sunView } from './sunShadow';
+import { windVector } from '../physics/wind';
+import { crownBoxes, meshBoxes, sunView } from './sunShadow';
 import {
   CULL_LISTS, DRAW_ARGS_BYTES, QUALITY, YARD_FLAGS, YARD_LAYOUT, bladeCount, cullSizes, mistDims, sunSky,
   type CullList, type QualityTier,
@@ -117,7 +118,7 @@ const USES = {
   mist_march: [0, 1, 2, 4, 5, 6, 9, 29, 30],
   mist_temporal: [0, 1, 10, 11, 12, 31],
   cull_grass: [0, 1, 3, 15, 19, 40, 41],
-  cull_leaves: [0, 7, 8, 40, 41],
+  cull_leaves: [0, 1, 2, 7, 8, 40, 41],
   cull_drops: [0, 17, 40, 41],
   cull_scan: [0, 41, 43],
   cull_compact: [0, 40, 41, 42],
@@ -153,7 +154,7 @@ const STATE_PER_TREE = 4;
 const PARTICLE_BYTES = 32;
 const HDR: GPUTextureFormat = 'rgba16float';
 const DEPTH: GPUTextureFormat = 'depth32float';
-/** The shadow map: its depth range is the yard's (under 50 m), so a step is under 1 mm. */
+/** The shadow map: its depth range is the yard's plus some room (sunShadow.ts), so a step is about 1 mm. */
 const SHADOW_DEPTH: GPUTextureFormat = 'depth16unorm';
 /** Narrowest blade (px): a sample apart at 4 samples per pixel, a pixel at 1. */
 const MIN_BLADE_PX = { 1: 1, 4: 0.7 } as const;
@@ -175,7 +176,7 @@ export const groundVertices = (g: VolumeGrid, terrain: boolean): number => (terr
 
 export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextureFormat, initialYard: YardScene): Promise<YardRenderer> {
   let yard = initialYard;
-  let casters = casterBoxes(yard);
+  let meshCasters = meshBoxes(yard);
   const specs = [yardSimModule(), yardMistModule(), yardCullModule(), volumeSceneModule(), yardPostModule()];
   const [simMod, mistMod, cullMod, sceneMod, postMod] = await Promise.all(
     specs.map((s) => compileShaderModule(device, s.name, s.parts)),
@@ -579,7 +580,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       ? [eye[0] + (fwd[0] / fl) * tier.grassRadius * 0.45, eye[2] + (fwd[2] / fl) * tier.grassRadius * 0.45]
       : [(a.camera.target[0] + eye[0]) / 2, (a.camera.target[2] + eye[2]) / 2];
     f32(L.grass, [centre[0]!, centre[1]!, tier.grassSpacing, tier.grassRadius]);
-    const sv = sunView(sun.dir, casters);
+    const sv = sunView(sun.dir, [...meshCasters, ...crownBoxes(yard, windVector(p))]);
     f32(L.sun_view_proj, [...sv.viewProj]);
     f32(L.shadow, [tier.shadowSize, Math.max(...sv.extent) / tier.shadowSize, tier.shadowTaps, 0]);
     f32(L.lod, [yardRect[3] / 2 / Math.tan(a.camera.fovY / 2), tier.bladeErrorPx, MIN_BLADE_PX[tier.samples], 0]);
@@ -882,7 +883,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     setYard(next) {
       if (next === yard) return;
       yard = next;
-      casters = casterBoxes(yard);
+      meshCasters = meshBoxes(yard);
       writeTrees();
       destroyMeshes(mesh);
       mesh = uploadMeshes();

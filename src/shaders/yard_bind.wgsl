@@ -10,7 +10,7 @@
 @group(0) @binding(2) var vel_tex : texture_3d<f32>;      // solver grid: velocity (m/s), w = T − T_amb (K)
 @group(0) @binding(3) var aux_tex : texture_3d<f32>;      // solver grid: RH (0–1), solid (0/1), ground wetness (j = 0), ground cell (0/1)
 @group(0) @binding(4) var mist_tex : texture_3d<f32>;     // mist grid: σ drops, σ haze, σ dust (1/m)
-@group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky, toward the sun through mist and terrain only
+@group(0) @binding(5) var sun_tex : texture_3d<f32>;      // sun grid: transmittance toward the sun, toward the sky, toward the sun through mist and terrain only, through the crowns only
 @group(0) @binding(6) var noise_tex : texture_2d<f32>;    // 64 × 64 blue noise ranks (r)
 @group(0) @binding(7) var<storage, read> trees : array<YTree>;
 @group(0) @binding(8) var<storage, read> tree_state : array<f32>;
@@ -78,6 +78,12 @@ fn sun_at(p: vec3f) -> vec2f {
 fn sun_through_mist(p: vec3f) -> vec2f {
   if (!in_domain(p)) { return vec2f(1.0); }
   return textureSampleLevel(sun_tex, samp, uvw(p), 0.0).zy;
+}
+
+// The same through the crowns alone, where they sway now (vol_scene.wgsl `shadow_filtered`).
+fn sun_through_crowns(p: vec3f) -> f32 {
+  if (!in_domain(p)) { return 1.0; }
+  return textureSampleLevel(sun_tex, samp, uvw(p), 0.0).w;
 }
 
 // Solid fraction at p (trilinear; uses aux_tex, samp).

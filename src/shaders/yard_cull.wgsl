@@ -59,8 +59,9 @@ fn store_group(slot: u32, group: u32) {
   cull_offset[group] = n.x + n.y + n.z + n.w;
 }
 
-// A blade reaches at most 0.56 m from its foot (0.4 m tall, leaning up to 1.4 of its height).
-const BLADE_REACH : f32 = 0.6;
+// A blade reaches at most 0.64 m from its foot (0.4 m tall; at BLADE_LEAN its
+// tip is 0.56 m aside and 0.32 m up), and is a few centimetres wide.
+const BLADE_REACH : f32 = 0.7;
 
 @compute @workgroup_size(128)
 fn cull_grass(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
@@ -81,18 +82,25 @@ fn cull_grass(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
   if (li < 2u) { store_group(li, list_first(li) + wg.x); }
 }
 
-// How far flutter and wind carry a leaf from its place, and its own size (m).
-const LEAF_REACH : f32 = 0.5;
+// A leaf's corner is at most this far from its centre, over the crown's
+// radius, and its centre this far from its place per m/s of wind (vol_scene.wgsl `leaf_pose`).
+const LEAF_CORNER : f32 = 0.24;
+const LEAF_CARRY : f32 = 0.07;
 
 @compute @workgroup_size(128)
 fn cull_leaves(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let ii = wg.x * CULL_GROUP + li;
   if (ii < U.march.y * U.march.z) {
-    if (in_view(leaf_site(ii).centre, LEAF_REACH)) { mark(li, 0u); }
+    let at = leaf_site(ii).centre;
+    let reach = LEAF_CORNER * trees[ii / max(U.march.z, 1u)].a.w + LEAF_CARRY * length(wind_at(at).xz);
+    if (in_view(at, reach)) { mark(li, 0u); }
   }
   workgroupBarrier();
   if (li == 0u) { store_group(0u, list_first(LIST_LEAVES) + wg.x); }
 }
+
+// Half the width (px) of the largest drop vol_scene.wgsl `vs_drops` draws.
+const DROP_PX : f32 = 2.2;
 
 @compute @workgroup_size(128)
 fn cull_drops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
@@ -100,9 +108,9 @@ fn cull_drops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
   if (ii < U.counts.x) {
     let d = drops[ii];
     if (d.mult > 0.0) {
-      // Drawn a few pixels wide at most: 2 % of the view covers it.
       let c = U.view_proj * vec4f(d.pos, 1.0);
-      if (c.w > 0.0 && all(abs(c.xy) <= vec2f(c.w * 1.02)) && c.z >= 0.0) { mark(li, 0u); }
+      let edge = c.w * (1.0 + 2.0 * DROP_PX / U.screen.xy);
+      if (c.w > 0.0 && all(abs(c.xy) <= edge) && c.z >= 0.0) { mark(li, 0u); }
     }
   }
   workgroupBarrier();
