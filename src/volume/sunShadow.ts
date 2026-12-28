@@ -32,9 +32,10 @@ const MESH_MARGIN = 0.15;
 /** Neither axis covers less than this share of the other, so texels stay near square. */
 const MIN_ASPECT = 0.5;
 /**
- * Depth (m) kept free before and behind the casters: a crown blown farther than
- * its box still casts a shadow on what the map covers. Beside the map the
- * shader reads the crowns' shadows from the transmittance volume.
+ * Depth (m) kept free before and behind the casters, for a crown blown farther
+ * than its box. One past the near plane is drawn on it (vol_scene.wgsl
+ * `sun_clip`); beside the map the shader reads the crowns' shadows from the
+ * transmittance volume.
  */
 const DEPTH_ROOM = 5;
 

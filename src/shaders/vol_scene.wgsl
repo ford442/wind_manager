@@ -116,7 +116,12 @@ fn quad_corner(vi: u32) -> vec2f {
 
 const HIDDEN : vec4f = vec4f(2.0, 2.0, 2.0, 1.0);
 
-fn sun_clip(p: vec3f) -> vec4f { return U.sun_view_proj * vec4f(p, 1.0); }
+// A caster nearer the sun than the map's near plane lies on that plane: a crown
+// still out where a gust held it shades what the map covers all the same.
+fn sun_clip(p: vec3f) -> vec4f {
+  let c = U.sun_view_proj * vec4f(p, 1.0);
+  return vec4f(c.xy, max(c.z, 0.0), c.w);
+}
 
 // --- Sky --------------------------------------------------------------------------
 
