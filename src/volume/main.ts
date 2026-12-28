@@ -27,6 +27,7 @@ import { installVolumeHarness } from './harness';
 import type { Instruments } from '../instruments/gpu';
 import { $, $button, $canvas, $select, findById } from '../ui/dom';
 import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
+import { setupYardShare } from './share';
 
 /**
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
@@ -137,7 +138,8 @@ function main(): void {
       probe = null;
       tool.bind(r);
       camera.standOnGround();
-      reset();
+      // A share link's setup and camera replace the defaults (and restart the run).
+      if (!share.startFromLink()) reset();
       panel.renderBufferTable();
       panel.syncUi();
       syncTierMenu();
@@ -190,6 +192,7 @@ function main(): void {
     app.resources?.sim.reset(params);
     app.resources?.renderer.reset();
     tool.reset(app.resources);
+    share.restart();
   }
 
   const tool: VolumeTool = setupVolumeTool(app, canvas, params, { reset, onAmbient: () => panel.syncUi() });
@@ -285,6 +288,12 @@ function main(): void {
   }
 
   function stepFrame(r: VolumeGpu, s: StepContext): void {
+    if (!s.benchmark) {
+      share.play(r.sim.frame);
+      // A recorded change may have asked for a new mask: this frame waits for it.
+      if (solidsJob) return;
+      share.record(r.sim.frame);
+    }
     r.sim.step(params, s.enc, s.timing);
     // Startup benchmark frames (GpuApp) do not measure; the run resets after them.
     if (!s.benchmark) tool.record(r, s.enc);
@@ -293,7 +302,7 @@ function main(): void {
   /** The scene animates by the sim time that passed since the last displayed frame (none while paused). */
   function drawFrame(r: VolumeGpu, f: FrameContext): void {
     camera.update(input.poll(), f.dt);
-    const steps = animateScene && !solidsJob ? 1 : f.steps;
+    const steps = solidsJob ? 0 : animateScene ? 1 : f.steps;
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
       dt: steps * frameSeconds(), headroom: headroom(),
@@ -371,6 +380,14 @@ function main(): void {
     applySolids,
   });
   const input = bindCameraInput(canvas, camera, params, (x, z) => panel.moveSource(x, z));
+  const share = setupYardShare(params, camera, {
+    resources: () => app.resources,
+    reset,
+    rebuildGrid,
+    worldChanged,
+    applySolids,
+    syncUi: () => panel.syncUi(),
+  });
 
   function pause(): void {
     params.paused = true;
@@ -392,6 +409,7 @@ function main(): void {
     installVolumeHarness(app, params, camera, {
       applyPreset: panel.applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
       animateScene: (on) => { animateScene = on; },
+      share,
       tool: tool.harness,
     });
   }
