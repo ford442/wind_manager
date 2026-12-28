@@ -265,6 +265,8 @@ export function setupVolumePanel(
   }
 
   function syncUi(): void {
+    // A loaded configuration may have fewer sources than the selection.
+    selected = Math.max(0, Math.min(selected, params.emitters.length - 1));
     for (const s of syncers) s();
     renderEmitterFields();
   }

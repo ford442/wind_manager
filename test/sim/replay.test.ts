@@ -165,3 +165,22 @@ describe('exact loading for replays', () => {
     expect(nudged.substeps).toBeGreaterThanOrEqual(p.substeps);
   });
 });
+
+describe('replay logs from links', () => {
+  it('cannot reach a prototype', () => {
+    const target: Record<string, unknown> = { emitters: [{ x: 1 }] };
+    applyPatch(target, JSON.parse('{"__proto__":{"polluted":1},"constructor":2,"emitters":{"$i":{"0":{"__proto__":{"polluted":1}}}}}') as Parameters<typeof applyPatch>[1]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(target)).toBe(Object.prototype);
+    expect(Object.keys(target)).toEqual(['emitters']);
+  });
+
+  it('cannot change an ignored key', () => {
+    const player = new ReplayPlayer<{ n: number; grid: string }>(
+      { frames: 1, events: [{ f: 0, set: { n: 2, grid: 'huge' } }] }, new Set(['grid']),
+    );
+    const state = { n: 1, grid: 'yard' };
+    expect(player.patched(state, player.take(0)[0]!)).toEqual({ n: 2, grid: 'yard' });
+    expect(state).toEqual({ n: 1, grid: 'yard' });
+  });
+});

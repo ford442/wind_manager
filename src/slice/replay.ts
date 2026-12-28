@@ -1,6 +1,6 @@
 import type { Params } from '../sim/params';
-import { applySavedState, parseSavedState, serializeState, shareableUrl } from '../sim/state';
-import { applyPatch, type ReplayEvent, type ReplayPlayer } from '../sim/replay';
+import { applySavedState, parseSavedState, serializeState, shareableUrl, type SavedState } from '../sim/state';
+import type { ReplayEvent, ReplayPlayer } from '../sim/replay';
 import { triggerBurst } from '../sim/burst';
 import { $button, setText } from '../ui/dom';
 import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
@@ -25,7 +25,7 @@ export interface ReplayController {
 
 export function setupReplay(
   session: SliceSession,
-  loaded: ReplayPlayer | null,
+  loaded: ReplayPlayer<SavedState> | null,
   hooks: { syncAllUI: () => void },
 ): ReplayController {
   let player = loaded;
@@ -38,10 +38,8 @@ export function setupReplay(
   }
 
   function applyEvent(r: SliceGpu, g: ScenarioGpu, p: Params, ev: ReplayEvent): void {
-    if (ev.set) {
-      const state = serializeState(p) as unknown as Record<string, unknown>;
-      applyPatch(state, ev.set);
-      const parsed = parseSavedState(state);
+    if (ev.set && player) {
+      const parsed = parseSavedState(player.patched(serializeState(p), ev));
       if ('state' in parsed) {
         const solid = p.solidObstacles;
         applySavedState(p, parsed.state, { exact: true });

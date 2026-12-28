@@ -92,6 +92,12 @@
       padding: 4px 6px; font: 12px ui-monospace, monospace; width: 5em;
     }
     .tool #seed { width: 8em; }
+    #share-json {
+      width: 100%; box-sizing: border-box; margin-top: 8px; background: #0a1218; color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 6px;
+      font: 10px/1.4 ui-monospace, monospace; resize: vertical; min-height: 56px;
+    }
+    #share-status { overflow-wrap: anywhere; }
     #probe-list { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; }
     .probe-chip {
       display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: 6px;
@@ -303,6 +309,22 @@
           <label class="row">Bloom <input type="range" id="bloom" min="0" max="0.3" step="0.01"><span class="val" id="bloom-v"></span></label>
           <label class="row">Mist density <input type="range" id="mist-gain" min="0" max="5" step="0.1"><span class="val" id="mist-gain-v"></span></label>
           <label class="row">Humid haze <input type="range" id="haze-gain" min="0" max="5" step="0.1"><span class="val" id="haze-gain-v"></span></label>
+        </div>
+        <div class="panel" id="share">
+          <h2>Share</h2>
+          <div class="btns">
+            <button id="share-link" type="button" title="Copy a link to this setup: grid, terrain, sources, sun, view, camera and seed">Copy link</button>
+            <button id="share-replay" type="button" title="Copy a link that replays this run: the settings at the last reset, the seed, and every change since">Copy replay link</button>
+          </div>
+          <div class="btns">
+            <button id="share-export" type="button">Export JSON</button>
+            <button id="share-copy" type="button">Copy JSON</button>
+            <button id="share-import-btn" type="button">Import JSON</button>
+            <button id="share-file-btn" type="button">From file</button>
+            <input type="file" id="share-file" accept=".json,application/json" hidden>
+          </div>
+          <textarea id="share-json" spellcheck="false" aria-label="Yard configuration (JSON)" placeholder="Paste a yard configuration here, then Import…"></textarea>
+          <div id="share-status" class="hint" aria-live="polite"></div>
         </div>
         <div class="panel">
           <h2>GPU budget (per frame)</h2>

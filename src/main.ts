@@ -11,7 +11,7 @@ import { setupSliceExtras, syncSliceExtrasUI } from './ui/sliceExtras';
 import { setupBurst, syncBurstUI } from './ui/burst';
 import { setupShare } from './ui/share';
 import { setupHelp } from './ui/help';
-import { applySavedState, loadStateFromHash, type ApplyStateResult } from './sim/state';
+import { GRID_KEYS, applySavedState, loadStateFromHash, type ApplyStateResult, type SavedState } from './sim/state';
 import { ReplayPlayer } from './sim/replay';
 import { sliceNeeds } from './sim/tiers';
 import { bindTierMenu } from './gpu/tierMenu';
@@ -72,12 +72,12 @@ function main(): void {
   const hashState = loadStateFromHash();
   let loadedFromHash = false;
   let hashError: string | null = null;
-  let player: ReplayPlayer | null = null;
+  let player: ReplayPlayer<SavedState> | null = null;
   if (hashState && 'state' in hashState) {
     // A replay link runs exactly what was recorded (see applySavedState).
     applySavedState(params, hashState.state, { exact: Boolean(hashState.state.replay) });
     loadedFromHash = true;
-    if (hashState.state.replay?.events.length) player = new ReplayPlayer(hashState.state.replay);
+    if (hashState.state.replay?.events.length) player = new ReplayPlayer(hashState.state.replay, GRID_KEYS);
   } else if (hashState && 'error' in hashState) {
     hashError = hashState.error;
   }
