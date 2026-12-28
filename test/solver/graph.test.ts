@@ -6,7 +6,7 @@ import type { ShaderModuleSpec } from '../../src/shaders/modules';
 
 const buf = (label: string) => ({ label }) as unknown as GPUBuffer;
 
-function fakeDevice() {
+function fakeDevice(broken = '') {
   const log: string[] = [];
   const device = {
     pushErrorScope: () => undefined,
@@ -15,9 +15,10 @@ function fakeDevice() {
       log.push(`module ${label}`);
       return { label, getCompilationInfo: () => Promise.resolve({ messages: [] }) };
     },
-    createComputePipeline: ({ label }: { label: string }) => {
+    createComputePipelineAsync: ({ label }: { label: string }) => {
       log.push(`pipeline ${label}`);
-      return { label, getBindGroupLayout: () => ({}) };
+      if (label === broken) return Promise.reject(new Error('bad layout'));
+      return Promise.resolve({ label, getBindGroupLayout: () => ({}) });
     },
     createBindGroup: ({ label, entries }: { label: string; entries: GPUBindGroupEntry[] }) => {
       log.push(`group ${label} ${entries.map((e) => `${e.binding}:${(e.resource as { buffer: { label: string } }).buffer.label}`).join(',')}`);
@@ -46,6 +47,10 @@ describe('compilePasses', () => {
   it('rejects an entry point the module does not declare', async () => {
     const { device } = fakeDevice();
     await expect(compilePasses(device, 'test', { c: pass('c') })).rejects.toThrow(/does not declare/);
+  });
+  it('names the pass whose pipeline fails', async () => {
+    const { device } = fakeDevice('b');
+    await expect(compilePasses(device, 'test', { a: pass('a'), b: pass('b') })).rejects.toThrow(/"test: b".*bad layout/);
   });
 });
 

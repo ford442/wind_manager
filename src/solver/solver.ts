@@ -111,7 +111,7 @@ export interface Solver {
    * `s * upload.STRIDE`, then {@link Solver.upload} once.
    */
   staging: (substeps: number) => UniformWriter;
-  /** Queue the packed slots (one write per frame, before the frame is submitted). */
+  /** Queue the packed slots: one write per simulation frame, which must be submitted before the next one's. */
   upload: (substeps: number) => void;
   /**
    * Record substep `slot` into `enc`: copy its slot into the live uniforms,

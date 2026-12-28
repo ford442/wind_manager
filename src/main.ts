@@ -37,12 +37,14 @@ import { ReplayPlayer, ReplayRecorder, applyPatch, type ReplayEvent } from './si
 import { randomSeed, sanitizeSeed } from './sim/seed';
 import { SLICE_TIERS, applySliceTier, sliceNeeds } from './sim/tiers';
 import { bindTierMenu } from './gpu/tierMenu';
-import { GpuApp, type FrameContext, type GpuAppState } from './gpu/app';
+import { GpuApp, type FrameContext, type GpuAppState, type StepContext } from './gpu/app';
 import type { Tier } from './gpu/tiers';
 import { configureWebGPUCanvas, getWebGPUContext } from './gpu/canvas';
-import { setupCanvasResize } from './gpu/canvasSize';
+import { createCanvasSizer } from './gpu/canvasSize';
+import { CountInterval } from './gpu/frameClock';
+import { bindLoopControls, describeRenderScale, describeSpeed } from './gpu/loopControls';
 import { readBufferOnce, textureToPngDataUrl } from './gpu/readback';
-import { formatSpanTimes } from './gpu/profiler';
+import { formatSpanTimes, spanPart } from './gpu/profiler';
 import { bindGpuStatusPanel } from './gpu/statusPanel';
 import { SLICE_VARIANT } from './solver/variant';
 import { createInstruments, type Instruments } from './instruments/gpu';
@@ -72,20 +74,23 @@ import { $, $button, $canvas, $input, $select, $table, findById, setText, setTex
  * one; the other waits in `stash`), and both restart together so their
  * clocks match.
  *
- * Every frame steps the sim a fixed `dt × substeps` and advances the visual
- * clock (environment sway, sparkle) a fixed 1/60 s, so a run is a function
- * of its seed, its settings and the frames at which they changed: what the
- * replay links record (src/sim/replay.ts).
+ * A simulation frame ({@link stepFrame}) steps the sim a fixed `dt × substeps`
+ * and with it everything that belongs to the run: replay, bursts, instruments,
+ * the environment's sway. So a run is a function of its seed, its settings and
+ * the simulation frames at which they changed: what the replay links record
+ * (src/sim/replay.ts). `GpuApp` runs as many as real time asks for; a displayed
+ * frame ({@link drawFrame}) only shows the state they left.
  *
  * `?harness` renders offscreen without a frame loop and exposes
  * `window.__wmSlice` (src/sliceHarness.ts) for the check scripts.
  */
 
+/** Simulation frames between two readbacks for the status panel. */
 const DIAG_INTERVAL = 30;
-/** Charts and table refresh every this many frames. */
+/** Samples between two refreshes of the charts and the table. */
 const TOOL_INTERVAL = 6;
-/** Visual clock step per frame (s): fixed, not the wall clock (see above). */
-const FRAME_DT = 1 / 60;
+/** Only the sim moves the picture: between its frames, redraw no faster than this (ms), for the panel's changes. */
+const REDRAW_MS = 15;
 const HARNESS = new URLSearchParams(location.search).has('harness');
 initViewPrefs(HARNESS);
 registerOffline(HARNESS);
@@ -151,8 +156,6 @@ class ScenarioState {
   readonly recorder = new ReplayRecorder(GRID_KEYS);
   /** The state at the last reset: the start of the run a replay link reproduces. */
   base: SavedState | null = null;
-  /** Visual clock (s): FRAME_DT per rendered frame since reset. */
-  vclock = 0;
   lastRaw: RawRecord | null = null;
   wasBursting = false;
   constructor(readonly id: ScenarioId, readonly color: string, froudeK: () => number) {
@@ -206,6 +209,7 @@ function main(): void {
       compat: true,
     },
     spans: ['solver', 'render'],
+    pixelSpans: ['render'],
     build: async (gpu, format) => {
       const a = await buildScenarioGpu(gpu.device, format, paramsOf('A'), 'A');
       const r: SliceGpu = { device: gpu.device, format, a, b: null, targetB: { context: null, texture: null } };
@@ -222,9 +226,21 @@ function main(): void {
       bindSamples(r);
       syncAllUI();
       syncTierMenu();
+      loopControls.sync();
       resetSim();
     },
-    frame: recordFrame,
+    sim: {
+      state: () => (params.paused ? 'paused' : 'running'),
+      frameSeconds: () => params.dt * params.substeps,
+      record: stepFrame,
+      span: 'solver',
+      prepareBenchmark: (r) => r.a.drops.fill(r.device.queue, paramsOf('A')),
+    },
+    frame: drawFrame,
+    redrawMs: REDRAW_MS,
+    onRenderScale: () => sizerB?.invalidate(),
+    // A resized canvas would break the video.
+    holdRenderScale: () => videoRecorder.recording,
     afterSubmit: (r) => {
       r.a.instruments.collect();
       r.b?.instruments.collect();
@@ -244,6 +260,9 @@ function main(): void {
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
   const syncTierMenu = bindTierMenu($select('tier-select'), $('tier-status'), app, 'slice');
+  const loopControls = bindLoopControls(
+    { speed: $select('sim-speed'), step: $button('sim-step'), scale: $select('render-scale') }, app, pauseSim,
+  );
 
   /** Both scenarios on the device's tier; the advanced panel's grid sliders stop at its largest grid. */
   function applyTier(tier: Tier): void {
@@ -277,16 +296,12 @@ function main(): void {
     }
   }
 
-  if (!HARNESS) {
-    setupCanvasResize({
-      container: wrapB,
-      canvases: [canvasB],
-      onResize: () => {
-        const r = app.resources;
-        if (r?.targetB.context) configureWebGPUCanvas(r.targetB.context, r.device, r.format);
-      },
-    });
-  }
+  const sizerB = HARNESS ? null : createCanvasSizer({
+    container: wrapB,
+    canvas: canvasB,
+    scale: () => app.renderScale,
+    maxTexture: () => app.gpu?.device.limits.maxTextureDimension2D,
+  });
 
   async function setCompare(on: boolean): Promise<void> {
     if (on === compare) return;
@@ -314,7 +329,7 @@ function main(): void {
     }
     resetSim();
     renderMarkers();
-    refreshTool(true);
+    refreshTool();
   }
 
   function setEditing(id: ScenarioId): void {
@@ -410,7 +425,6 @@ function main(): void {
       const p = paramsOf(id);
       s.log.clear();
       s.log.setProbes(probes.list);
-      s.vclock = 0;
       s.lastRaw = null;
       s.base = serializeState(p);
       s.recorder.restart(s.base);
@@ -419,7 +433,7 @@ function main(): void {
       g.env.reset();
       g.instruments.reset(r.device.queue);
     }
-    refreshTool(true);
+    refreshTool();
   }
 
   function pauseSim(): void {
@@ -516,57 +530,66 @@ function main(): void {
 
   // --- frames ------------------------------------------------------------------
 
-  /**
-   * One command buffer per frame: per scenario, sim substeps (+ tracers),
-   * instruments, environment update, then its field + environment render pass.
-   */
-  function recordFrame(r: SliceGpu, f: FrameContext): void {
-    stepScenario(r, 'A', r.a, f.view, f.width, f.height, f);
+  /** One simulation frame of every running scenario. */
+  function stepFrame(r: SliceGpu, s: StepContext): void {
+    stepScenario(r, 'A', r.a, s.width, s.height, s);
     if (compare && r.b) {
-      const t = r.targetB;
-      const tex = t.texture ?? t.context?.getCurrentTexture();
-      if (tex) stepScenario(r, 'B', r.b, tex.createView(), tex.width, tex.height, f);
+      const { width, height } = r.targetB.texture ?? canvasB;
+      stepScenario(r, 'B', r.b, width, height, s);
     }
   }
 
   function stepScenario(
-    r: SliceGpu, id: ScenarioId, g: ScenarioGpu, view: GPUTextureView, width: number, height: number, f: FrameContext,
+    r: SliceGpu, id: ScenarioId, g: ScenarioGpu, canvasW: number, canvasH: number, f: StepContext,
+  ): void {
+    const p = paramsOf(id);
+    // Startup benchmark frames (GpuApp) only cost what a frame costs: they
+    // neither replay, record nor measure, and the run resets after them.
+    if (!f.benchmark) {
+      if (id === 'A' && player) {
+        for (const ev of player.take(g.sim.frame)) applyReplayEvent(r, g, p, ev);
+        if (player.remaining === 0) setReplayStatus();
+      }
+      scenarios[id].recorder.observe(g.sim.frame, serializeState(p));
+      tickBurst(p, p.dt * p.substeps);
+    }
+    // One span over both scenarios.
+    g.sim.step(p, f.enc, spanPart(f.timing, id === 'A', id === 'B' || !compare || !r.b));
+    const fields = g.sim.getFields();
+    if (!f.benchmark) {
+      g.instruments.configure(instrumentSource(p), settings, probes.list);
+      g.instruments.record(f.enc, fields, { time: g.sim.time, frame: g.sim.frame });
+    }
+    g.env.step(f.enc, p, fields, { simTime: g.sim.time, canvasW, canvasH }, p.dt * p.substeps);
+  }
+
+  /** Per scenario, its field + environment render pass. */
+  function drawFrame(r: SliceGpu, f: FrameContext): void {
+    sizerB?.apply();
+    const t = r.targetB;
+    const texB = compare && r.b ? t.texture ?? t.context?.getCurrentTexture() : undefined;
+    drawScenario('A', r.a, f.view, f.width, f.height, f, !texB);
+    if (r.b && texB) drawScenario('B', r.b, texB.createView(), texB.width, texB.height, f, true);
+  }
+
+  function drawScenario(
+    id: ScenarioId, g: ScenarioGpu, view: GPUTextureView, width: number, height: number, f: FrameContext, last: boolean,
   ): void {
     const s = scenarios[id];
     const p = paramsOf(id);
-    const timed = id === 'A';
-    if (!params.paused) {
-      // Startup benchmark frames (GpuApp) only cost what a frame costs: they
-      // neither replay, record nor measure, and the run resets after them.
-      if (!f.benchmark) {
-        if (id === 'A' && player) {
-          for (const ev of player.take(g.sim.frame)) applyReplayEvent(r, g, p, ev);
-          if (player.remaining === 0) setReplayStatus();
-        }
-        s.recorder.observe(g.sim.frame, serializeState(p));
-        tickBurst(p, p.dt * p.substeps);
-      }
-      g.sim.step(p, f.enc, timed ? f.timing('solver') : undefined);
-      if (!f.benchmark) {
-        g.instruments.configure(instrumentSource(p), settings, probes.list);
-        g.instruments.record(f.enc, g.sim.getFields(), { time: g.sim.time, frame: g.sim.frame });
-      }
-    }
     if (id === editing) {
       const bursting = p.burstRemaining > 0;
       if (bursting || s.wasBursting) syncBurstUI(p);
       s.wasBursting = bursting;
     }
-
-    s.vclock += FRAME_DT;
     const fields = g.sim.getFields();
     g.renderer.rebuildBindGroups(fields);
-    g.env.update(f.enc, p, fields, g.sim.time, FRAME_DT, width, height);
+    g.env.prepare(p, fields, { simTime: g.sim.time, canvasW: width, canvasH: height });
     const env = g.env;
     g.renderer.draw(
-      f.enc, view, p, fields, width, height, s.vclock,
+      f.enc, view, p, fields, width, height, g.sim.time,
       (pass) => env.draw(pass, p),
-      timed ? f.timing('render') : undefined,
+      spanPart(f.timing('render'), id === 'A', last),
     );
   }
 
@@ -613,19 +636,25 @@ function main(): void {
   }
 
   let diagBusy = false;
+  const diagDue = new CountInterval(DIAG_INTERVAL);
+  const toolDue = new CountInterval(TOOL_INTERVAL);
 
   function updateHud(r: SliceGpu): void {
     const g = gpuOf(editing) ?? r.a;
     setText('fps', app.stats.fps.toFixed(0));
     setText('sim-time', `${g.sim.time.toFixed(1)} s`);
+    setText('sim-rate', describeSpeed(app.clock, params.paused));
+    setText('render-size', describeRenderScale(app));
     setText('gpu-time', formatSpanTimes(app.profiler));
-    if (g.sim.frame % DIAG_INTERVAL === 0 && !diagBusy && !params.paused) {
+    // Eager while paused: a single step shows its numbers at once.
+    if (!diagBusy && diagDue.due(g.sim.frame, params.paused)) {
       diagBusy = true;
       runDiagnostics(r, g)
-        .catch((error: unknown) => console.error('diagnostics failed', error))
+        // Released while it was read (page closed, device lost): nothing to report.
+        .catch((error: unknown) => { if (app.resources === r) console.error('diagnostics failed', error); })
         .finally(() => { diagBusy = false; });
     }
-    if (g.sim.frame % TOOL_INTERVAL === 0) refreshTool(false);
+    if (toolDue.due(scenarios[editing].log.store.length, params.paused)) refreshTool();
   }
 
   async function runDiagnostics(r: SliceGpu, g: ScenarioGpu): Promise<void> {
@@ -662,7 +691,7 @@ function main(): void {
     const m = PROBE_QUANTITIES[q];
     probeQuantity.add(new Option(`Probes: ${m.label} (${m.unit})`, q));
   }
-  probeQuantity.addEventListener('change', () => refreshTool(true));
+  probeQuantity.addEventListener('change', () => refreshTool());
 
   /** Two measures of each running scenario on one chart: solid and dashed, in the scenario's color. */
   function pairChart(chart: LiveChart, solid: string, dashed: string, solidName: string, dashedName: string): void {
@@ -699,8 +728,7 @@ function main(): void {
     charts.probes.update(lines, alignTables(tables), PROBE_QUANTITIES[q].unit);
   }
 
-  function refreshTool(force: boolean): void {
-    if (!force && params.paused) return;
+  function refreshTool(): void {
     pairChart(charts.front, 'cold_front_m', 'gust_front_m', 'cold-pool edge', 'gust front');
     pairChart(charts.speed, 'front_speed_m_s', 'theory_speed_m_s', 'measured', 'k√(g′h)');
     pairChart(charts.budget, 'evaporated_g_per_m', 'vapor_excess_g_per_m', 'evaporated', 'vapour excess');
@@ -745,7 +773,7 @@ function main(): void {
     const last = probes.list[probes.list.length - 1];
     if (last) probeQuantity.value = primaryQuantity(last);
     renderMarkers();
-    refreshTool(true);
+    refreshTool();
   };
 
   // Instrument settings
@@ -756,7 +784,7 @@ function main(): void {
       const v = Number(el.value);
       if (Number.isFinite(v) && v > 0) settings[key] = v;
       el.value = String(settings[key]);
-      refreshTool(true);
+      refreshTool();
     });
   };
   bindSetting('inst-dtv', 'coldDtv');
@@ -949,18 +977,18 @@ function main(): void {
       const r = app.resources;
       if (!r) return;
       await Promise.all([r.a.instruments.drain(), r.b?.instruments.drain()]);
-      refreshTool(true);
+      refreshTool();
     },
     csv: (id = 'A') => scenarios[id].log.store.toCsv(),
     columns: (id = 'A') => scenarios[id].log.store.columns().map((c) => c.key),
     chart(name: ChartName) {
-      refreshTool(true);
+      refreshTool();
       const c = charts[name];
       return { labels: c.labels, data: c.data.map((col) => Array.from(col, (v) => (v === undefined ? null : v))) };
     },
     setProbeQuantity(q) {
       probeQuantity.value = q;
-      refreshTool(true);
+      refreshTool();
     },
     compare: (on) => setCompare(on),
     edit: (id) => setEditing(id),
@@ -987,11 +1015,13 @@ function main(): void {
     },
   };
 
-  window.addEventListener('beforeunload', () => app.dispose());
+  // Not `beforeunload`, which also fires for navigations that then do not
+  // happen; a persisted page may come back from the back/forward cache.
+  window.addEventListener('pagehide', (e) => { if (!e.persisted) app.dispose(); });
   if (HARNESS) installSliceHarness(app, params, { applySimulationChanges, resetSim, tool });
   syncSeedUI();
   renderMarkers();
-  refreshTool(true);
+  refreshTool();
   void app.start();
 }
 

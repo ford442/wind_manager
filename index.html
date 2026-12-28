@@ -121,6 +121,8 @@
     .slider .row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
     .slider .row span:last-child { font-family: ui-monospace, monospace; color: var(--accent); }
     input[type=range] { width: 100%; accent-color: var(--accent); }
+    .speed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; margin: 8px 0; }
+    .speed-row select { width: auto; min-width: 90px; margin: 0; }
     .stats { font-size: 12px; display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; }
     .stats .k { color: var(--muted); }
     .stats .v { font-family: ui-monospace, monospace; text-align: right; }
@@ -759,8 +761,10 @@
           <div class="label">Simulation</div>
           <div class="btn-row">
             <button id="pause" title="Pause / resume simulation time">Pause</button>
+            <button id="sim-step" type="button" title="Pause and advance one simulation frame">Step</button>
             <button id="reset" title="Reset fields to ambient — keep current settings">Reset</button>
           </div>
+          <label class="speed-row" title="Simulated time against real time. The result is the same at every speed.">Speed <select id="sim-speed"></select></label>
           <details class="advanced-section" id="advanced-section">
             <summary>Advanced — grid &amp; solver</summary>
             <div class="advanced-body">
@@ -811,9 +815,11 @@
           <div class="stats" style="margin-top:10px">
             <span class="k">Status</span><span class="v" id="status">initializing</span>
             <span class="k">Sim time</span><span class="v" id="sim-time">0.0 s</span>
+            <span class="k">Speed</span><span class="v" id="sim-rate">—</span>
             <span class="k">FPS</span><span class="v" id="fps">—</span>
             <span class="k">GPU time</span><span class="v" id="gpu-time">—</span>
             <span class="k"><label for="tier-select">Quality tier</label></span><span class="v"><select id="tier-select" title="Grid size and droplet pool for this GPU. Auto picks from the GPU's limits and a short benchmark at start."></select> <span id="tier-status">—</span></span>
+            <span class="k"><label for="render-scale">Resolution</label></span><span class="v"><select id="render-scale" title="Share of the display's resolution to draw. Auto lowers it while the GPU needs more than a 60 fps frame. The simulation is not affected."></select> <span id="render-size">—</span></span>
             <span class="k">T range</span><span class="v" id="t-range">—</span>
             <span class="k">Max speed</span><span class="v" id="max-speed">—</span>
             <span class="k">Max |div u|</span><span class="v" id="max-divergence">—</span>

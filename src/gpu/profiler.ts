@@ -9,24 +9,39 @@
  * is null) and the HUD says so.
  */
 
-/** Where a span's timestamps go: write `begin` on the first pass, `end` on the last. */
+/**
+ * Where a span's timestamps go: write `begin` on the first pass, `end` on the
+ * last. One that is undefined belongs to another part of the span ({@link spanPart}).
+ */
 export interface PassTiming {
   querySet: GPUQuerySet;
-  begin: number;
-  end: number;
+  begin: number | undefined;
+  end: number | undefined;
 }
 
-/** Timestamp writes for one pass of a span: `first` / `last` pick the writes it carries. */
+/**
+ * One of several recordings that share a span (the simulation frames of one
+ * displayed frame, two scenarios): the first writes its start, the last its end.
+ */
+export function spanPart(timing: PassTiming | undefined, first: boolean, last: boolean): PassTiming | undefined {
+  if (!timing) return undefined;
+  return { querySet: timing.querySet, begin: first ? timing.begin : undefined, end: last ? timing.end : undefined };
+}
+
+/** Timestamp writes for one compute or render pass of a span: `first` / `last` pick the writes it carries. */
 export function passTimestamps(
   timing: PassTiming | undefined,
   first: boolean,
   last: boolean,
 ): GPUComputePassTimestampWrites | undefined {
-  if (!timing || (!first && !last)) return undefined;
+  const begin = first ? timing?.begin : undefined;
+  const end = last ? timing?.end : undefined;
+  // A descriptor that writes nothing is a validation error.
+  if (!timing || (begin === undefined && end === undefined)) return undefined;
   return {
     querySet: timing.querySet,
-    ...(first && { beginningOfPassWriteIndex: timing.begin }),
-    ...(last && { endOfPassWriteIndex: timing.end }),
+    ...(begin !== undefined && { beginningOfPassWriteIndex: begin }),
+    ...(end !== undefined && { endOfPassWriteIndex: end }),
   };
 }
 
@@ -35,6 +50,10 @@ export type SpanTimes = Readonly<Record<string, number>>;
 export class GpuProfiler {
   /** Latest resolved times in ms, by span; null until the first readback. */
   latest: SpanTimes | null = null;
+  /** Simulation frames in the frame {@link latest} was measured in. */
+  latestSteps = 0;
+  /** Samples resolved so far. */
+  samples = 0;
 
   private readonly querySet: GPUQuerySet;
   private readonly resolveBuf: GPUBuffer;
@@ -44,6 +63,7 @@ export class GpuProfiler {
   private pending = false;
   private used = new Set<string>();
   private pendingSpans: string[] = [];
+  private pendingSteps = 0;
   private mapping: Promise<void> | null = null;
 
   constructor(
@@ -63,10 +83,19 @@ export class GpuProfiler {
     });
   }
 
-  /** Start a frame; true when this frame is sampled. */
-  beginFrame(): boolean {
+  /**
+   * Start a displayed frame that runs `steps` simulation frames; true when it
+   * is sampled. A frame that is not `representative` (a fast display's frames
+   * between two simulation frames) leaves the sample to the next one that is.
+   */
+  beginFrame(steps = 0, representative = true): boolean {
     this.used.clear();
-    this.sampling = !this.pending && ++this.frame % this.every === 0;
+    if (!this.pending) this.frame++;
+    this.sampling = !this.pending && representative && this.frame >= this.every;
+    if (this.sampling) {
+      this.frame = 0;
+      this.pendingSteps = steps;
+    }
     return this.sampling;
   }
 
@@ -103,6 +132,8 @@ export class GpuProfiler {
         out[name] = Math.max(0, Number(t[2 * i + 1]! - t[2 * i]!) / 1e6);
       }
       this.latest = out;
+      this.latestSteps = this.pendingSteps;
+      this.samples++;
       this.pending = false;
     }).catch(() => {
       // Device lost or buffer destroyed mid-map: drop this sample.

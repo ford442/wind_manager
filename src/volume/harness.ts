@@ -32,8 +32,11 @@ export interface VolumeHarnessApi {
   applyPreset: (id: string) => void;
   set: (patch: Partial<VolumeParams>) => Promise<void>;
   reset: () => void;
-  /** Advance `frames` frames (solver + scene update + draw), then wait for the GPU. */
-  run: (frames: number) => Promise<void>;
+  /**
+   * Advance `frames` simulation frames, then wait for the GPU. The scene is
+   * updated and drawn after each, or after every `perDraw` (default 1).
+   */
+  run: (frames: number, perDraw?: number) => Promise<void>;
   /**
    * Draw `frames` frames without advancing the solver (the mist's temporal
    * accumulation converges on a still scene): what a screenshot needs. With
@@ -166,9 +169,9 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     reset: hooks.reset,
     // Each frame's scene step is `substeps × dt` (see recordFrame), whatever
     // wall-clock step the app passes. The solver waits for a pending voxelization.
-    async run(frames) {
+    async run(frames, perDraw) {
       await hooks.solidsPending();
-      await app.run(frames);
+      await app.run(frames, 1 / 60, perDraw);
     },
     async render(frames, animate = false) {
       const paused = params.paused;

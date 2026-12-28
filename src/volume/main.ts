@@ -1,4 +1,5 @@
-import { GpuApp, type FrameContext, type GpuAppState } from '../gpu/app';
+import { GpuApp, type FrameContext, type GpuAppState, type StepContext } from '../gpu/app';
+import { bindLoopControls, describeRenderScale, describeSpeed } from '../gpu/loopControls';
 import { formatSpanTimes, type GpuProfiler } from '../gpu/profiler';
 import { bindGpuStatusPanel } from '../gpu/statusPanel';
 import { compileShaderModule } from '../gpu/shader';
@@ -30,13 +31,13 @@ import { formatPhysics, physicsRange } from '../ui/physicsRange';
 import { buildPhysicsExtras } from '../ui/physicsExtras';
 import { DIST_LABEL, DROP_SIZE_DISTS, clampDropSize, isDropSizeDist, sauterRadius } from '../physics/dropsize';
 import type { Instruments } from '../instruments/gpu';
-import { $, $canvas, $input, $select, createEl, findById, isFormControl } from '../ui/dom';
+import { $, $button, $canvas, $input, $select, createEl, findById, isFormControl } from '../ui/dom';
 import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
 
 /**
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
- * where the browser supports it), one command buffer per frame: solver
- * substeps, then the yard renderer (src/volume/scene.ts). The yard itself is
+ * where the browser supports it): solver substeps per simulation frame, the
+ * yard renderer (src/volume/scene.ts) per displayed frame. The yard itself is
  * a glTF asset (public/models/yard.glb) whose solid nodes the GPU voxelizes
  * into the solver's mask (src/volume/voxelize.ts) at start, on a grid change
  * and when solids are toggled. Parameters, camera and UI live for the page's
@@ -133,6 +134,7 @@ function main(): void {
     // to read for "60 fps at the budget" on real hardware (frame ms alone
     // includes vsync waits). The panel draws them against 16.7 ms.
     spans: ['solver', ...YARD_SPANS],
+    pixelSpans: ['opaque', 'volume', 'post'],
     build: (gpu, format) => buildVolumeGpu(gpu.device, format, params),
     destroy: destroyVolumeGpu,
     onReady: (r) => {
@@ -144,8 +146,19 @@ function main(): void {
       renderBufferTable();
       syncUi();
       syncTierMenu();
+      loopControls.sync();
     },
-    frame: recordFrame,
+    sim: {
+      // The solver waits while solids are re-voxelized.
+      state: () => (params.paused ? 'paused' : solidsJob ? 'held' : 'running'),
+      frameSeconds,
+      record: stepFrame,
+      span: 'solver',
+      prepareBenchmark: (r) => r.fields.fillDrops(r.device.queue, params),
+    },
+    frame: drawFrame,
+    // A resized canvas would break the video.
+    holdRenderScale: () => tool.recording(),
     afterSubmit: (r) => tool.afterSubmit(r),
     afterFrame: afterFrame,
     onState: onAppState,
@@ -156,6 +169,9 @@ function main(): void {
   });
   const showPanel = bindGpuStatusPanel($('gpu-error'), app);
   const syncTierMenu = bindTierMenu($select('tier-select'), $('tier-status'), app, 'volume');
+  const loopControls = bindLoopControls(
+    { speed: $select('sim-speed'), step: $button('sim-step'), scale: $select('render-scale') }, app, pause,
+  );
 
   /** The device's tier: pool, parcel scale, grid and the grids the menu offers. */
   function applyTier(tier: Tier): void {
@@ -269,22 +285,24 @@ function main(): void {
   /** Harness only: step the scene over the frozen wind while the solver is paused. */
   let animateScene = false;
 
-  /**
-   * Each frame advances `substeps × dt` of sim time; the scene animates by
-   * the same step (nothing moves while paused or while solids are re-voxelized).
-   */
-  function recordFrame(r: VolumeGpu, f: FrameContext): void {
+  /** Sim time of one simulation frame (s). */
+  function frameSeconds(): number {
+    return params.substeps * params.dt;
+  }
+
+  function stepFrame(r: VolumeGpu, s: StepContext): void {
+    r.sim.step(params, s.enc, s.timing);
+    // Startup benchmark frames (GpuApp) do not measure; the run resets after them.
+    if (!s.benchmark) tool.record(r, s.enc);
+  }
+
+  /** The scene animates by the sim time that passed since the last displayed frame (none while paused). */
+  function drawFrame(r: VolumeGpu, f: FrameContext): void {
     camera.update(pollInput(), f.dt);
-    const stepping = !params.paused && !solidsJob;
-    if (stepping) {
-      r.sim.step(params, f.enc, f.timing('solver'));
-      // Startup benchmark frames (GpuApp) do not measure; the run resets after them.
-      if (!f.benchmark) tool.record(r, f.enc);
-    }
-    const animate = stepping || (animateScene && !solidsJob);
+    const steps = animateScene && !solidsJob ? 1 : f.steps;
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
-      dt: animate ? params.substeps * params.dt : 0, headroom: headroom(),
+      dt: steps * frameSeconds(), headroom: headroom(),
       timing: (span) => f.timing(span),
     });
   }
@@ -295,7 +313,7 @@ function main(): void {
   }
 
   function afterFrame(r: VolumeGpu): void {
-    tool.afterFrame(r);
+    tool.afterFrame();
     const now = performance.now();
     if (!probeBusy && now - lastProbe > 1000 && !params.paused) {
       probeBusy = true;
@@ -333,9 +351,9 @@ function main(): void {
     const g = r.fields.grid;
     const { fps, frameMs } = app.stats;
     const lines = [
-      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · t = ${r.sim.time.toFixed(1)} s`,
+      `${fps.toFixed(0)} fps · ${frameMs.toFixed(1)} ms/frame · t = ${r.sim.time.toFixed(1)} s · ${describeSpeed(app.clock, params.paused)}`,
       `grid ${g.nx}×${g.ny}×${g.nz} · ${r.fields.solidCells.toLocaleString()} solid cells${solidsJob ? ' (voxelizing…)' : ''} · latent ${params.latentOn ? 'ON' : 'OFF'} · ${params.pressureCycles} V-cycles`,
-      `${camera.mode === 'walk' ? `first person at (${camera.walkPos[0].toFixed(1)}, ${camera.walkPos[2].toFixed(1)}) m` : 'orbit'} · ${params.quality} quality · ${app.extendedRange ? `HDR ×${headroom()}` : 'SDR'}`,
+      `${camera.mode === 'walk' ? `first person at (${camera.walkPos[0].toFixed(1)}, ${camera.walkPos[2].toFixed(1)}) m` : 'orbit'} · ${params.quality} quality · ${describeRenderScale(app)} · ${app.extendedRange ? `HDR ×${headroom()}` : 'SDR'}`,
       `GPU: ${formatSpanTimes(app.profiler)}${app.generation > 1 ? ` · device #${app.generation}` : ''}`,
     ];
     if (probe) {
@@ -559,10 +577,10 @@ function main(): void {
     params.paused = !params.paused;
     $('pause').textContent = params.paused ? 'Resume' : 'Pause';
   });
-  const pause = () => {
+  function pause(): void {
     params.paused = true;
     $('pause').textContent = 'Resume';
-  };
+  }
   labelSliders();
   bindViewPrefControls(
     findById('palette-select', HTMLSelectElement),
@@ -686,7 +704,9 @@ function main(): void {
   }
   syncUi();
 
-  window.addEventListener('beforeunload', () => app.dispose());
+  // Not `beforeunload`, which also fires for navigations that then do not
+  // happen; a persisted page may come back from the back/forward cache.
+  window.addEventListener('pagehide', (e) => { if (!e.persisted) app.dispose(); });
   if (harness) {
     installVolumeHarness(app, params, camera, {
       applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,

@@ -84,7 +84,7 @@ type Slot = { buffer: GPUBuffer; state: 'free' | 'copied' | 'mapping' | 'ready';
 
 /**
  * GPU probes and diagnostics (src/shaders/instruments.wgsl): three small
- * dispatches per frame reduce the fields to a 640-byte record, which is
+ * dispatches per simulation frame reduce the fields to a 640-byte record, which is
  * copied into a ring of `MAP_READ` buffers and mapped asynchronously. The
  * frame never waits on a map; a sample arrives a frame or two later, in
  * order, through `onSample`.

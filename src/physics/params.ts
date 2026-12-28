@@ -93,12 +93,12 @@ export const PHYSICS_SCHEMA = {
   dt: number({
     label: 'Timestep', unit: 's', min: 1 / 480, max: 1 / 40, step: 1 / 480, default: 1 / 120,
     format: (v) => `${trim(v * 1000, 1)} ms`,
-    doc: 'Solver substep; a frame runs `substeps` of them.',
+    doc: 'Solver substep; a simulation frame runs `substeps` of them.',
   }),
   substeps: number({
     label: 'Substeps', unit: '', min: 1, max: 8, step: 1, integer: true, default: 2,
     format: (v) => `${v}`,
-    doc: 'Substeps per rendered frame.',
+    doc: 'Substeps per simulation frame.',
   }),
   pressureCycles: number({
     label: 'Pressure cycles', unit: '', min: 1, max: 4, step: 1, integer: true,

@@ -120,7 +120,7 @@ Fields are compared relative to their own variation, with gates that tighten tow
 
 #### Tool acceptance (`npm run check:tool`)
 
-`scripts/tool-acceptance.mjs` drives the [measure-and-compare tool](#measure-compare-export) headlessly (SwiftShader without a GPU, a few minutes): it records a run with a seed, probes, an ambient change and a burst, then checks that two pages opened on its replay link render the identical frame and that it is the original run's frame (byte-for-byte PNG), that another seed renders a different one, that each probe's CSV series equals what its chart draws (scenario A alone, and B on the joined A/B time axis), that the GPU instruments agree with their CPU twin on the same fields (slice and yard volume), and that scenario B, a copy of A, renders A's frame.
+`scripts/tool-acceptance.mjs` drives the [measure-and-compare tool](#measure-compare-export) headlessly (SwiftShader without a GPU, a few minutes): it records a run with a seed, probes, an ambient change and a burst, then checks that two pages opened on its replay link render the identical frame and that it is the original run's frame (byte-for-byte PNG), also when the page draws only every fourth simulation frame, that another seed renders a different one, that each probe's CSV series equals what its chart draws (scenario A alone, and B on the joined A/B time axis), that the GPU instruments agree with their CPU twin on the same fields (slice and yard volume), and that scenario B, a copy of A, renders A's frame.
 
 ```bash
 npm run check:tool              # -- --frames 40 (frames per run)
@@ -149,9 +149,9 @@ Instead of refusing an adapter that lacks a limit, both apps pick a **quality ti
 | Medium | 384 × 96 / 384 × 192 | 150 000 | yard, slab, coarse | 100 000 (parcels carry 2× the drops) | low |
 | Low | 256 × 64 / 256 × 128 | 100 000 | coarse (64 × 16 × 32), yard | 50 000 (4×) | low (fewer raymarch steps) |
 
-At start the app takes the highest tier whose buffers and per-stage limits fit `adapter.limits`, caps it by adapter class (software and compatibility-mode adapters start at low; phones, and adapters that offer only WebGPU's minimum compute limits, at medium), then runs a **short benchmark** on the device it got: 3 warm-up and 8 timed frames, GPU time from `timestamp-query` when available (budget 22 ms) or wall time (30 ms). Over budget, it steps down a tier on the same device and measures again. The result is remembered per adapter (`localStorage`), so the benchmark runs once. Volume tiers lower the droplet pool by giving each simulated parcel more physical drops, so the spray's water flux is unchanged.
+At start the app takes the highest tier whose buffers and per-stage limits fit `adapter.limits`, caps it by adapter class (software and compatibility-mode adapters start at low; phones, and adapters that offer only WebGPU's minimum compute limits, at medium), then runs a **short benchmark** on the device it got: 3 warm-up and 8 timed frames, GPU time from `timestamp-query` when available (budget 22 ms) or wall time (30 ms). It measures a run under way, not an empty domain: the drop pool first gets about as many drops as the emitters keep in the air. Over budget, it steps down a tier on the same device and measures again. The result is remembered per adapter (`localStorage`), so the benchmark runs once, and again when a new version of the app measures differently. Volume tiers lower the droplet pool by giving each simulated parcel more physical drops, so the spray's water flux is unchanged.
 
-The **Quality tier** menu in each panel shows the tier, why it was chosen and the benchmark; *Auto* goes back to the automatic choice (and forgets the benchmark), *High / Medium / Low* restarts the device at that tier. Only when not even the low tier fits does the page show a `GpuLimitError`, naming the limit.
+The **Quality tier** menu in each panel shows the tier, why it was chosen and the benchmark; *Auto* goes back to the automatic choice (and forgets the benchmark), *High / Medium / Low* restarts the device at that tier. The menu **Resolution** next to it is separate: it sets how many pixels are drawn and never touches the simulation (see [Simulation speed and display](#simulation-speed-and-display)). Only when not even the low tier fits does the page show a `GpuLimitError`, naming the limit.
 
 **Compatibility mode** (the slice only): when no core adapter exists, the slice requests a `featureLevel: 'compatibility'` adapter (OpenGL ES / D3D11 class) with the storage buffers its render pipelines use per stage (4 in vertex, 6 in fragment shaders), and starts at the low tier. Its buffers are not yet repacked into WebGPU's compatibility defaults (4 per stage, 0 in vertex shaders), so adapters that offer only those fail with a clear message. The volume stays core-only: its mist raymarch reads the depth texture with `textureLoad`, which compatibility mode does not allow.
 
@@ -218,7 +218,7 @@ The slice's budgets are per metre of depth. Thresholds and k are under *Instrume
 
 - Every random number the GPU draws hashes a per-dispatch seed that the CPU counts up from the run's seed (`src/sim/seed.ts`; seed 1 is the counter the solver always used, so default runs are unchanged).
 - Where a new drop or tracer lands in its pool is assigned on the CPU (`Emitter.slot`), not by an atomic counter racing between threads; the two-way coupling already sums in fixed-point integers, which do not depend on order.
-- The sim steps a fixed `dt × substeps` per frame and the visual clock (grass and tree sway, sparkle) a fixed 1/60 s per frame, never the wall clock; bursts count down in sim time.
+- The sim advances a fixed `dt × substeps` per simulation frame, and grass, trees and sparkle follow the sim's time, never the wall clock; bursts count down in sim time. A display refresh runs zero, one or several simulation frames ([below](#simulation-speed-and-display)), which changes when a frame is shown, not what is in it.
 - The recorder logs every parameter change as a patch keyed by the sim frame it first applies to (`src/sim/replay.ts`); *Copy replay link* puts the state at the last reset, the seed and that log in the URL (share codec **v2**; v1 links still load, with seed 1). Opening it replays the changes at the same frames. A replay link loads its parameters exactly as recorded: the stability nudge a plain link gets on load (more substeps for a coarse grid) is skipped.
 
 Two pages on one replay link therefore render identical frames on the same GPU (`npm run check:tool` checks it, and that the frame is the original run's). One exception: with **coalescence** on, which drops pair up in a cell depends on which thread reaches the cell's slot first, so on a GPU that schedules threads nondeterministically such runs are reproducible statistically, not bit for bit (SwiftShader's are bit for bit).
@@ -318,7 +318,7 @@ Semi-implicit Stokes drag with Reynolds correction. Droplets feel gravity and in
 ### Numerics
 
 - Stable-fluids style advection + collocated multigrid pressure projection
-- Substeps per frame for stiff droplet coupling
+- Substeps per simulation frame for stiff droplet coupling
 - Fixed-point atomic accumulation for GPU scatter deposits
 - Default grid: 512×128 over a 32 m × 8 m domain (~62 mm cells)
 
@@ -629,7 +629,15 @@ A policy is a `const bool` in the prelude, so `if (BUOYANCY_Y_SPREAD) { … }` c
 
 **Shared parameters.** `src/physics/params.ts` is one schema (label, unit, range, step, default, format) for the parameters both apps share: ambient T and RH, latent heat, obstacles, dt, substeps, pressure cycles, relaxation and damping, and the extended-physics toggles and coefficients (both apps build their **Extended physics** panel from it, `src/ui/physicsExtras.ts`). It provides both apps' defaults (the volume's day is hotter and drier), the sliders' ranges and labels, the decode and clamping of saved states and share links, the shared part of both `Params` uniforms, and the C++ reference's scenario (`check:ref`).
 
-**GPU lifecycle.** `src/gpu/app.ts` (`GpuApp`) owns what both pages used to repeat: adapter and device with the limits the app needs, canvas configuration and resize, `uncapturederror` routing, timestamp-query profiling (the HUD's GPU time per span) and the frame loop, paused while the tab is hidden. **A lost device is recovered without a reload**: the app requests a new device and rebuilds every GPU resource from the current parameters (simulation restarts from t = 0), retrying with backoff. If the device is lost three times within 30 s it stops and the panel offers *Retry*; a validation error stops the loop and offers *Restart GPU*. The harness APIs expose `loseDevice()` to test this.
+### Simulation speed and display
+
+One simulation frame is `dt × substeps` (1/60 s by default), on every machine. `FrameClock` (`src/gpu/frameClock.ts`) turns the time between two display refreshes into a number of simulation frames, so a 144 Hz display skips some refreshes, a 30 Hz one runs two frames per refresh, and both simulate one second per second. Each simulation frame is recorded into its own command buffer and submitted before the next one, so its uniforms, bursts, recorder entry and instrument sample belong to it alone. When frames take longer than 1/24 s the rest of the time is dropped instead of caught up, and the panel says how fast the sim runs and that the GPU cannot keep up.
+
+- **Speed** (¼×, ½×, 1×, 2×) changes how many simulation frames run per second, not what is in them. **Step** pauses and advances exactly one.
+- **Pause** holds everything that moves, including the sway of the grass and trees; the view still follows the camera and the overlay settings.
+- **Resolution**: the canvas has one pixel per device pixel, up to 2.5 per CSS pixel. *Auto* draws at 100, 85, 70, 60 or 50 % of that: it lowers the share while the GPU needs more than 15 ms per displayed frame and the passes that depend on the pixel count are a real part of that, and raises it again when the sharper size would fit with a margin (`src/gpu/renderScale.ts`). Without `timestamp-query` it goes by the time between frames. A fixed share turns that off. The grid, the drop pool and every simulated value are the same at any resolution.
+
+**GPU lifecycle.** `src/gpu/app.ts` (`GpuApp`) owns what both pages used to repeat: adapter and device with the limits the app needs, canvas configuration and resize, `uncapturederror` routing, timestamp-query profiling (the HUD's GPU time per span) and the frame loop, paused while the tab is hidden. The loop never has more than a few displayed frames waiting on the GPU. **A lost device is recovered without a reload**: the app requests a new device and rebuilds every GPU resource from the current parameters (simulation restarts from t = 0), retrying with backoff. If the device is lost three times within 30 s it stops and the panel offers *Retry*; a validation error stops the loop and offers *Restart GPU*. The harness APIs expose `loseDevice()` to test this.
 
 ## Configuration gallery
 
@@ -704,6 +712,7 @@ src/
   analysis/     density-current and wet-bulb theory, series store + CSV, legacy VTK writer, Open-Meteo client
   tool/         uPlot charts, capture (PNG / WebM), diagnostics table, probe UI, weather form
   gpu/          GpuApp (device, canvas, device-loss recovery, errors, profiling, frame loop),
+                frameClock (sim frames per refresh), renderScale (governor), canvasSize, loopControls,
                 quality tiers (tiers, tierSettings, tierMenu), shader compilation, readback, status panel
   pwa.ts        offline service-worker registration (production builds only)
   solver/       the shared solver: variant (dimension + policies + prelude), pass graph, substep
@@ -723,7 +732,8 @@ src/
                 table, CPU ground mask, placing the yard on it), pressure hierarchy,
                 fields, step, scene (renderer), yardUniform, blueNoise, camera, gestures (touch), probe,
                 tool (measure panel), tiers, harness, main
-test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, params, state, presets, grid,
+test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, frame clock,
+               render scale, canvas size, params, state, presets, grid,
                camera + input, glTF, voxelizer, volume terrain, yard uniform layout, blue noise, instruments layout + CPU twin,
                theory, series/CSV, VTK, weather, seeds and replay)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)

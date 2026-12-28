@@ -46,14 +46,15 @@ export interface Sim {
  * Uniform data is uploaded **inside the command encoder**, never with
  * `queue.writeBuffer` on a live binding while a pass is being recorded (queue
  * writes all land before `submit`, so every dispatch in the pass would see the
- * last value written). Each frame:
+ * last value written). Each simulation frame:
  *
  * 1. Every substep's global `Params` and its full emitter array are packed into
  *    one slot of a staging buffer, and the staging buffer is written once.
  * 2. Each substep starts with `copyBufferToBuffer` from its slot into the live
  *    `Params` uniform and the live `EmitterParams` array. All substeps (and the
- *    tracer passes) are recorded into the caller's encoder: one command buffer
- *    per frame, shared with the environment and field render passes.
+ *    tracer passes) are recorded into the caller's encoder. The caller submits
+ *    it before it steps again: the next frame's write replaces the staging
+ *    buffer, so two frames in one command buffer would both read the second's.
  * 3. All water emitters emit in **one** `emit` dispatch and all air emitters in
  *    one `air_inject` dispatch; `workgroup_id.y` selects the emitter row.
  *

@@ -1,3 +1,4 @@
+import { CountInterval } from '../gpu/frameClock';
 import { readBufferOnce } from '../gpu/readback';
 import { createInstruments, type Instruments } from '../instruments/gpu';
 import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type ProbeKind, type RawRecord, isProbeKind } from '../instruments/layout';
@@ -57,7 +58,10 @@ export interface VolumeTool {
   /** After the frame's substeps, in the same encoder. */
   record: (r: VolumeToolGpu, enc: GPUCommandEncoder) => void;
   afterSubmit: (r: VolumeToolGpu) => void;
-  afterFrame: (r: VolumeToolGpu) => void;
+  /** After each displayed frame: refresh the charts when enough new samples are in. */
+  afterFrame: () => void;
+  /** A video is being recorded. */
+  recording: () => boolean;
   harness: VolumeToolHarness;
 }
 
@@ -76,7 +80,8 @@ export function setupVolumeTool(
   const log = new InstrumentLog(3, () => settings.froudeK);
   const probes = new ProbeSet();
   let lastRaw: RawRecord | null = null;
-  let frames = 0;
+  /** Charts and table refresh every this many samples; at each one while paused (single steps). */
+  const refreshDue = new CountInterval(6);
 
   const charts = {
     front: new LiveChart($('chart-front'), 'Cold-pool edge — and gust front, dashed — furthest from the hose', 'm'),
@@ -297,8 +302,9 @@ export function setupVolumeTool(
       }
     },
     afterFrame() {
-      if (++frames % 6 === 0 && !params.paused) refresh();
+      if (refreshDue.due(log.store.length, params.paused)) refresh();
     },
+    recording: () => video.recording,
     harness: {
       setProbes: (defs) => probes.set(defs),
       async drain() {
