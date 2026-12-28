@@ -9,6 +9,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>wind_manager — evaporative downdraft (coupled air ⇄ droplet ⇄ thermal)</title>
   <link rel="stylesheet" href="/src/styles/slice.css">
+  <link rel="stylesheet" href="/src/styles/scale.css">
 </head>
 <body>
   <div class="wrap">
@@ -56,6 +57,14 @@
             <canvas id="c-b" tabindex="0" aria-label="Yard simulation, scenario B. Arrow keys move the selected emitter." aria-describedby="canvas-keys"></canvas>
             <span class="scn-badge"><span class="swatch" style="background:#e76624"></span>B</span>
           </div>
+        </div>
+        <div class="scale-bar">
+          <div id="legend" class="legends" hidden></div>
+          <div id="scale-range" hidden></div>
+        </div>
+        <div class="readout-bar">
+          <button id="read-toggle" type="button" aria-pressed="false" title="Pin a point and read the values there: tap or drag on the slice, or use the arrow keys">Read values</button>
+          <div id="readout" class="readout"></div>
         </div>
         <div class="canvas-toolbar">
           <div class="toggle-row" title="Composite painterly sky, grass, trees from the art playground on top of physics overlays">
@@ -175,6 +184,9 @@
               <li><strong>Temperature</strong> — warm spray / cold downdraft (default)</li>
               <li><strong>Humidity</strong> — moisture field; ground band shows accumulated deposition when enabled</li>
               <li><strong>Moisture</strong> — dedicated ground view: puddle + vapor stain map (persists after spray stops)</li>
+              <li><strong>Buoyancy (T<sub>v</sub>)</strong> — virtual temperature minus ambient: cold <em>and</em> dry air sinks</li>
+              <li><strong>Vorticity</strong> — local rotation: blue clockwise, warm anticlockwise</li>
+              <li><strong>Pressure</strong> — pressure minus ambient, from the solver's projection</li>
               <li><strong>Droplets</strong> — Lagrangian spray particles</li>
               <li><strong>Flow tracers</strong> — passive markers riding the wind; enable streaks for paths</li>
             </ul>
@@ -262,6 +274,9 @@
             <button id="ov-temp" class="active" title="Temperature field — blue cold downdraft, warm spray column">Temperature</button>
             <button id="ov-hum" title="Relative humidity field + ground moisture band">Humidity</button>
             <button id="ov-moisture" title="Ground moisture — accumulated vapor stain + puddles along the floor">Moisture</button>
+            <button id="ov-tvirt" title="Virtual temperature − ambient: what buoyancy feels (heat and vapour together)">Buoyancy (T<sub>v</sub>)</button>
+            <button id="ov-vort" title="Vorticity: the air's local rotation in the slice">Vorticity</button>
+            <button id="ov-pres" title="Pressure − ambient, from the solver's projection">Pressure</button>
           </div>
           <div class="toggle-row" style="margin-top:8px;margin-bottom:6px">
             <input type="checkbox" id="show-ground-moisture" checked>

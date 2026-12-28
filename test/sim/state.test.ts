@@ -129,6 +129,28 @@ describe('soil column in saved states', () => {
   });
 });
 
+describe('colour ranges in saved states', () => {
+  const scales = { temp: { mode: 'typed', lo: -15, hi: 2 }, speed: { mode: 'auto', lo: 0, hi: 3 } } as const;
+
+  it('round-trip through JSON and the URL hash', () => {
+    const p = customParams();
+    for (const parsed of [
+      importStateJson(exportStateJson(p, true, scales)),
+      decodeStateHash(encodeStateHash(p, scales)),
+    ]) {
+      if (!('state' in parsed)) throw new Error(parsed.error);
+      expect(parsed.state.scales).toEqual(scales);
+    }
+  });
+
+  it('are left out on the fixed default, and drop what a ramp cannot take', () => {
+    expect(serializeState(defaultParams(), { temp: { mode: 'fixed', lo: -3, hi: 3 } })).not.toHaveProperty('scales');
+    const parsed = parseSavedState({ ...serializeState(defaultParams()), scales: { temp: { mode: 'typed', lo: 4, hi: 9 } } });
+    if (!('state' in parsed)) throw new Error(parsed.error);
+    expect(parsed.state.scales).toEqual({ temp: { mode: 'typed', lo: -3, hi: 3 } });
+  });
+});
+
 describe('URL hash', () => {
   it('round-trips through encode/decode', () => {
     const p = customParams();

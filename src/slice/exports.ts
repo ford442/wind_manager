@@ -4,6 +4,7 @@ import { downloadText, exportName, type CompositePanel } from '../tool/capture';
 import { setupExportPanel, type ExportPanel } from '../tool/exportPanel';
 import { readFieldDump, type SimDump } from '../tool/fieldDump';
 import type { ScenarioId, SliceGpu } from './gpu';
+import type { SliceScales } from './scale';
 import type { SliceSession } from './session';
 
 /** The slice's side of the export row: both scenarios stacked, probes marked. */
@@ -15,7 +16,7 @@ export interface SliceExports extends ExportPanel {
 export function setupSliceExports(
   session: SliceSession,
   app: GpuApp<SliceGpu>,
-  opts: { canvases: Record<ScenarioId, HTMLCanvasElement>; harness: boolean },
+  opts: { canvases: Record<ScenarioId, HTMLCanvasElement>; harness: boolean; scales: SliceScales },
 ): SliceExports {
   const time = (): number => {
     const g = session.gpuOf(session.editing) ?? app.resources?.a;
@@ -66,6 +67,7 @@ export function setupSliceExports(
 
   const exports = setupExportPanel({
     panels,
+    legends: opts.scales.legends,
     footer: () => `wind_manager · t = ${time().toFixed(2)} s · seed ${session.params.seed}`,
     time,
     name: () => (session.compare ? 'AB' : 'A'),

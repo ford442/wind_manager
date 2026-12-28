@@ -53,10 +53,11 @@ describe('uniform packers', () => {
       nx: 512, ny: 128, h: 0.25, mode: 3, tAmb: 32, qAmb: 0.5, canvasW: 800, canvasH: 600,
       showWet: true, time: 12.5, maxTracers: 4096, tracerLife: 10,
       showTracers: false, showStreaks: true, showGroundMoisture: true, cvdPalette: true,
+      rangeLo: -5, rangeHi: 7.5, pressureScale: 320,
     });
     const L = RENDER_PARAMS_LAYOUT;
     expect(words(w.buffer, [L.nx, L.ny, L.mode, L.maxTracers, L.palette]))
-      .toEqual([512, 128, 0.25, 3, 32, 0.5, 800, 600, 1, 12.5, 4096, 10, 0, 1, 1, 1]);
+      .toEqual([512, 128, 0.25, 3, 32, 0.5, 800, 600, 1, 12.5, 4096, 10, 0, 1, 1, 1, -5, 7.5, 320, 0]);
   });
 
   it('writes one EmitterVis element and leaves its neighbours alone', () => {

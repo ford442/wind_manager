@@ -101,6 +101,9 @@ export function setupControls(
     ['ov-temp', 2],
     ['ov-hum', 3],
     ['ov-moisture', 4],
+    ['ov-tvirt', 5],
+    ['ov-vort', 6],
+    ['ov-pres', 7],
   ];
   function setOverlay(mode: number) {
     params.overlay = mode;
@@ -171,6 +174,9 @@ export function syncControlsUI(params: Params): void {
     ['ov-temp', 2],
     ['ov-hum', 3],
     ['ov-moisture', 4],
+    ['ov-tvirt', 5],
+    ['ov-vort', 6],
+    ['ov-pres', 7],
   ];
   for (const [id, m] of modes) {
     $button(id).classList.toggle('active', m === params.overlay);

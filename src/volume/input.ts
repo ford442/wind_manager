@@ -21,6 +21,8 @@ export function bindCameraInput(
   params: VolumeParams,
   /** Put the selected source on the ground at (x, z). */
   moveSource: (x: number, z: number) => void,
+  /** The pointer there is someone else's (the side view's readout): no orbit, pan or pointer lock. */
+  claimed: (clientX: number, clientY: number) => boolean = () => false,
 ): { poll: () => CameraInput } {
   const locked = () => pointerLocked(canvas);
   const keys = new Set<string>();
@@ -40,8 +42,8 @@ export function bindCameraInput(
     return input;
   }
 
-  canvas.addEventListener('click', () => {
-    if (camera.mode === 'walk' && !locked()) {
+  canvas.addEventListener('click', (e) => {
+    if (camera.mode === 'walk' && !locked() && !claimed(e.clientX, e.clientY)) {
       // Not every browser returns a promise; either may reject outside a user gesture.
       try {
         void Promise.resolve(canvas.requestPointerLock()).catch(() => undefined);
@@ -61,7 +63,7 @@ export function bindCameraInput(
   const gestures = new PointerGestures();
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
-    if (locked()) return;
+    if (locked() || claimed(e.clientX, e.clientY)) return;
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch { /* the pointer is already gone (or synthetic): track it without capture */ }

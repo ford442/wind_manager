@@ -29,6 +29,40 @@ fn bake(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(aux_out, gid, vec4f(rh, s, w, ground));
 }
 
+// --- bake_diag ------------------------------------------------------------------
+// The side view's derived fields, dispatched only while it shows one of them.
+// Vorticity comes from the velocity here (the solver keeps it only while the
+// turbulence terms are on), with advect.wgsl's `velocity_gradient` convention.
+
+// Velocity next door: zero inside a solid, own past the domain edge.
+fn diag_vel(c: vec3i, own: vec3f) -> vec3f {
+  let n = vec3i(U.n);
+  if (any(c < vec3i(0)) || any(c >= n)) { return own; }
+  let k = cell_idx(c, n);
+  if (src_solid[k] != 0u) { return vec3f(0.0); }
+  return src_vel[k].xyz;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn bake_diag(@builtin(global_invocation_id) gid: vec3u) {
+  if (any(gid >= U.n)) { return; }
+  let c = vec3i(gid);
+  let i = cell_idx(c, vec3i(U.n));
+  if (src_solid[i] != 0u) {
+    textureStore(diag_out, gid, vec4f(0.0));
+    return;
+  }
+  let own = src_vel[i].xyz;
+  let dx = diag_vel(c + vec3i(1, 0, 0), own) - diag_vel(c - vec3i(1, 0, 0), own);
+  let dy = diag_vel(c + vec3i(0, 1, 0), own) - diag_vel(c - vec3i(0, 1, 0), own);
+  let dz = diag_vel(c + vec3i(0, 0, 1), own) - diag_vel(c - vec3i(0, 0, 1), own);
+  // ω = ∇×u, the two components normal to the slices (central differences).
+  let wx = dy.z / (2.0 * U.h.y) - dz.y / (2.0 * U.h.z);
+  let wz = dx.y / (2.0 * U.h.x) - dy.x / (2.0 * U.h.y);
+  let dtv = virt_temp(src_t[i], src_q[i]) - U.range.w;
+  textureStore(diag_out, gid, vec4f(wz, -wx, src_p[i] * U.range.z, dtv));
+}
+
 // --- tree_sway ------------------------------------------------------------------
 
 // Wind at p, lifted out of the ground's cells if p is in them.

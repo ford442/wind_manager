@@ -27,6 +27,7 @@ type PostEntry = (typeof YARD_POST_ENTRIES)[number];
  */
 export const USES = {
   bake: [0, 20, 21, 32, 33, 34, 35, 36],
+  bake_diag: [0, 32, 33, 34, 35, 47, 48],
   tree_sway_update: [0, 1, 2, 7, 19, 24],
   grass_update: [0, 1, 2, 19, 25],
   particles_update: [0, 1, 2, 3, 19, 26],
@@ -59,7 +60,9 @@ export const USES = {
   down: [1, 14],
   up: [1, 14],
   output: [0, 1, 6, 13, 14],
-  side: [0, 1, 2, 3, 19],
+  side: [0, 1, 2, 3, 19, 46],
+  slice_plane: [0, 1, 2, 3, 9, 46],
+  cs_side_extent: [0, 1, 2, 3, 46, 49],
 } as const satisfies Record<string, readonly number[]>;
 export type PipeName = keyof typeof USES;
 /** Drawn in the opaque pass: a pipeline each for 1 and for 4 samples per pixel. */
@@ -77,7 +80,7 @@ export async function createYardPipelines(device: GPUDevice, outFormat: GPUTextu
   const msFormat: GPUTextureFormat = packed ? 'rg11b10ufloat' : HDR;
 
   // --- Pipelines ---------------------------------------------------------------------
-  const compute = (entry: SimEntry | MistEntry | CullEntry, module: GPUShaderModule) =>
+  const compute = (entry: SimEntry | MistEntry | CullEntry | PostEntry, module: GPUShaderModule) =>
     device.createComputePipelineAsync({ label: entry, layout: 'auto', compute: { module, entryPoint: entry } });
   const depthState = (write: boolean, compare: GPUCompareFunction = 'less'): GPUDepthStencilState =>
     ({ format: DEPTH, depthWriteEnabled: write, depthCompare: compare });
@@ -147,7 +150,7 @@ export async function createYardPipelines(device: GPUDevice, outFormat: GPUTextu
       cull_grass, cull_leaves, cull_drops, cull_scan, cull_compact,
       shadow_mesh, shadow_cores, shadow_leaves,
       opaque1, opaque4, resolve, composite, drops, tracers,
-      prefilter, down, up, output, side,
+      prefilter, down, up, output, side, slice_plane, bake_diag, cs_side_extent,
     ] = await Promise.all([
       compute('bake', simMod), compute('tree_sway_update', simMod), compute('grass_update', simMod),
       compute('particles_update', simMod), compute('splat_drops', simMod), compute('splat_dust', simMod),
@@ -167,12 +170,21 @@ export async function createYardPipelines(device: GPUDevice, outFormat: GPUTextu
       render('bloom up', postMod, 'vs_full', 'fs_bloom_up', { blend: add }),
       render('output', postMod, 'vs_full', 'fs_output', { format: outFormat }),
       render('side', postMod, 'vs_full', 'fs_side', { format: outFormat }),
+      // Over the finished yard view, straight alpha.
+      render('slice_plane', postMod, 'vs_slice', 'fs_slice', {
+        format: outFormat,
+        blend: {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+        },
+      }),
+      compute('bake_diag', simMod), compute('cs_side_extent', postMod),
     ]);
     return {
       bake, tree_sway_update, grass_update, particles_update, splat_drops, splat_dust, mist_resolve, sun_volume,
       mist_march, mist_temporal, cull_grass, cull_leaves, cull_drops, cull_scan, cull_compact,
       shadow_mesh, shadow_cores, shadow_leaves, resolve, composite, drops, tracers,
-      prefilter, down, up, output, side,
+      prefilter, down, up, output, side, slice_plane, bake_diag, cs_side_extent,
       opaque: { 1: opaque1, 4: opaque4 },
     };
   });

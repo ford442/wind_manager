@@ -79,6 +79,8 @@ export function setupEmitterInteraction(
   canvas: HTMLCanvasElement,
   params: Params,
   onChange: () => void,
+  /** The pointer is someone else's for now (the readout's read mode). */
+  blocked: () => boolean = () => false,
 ): void {
   let mode: DragMode = null;
   let dragOffX = 0;
@@ -129,6 +131,10 @@ export function setupEmitterInteraction(
 
   function setCursor(wx: number, wy: number): void {
     if (mode || coarsePointer()) return;
+    if (blocked()) {
+      canvas.style.cursor = 'crosshair';
+      return;
+    }
     const hit = findEmitterAt(params, wx, wy, emitterHitRadius());
     if (!hit) {
       canvas.style.cursor = 'crosshair';
@@ -170,7 +176,7 @@ export function setupEmitterInteraction(
   }
 
   function onDown(e: PointerEvent): void {
-    if (!e.isPrimary) return;
+    if (!e.isPrimary || blocked()) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     const { x, y } = canvasToWorld(e.clientX, e.clientY, canvas, params);

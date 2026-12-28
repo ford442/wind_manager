@@ -386,6 +386,13 @@ fn sample_probe(i: u32) {
   out[o + 7u] = select(0u, 1u, solid_at(pos) >= 0);
 }
 
+// The hover / tap readout (src/instruments/readout.ts): the probes' own
+// sampling at one point, into probes[0]'s slot of its own `out`.
+@compute @workgroup_size(1)
+fn sample_hover() {
+  sample_probe(0u);
+}
+
 @compute @workgroup_size(128)
 fn finalize(@builtin(local_invocation_index) tid: u32) {
   let cg = cell_groups();

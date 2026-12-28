@@ -12,6 +12,7 @@ import { syncBurstUI } from '../ui/burst';
 import { $, setText, setTextClass } from '../ui/dom';
 import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
 import type { ReplayController } from './replay';
+import type { SliceScales } from './scale';
 import { instrumentSource, type SliceSession } from './session';
 
 /**
@@ -42,6 +43,7 @@ export function createFrames(
     canvasB: HTMLCanvasElement;
     sizerB: { apply: () => void } | null;
     replay: ReplayController;
+    scales: SliceScales;
     refreshTool: () => void;
     notifyInstability: (message: string) => void;
   },
@@ -81,6 +83,7 @@ export function createFrames(
   /** Per scenario, its field + environment render pass. */
   function draw(r: SliceGpu, f: FrameContext): void {
     deps.sizerB?.apply();
+    deps.scales.beginFrame();
     const t = r.targetB;
     const texB = session.compare && r.b ? t.texture ?? t.context?.getCurrentTexture() : undefined;
     drawScenario('A', r.a, f.view, f.width, f.height, f, !texB);
@@ -103,6 +106,7 @@ export function createFrames(
     const env = g.env;
     g.renderer.draw(
       f.enc, view, p, fields, width, height, g.sim.time,
+      deps.scales.overlayScale(id, p),
       (pass) => env.draw(pass, p),
       spanPart(f.timing('render'), id === 'A', last),
     );

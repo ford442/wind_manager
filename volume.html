@@ -8,6 +8,7 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>wind_manager — yard volume (first 3D solver)</title>
+  <link rel="stylesheet" href="/src/styles/scale.css">
   <style>
     :root {
       --bg: #0a0f14; --panel: #101823; --border: #223042;
@@ -153,7 +154,8 @@
         up, evaporation cools the air, the cold column sinks and spreads outward in <em>every</em> direction along
         the ground. The mist is the spray's drops and the humid air around them, lit by the sun (single
         scattering, strongly forward: look toward the sun to see the hose glow); grass, leaves and tracer streaks
-        move with the simulated wind. The strip below is the side view at the hose's z, drawn like the slice app.</p>
+        move with the simulated wind. The strip below is the side view: a vertical slice of one field, starting at the hose's z, on the colour
+        scale under the picture.</p>
     </header>
     <div id="gpu-error" role="alert"><strong class="title">WebGPU unavailable.</strong> <span class="msg"></span> <button class="restart" type="button" hidden>Restart GPU</button></div>
     <div class="layout">
@@ -161,6 +163,14 @@
         <div class="canvas-wrap">
           <canvas id="c" tabindex="0" aria-label="Yard view. Arrow keys or W A S D move the camera, Q and E turn, R and F tilt, plus and minus zoom."></canvas>
           <div class="hud" id="hud">starting…</div>
+        </div>
+        <div class="scale-bar">
+          <div id="legend" class="legends"></div>
+          <div id="scale-range"></div>
+        </div>
+        <div class="readout-bar">
+          <button id="read-toggle" type="button" aria-pressed="false" title="Pin a point on the side view and read the values there">Read values</button>
+          <div id="readout" class="readout"></div>
         </div>
         <div class="hint">Orbit: drag to orbit · right-drag or shift-drag to pan · wheel to zoom · double-click the
           ground to move the selected source there. First person: click the view to look with the mouse (Esc
@@ -280,11 +290,20 @@
           <label class="row">Wind tracers (3D streaks) <input type="checkbox" id="show-tracers" checked></label>
           <label class="row">Dust from dry ground <input type="checkbox" id="show-dust"></label>
           <label class="row">Dust lift-off wind <input type="range" id="dust-threshold" min="0.2" max="3" step="0.05"><span class="val" id="dust-threshold-v"></span></label>
-          <label class="row">Side slice z (m) <input type="range" id="side-z" min="0" max="16" step="0.25"><span class="val" id="side-z-v"></span></label>
-          <label class="row">Side field <select id="side-field">
+          <label class="row" title="The vertical slice of the side view: across the yard at one z, or front to back at one x.">Slice cuts <select id="side-axis">
+            <option value="z">at z (across the yard)</option>
+            <option value="x">at x (front to back)</option>
+          </select></label>
+          <label class="row"><span id="side-pos-label">Slice z (m)</span> <input type="range" id="side-pos" min="0" max="16" step="0.25"><span class="val" id="side-pos-v"></span></label>
+          <label class="row">Slice field <select id="side-field">
             <option value="temp">Temperature</option>
             <option value="speed">Speed</option>
+            <option value="humidity">Humidity</option>
+            <option value="tvirt">Buoyancy (virtual temperature)</option>
+            <option value="vorticity">Vorticity</option>
+            <option value="pressure">Pressure</option>
           </select></label>
+          <label class="row" title="Draw the slice inside the yard view as well, hidden behind whatever stands in front of it">Slice in the yard <input type="checkbox" id="slice-in-scene"></label>
           <label class="row" title="Colour-blind safe: viridis speed, blue ↔ yellow temperature with a brightness ramp">Palette <select id="palette-select">
             <option value="classic">Classic</option>
             <option value="cvd">Colour-blind safe</option>

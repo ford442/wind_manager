@@ -2,6 +2,7 @@ import type { Params } from '../sim/params';
 import { applySavedState, parseSavedState, serializeState, shareableUrl, type SavedState } from '../sim/state';
 import type { ReplayEvent, ReplayPlayer } from '../sim/replay';
 import { triggerBurst } from '../sim/burst';
+import { savedScales } from '../scale/fields';
 import { $button, setText } from '../ui/dom';
 import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
 import type { SliceSession } from './session';
@@ -54,7 +55,9 @@ export function setupReplay(
     const s = session.scenarios[id];
     const g = session.gpuOf(id);
     if (!s.base || !g) return null;
-    return shareableUrl({ ...s.base, replay: s.recorder.log(g.sim.frame) });
+    // The colour ranges as they are now: how the run is looked at, not part of it.
+    const scales = savedScales(session.scales);
+    return shareableUrl({ ...s.base, ...(scales && { scales }), replay: s.recorder.log(g.sim.frame) });
   }
 
   $button('replay-link').addEventListener('click', async () => {

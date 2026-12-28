@@ -172,3 +172,10 @@ fn bilin_at(pos: vec2f, h: f32, nx: i32, ny: i32) -> Bilin {
 fn bilin_blend(b: Bilin, v00: vec2f, v10: vec2f, v01: vec2f, v11: vec2f) -> vec2f {
   return mix(mix(v00, v10, b.fx), mix(v01, v11, b.fx), b.fy);
 }
+
+// A float as a u32 in the same order (finite values): the automatic colour
+// range takes its extent with atomicMax (src/scale/fields.ts `decodeExtent`).
+fn order_key(v: f32) -> u32 {
+  let b = bitcast<u32>(v);
+  return select(b | 0x80000000u, ~b, (b & 0x80000000u) != 0u);
+}

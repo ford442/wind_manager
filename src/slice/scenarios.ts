@@ -122,6 +122,7 @@ export function createScenarios(
     fields.destroy();
     const next = createFields(r.device, p);
     g.instruments.setFields(next, g.sim.params);
+    g.readout.bind(g.sim.params);
     g.sim.setFields(next);
     g.renderer.rebuildBindGroups(next);
     g.diagnostics.resize(r.device, p.nx * p.ny);

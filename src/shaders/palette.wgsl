@@ -70,6 +70,18 @@ fn pal_rh(t: f32, cb: bool) -> vec3f {
   return mix(c1, c2, (t - 0.5) * 2.0);
 }
 
+// Value v on the colour range [lo, hi] (the range in force, src/scale/):
+// sequential ramps take [0, 1]; diverging ones [-1, 1] with 0 at v = 0 and
+// each side linear to its limit (lo < 0 < hi). TypeScript twins:
+// src/scale/palette.ts (test/scale/palette.test.ts).
+fn scale_seq(v: f32, lo: f32, hi: f32) -> f32 {
+  return clamp((v - lo) / (hi - lo), 0.0, 1.0);
+}
+
+fn scale_div(v: f32, lo: f32, hi: f32) -> f32 {
+  return clamp(v / select(hi, -lo, v < 0.0), -1.0, 1.0);
+}
+
 // Emitter kind: water (spray) or air (fan).
 fn pal_emitter(air: bool, cb: bool) -> vec3f {
   if (cb) { return select(vec3f(0.34, 0.71, 0.91), vec3f(0.90, 0.62, 0.0), air); }

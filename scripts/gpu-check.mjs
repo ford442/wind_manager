@@ -301,6 +301,8 @@ try {
   // --- 4. Ambient wind -----------------------------------------------------------
   if (!flag('no-wind')) await windChecks();
 
+if (!flag('no-scales')) await scaleChecks();
+
   // --- 5. Goldens ----------------------------------------------------------------
   console.log(`\n=== goldens: slice presets at the low tier, ${FRAMES} frames ===`);
   mkdirSync(GOLDEN_DIR, { recursive: true });
@@ -680,3 +682,206 @@ async function windChecks() {
   }
 }
 
+/**
+ * Section 5: what the colour scales and the hover readout rest on. The readout
+ * must say what a probe at the same point says, and the automatic range must be
+ * the extent of the shown field over the fluid cells: each overlay's extent
+ * from its shader against the same sums over the field dump.
+ */
+async function scaleChecks() {
+  console.log('\n=== readout and colour scales (low tier) ===');
+  /** @param {string} path */
+  const load = async (path) => (await runnerImport(join(ROOT, path), { configFile: false, logLevel: 'silent' })).module;
+  const fields = /** @type {typeof import('../src/scale/fields')} */ (await load('src/scale/fields.ts'));
+  const { qSat, ambientHumidity } = /** @type {typeof import('../src/physics/params')} */ (await load('src/physics/params.ts'));
+  const { virtualTemperature: tv } = /** @type {typeof import('../src/analysis/theory')} */ (await load('src/analysis/theory.ts'));
+
+  /**
+   * Probes at `points` after a last frame against the readout there.
+   * @param {string} name
+   * @param {{ probes: import('../src/instruments/layout').ProbeReading[], read: import('../src/instruments/layout').ProbeReading[] }} r
+   */
+  function readoutMatches(name, r) {
+    let worst = 0;
+    let same = r.probes.length === r.read.length && r.read.length > 0;
+    r.read.forEach((a, i) => {
+      const b = r.probes[i];
+      if (!b) return;
+      same &&= a.inSolid === b.inSolid;
+      for (const k of /** @type {const} */ (['u', 'v', 'w', 'speed', 'T', 'q', 'rh'])) {
+        worst = Math.max(worst, Math.abs(a[k] - b[k]) / Math.max(1e-6, Math.abs(b[k])));
+      }
+    });
+    const moving = r.read.some((a) => a.speed > 0.01);
+    check(`readout ${name}: matches probes at the same points`, same && moving && worst < 1e-6,
+      `${r.read.length} points, largest relative difference ${worst.toExponential(1)}; speeds ` +
+      `${r.read.map((a) => a.speed.toFixed(2)).join(', ')} m/s, T ${r.read.map((a) => a.T.toFixed(2)).join(', ')} °C`);
+  }
+
+  /**
+   * @param {string} name
+   * @param {import('../src/scale/fields').ScaleFieldId} id
+   * @param {{ lo: number, hi: number }} got
+   * @param {number[]} values the field over the fluid cells, in the display unit
+   */
+  function extentMatches(name, id, got, values) {
+    let extent = null;
+    for (const v of values) if (Number.isFinite(v)) extent = fields.unionExtent(extent, { min: v, max: v });
+    const spec = fields.SCALE_FIELDS[id];
+    const want = extent ? fields.autoTarget(spec, extent) : spec.fixed;
+    const tol = 2e-3 * Math.max(Math.abs(want[0]), Math.abs(want[1])) + 1e-4;
+    check(`scales ${name}: automatic ${id} range is the field's extent`,
+      Boolean(extent) && Math.abs(got.lo - want[0]) <= tol && Math.abs(got.hi - want[1]) <= tol,
+      `GPU ${got.lo.toPrecision(4)} … ${got.hi.toPrecision(4)}, from the dump ${want[0].toPrecision(4)} … ${want[1].toPrecision(4)} ${spec.unit} ` +
+      `(data ${extent?.min.toPrecision(3)} … ${extent?.max.toPrecision(3)})`);
+  }
+
+  {
+    const { page, error } = await open('index.html?harness&tier=low', '__wmSlice');
+    try {
+      if (error) throw new Error(`slice failed to start: ${error}`);
+      const r = await page.evaluate(async () => {
+        const s = /** @type {Slice} */ (window.__wmSlice);
+        await s.applyPreset('default');
+        await s.set({ overlay: 2 });
+        await s.run(60);
+        const em = s.params.emitters[0];
+        const [x, y] = [em?.x ?? 16, em?.y ?? 0.3];
+        /** @type {[number, number][]} */
+        const points = [[x, y + 0.4], [x + 0.13, y + 0.9], [x - 0.21, y + 1.6], [x + 0.63, 0.21]];
+        s.tool.setProbes(points.map(([px, py]) => ({ kind: 'anemometer', x: px, y: py, z: 0 })));
+        await s.run(1);
+        await s.tool.drain();
+        const read = [];
+        for (const [px, py] of points) read.push(await s.readAt(px, py));
+        return { probes: s.tool.latestRaw()?.probes ?? [], read };
+      });
+      readoutMatches('slice', r);
+
+      for (const [overlay, id] of /** @type {const} */ ([
+        [1, 'speed'], [2, 'temp'], [3, 'humidity'], [5, 'tvirt'], [6, 'vorticity'], [7, 'pressure'],
+      ])) {
+        const d = await page.evaluate(async (mode) => {
+          const s = /** @type {Slice} */ (window.__wmSlice);
+          await s.set({ overlay: mode });
+          const range = await s.autoRange();
+          const { nx, ny, dt, tAmb, rhAmb, domainW } = s.params;
+          return { range, dump: await s.dump(), mask: await s.mask(), p: { nx, ny, dt, tAmb, rhAmb, domainW } };
+        }, overlay);
+        const { nx, ny, tAmb } = d.p;
+        const h = d.p.domainW / nx;
+        const qAmb = ambientHumidity(d.p);
+        const vel = /** @type {number[]} */ (d.dump.vel);
+        const T = /** @type {number[]} */ (d.dump.T);
+        const q = /** @type {number[]} */ (d.dump.q);
+        const p = /** @type {number[]} */ (d.dump.p);
+        const values = [];
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const k = j * nx + i;
+          if (d.mask[k]) continue;
+          /** Velocity component `c` next door: zero in a solid, own past the edge. @param {number} a @param {number} b @param {number} c */
+          const nb = (a, b, c) => (a < 0 || b < 0 || a >= nx || b >= ny ? vel[2 * k + c] ?? 0
+            : d.mask[b * nx + a] ? 0 : vel[2 * (b * nx + a) + c] ?? 0);
+          values.push({
+            speed: () => Math.hypot(vel[2 * k] ?? 0, vel[2 * k + 1] ?? 0),
+            temp: () => (T[k] ?? 0) - tAmb,
+            humidity: () => 100 * Math.min(1, Math.max(0, (q[k] ?? 0) / qSat(T[k] ?? 0))),
+            tvirt: () => tv(T[k] ?? 0, q[k] ?? 0) - tv(tAmb, qAmb),
+            vorticity: () => (nb(i + 1, j, 1) - nb(i - 1, j, 1) - nb(i, j + 1, 0) + nb(i, j - 1, 0)) / (2 * h),
+            pressure: () => (p[k] ?? 0) * fields.pressureScale(d.p.dt),
+          }[id]());
+        }
+        extentMatches('slice', id, d.range, values);
+      }
+      savePng(await page.evaluate(() => /** @type {Slice} */ (window.__wmSlice).snapshot()), join(OUT, 'scales-slice-pressure.png'));
+    } finally {
+      await page.close();
+    }
+  }
+
+  if (flag('no-volume')) return;
+  const { page, error } = await open('volume.html?harness&tier=low', '__wmVolume');
+  try {
+    if (error) throw new Error(`volume failed to start: ${error}`);
+    const r = await page.evaluate(async () => {
+      const v = /** @type {Volume} */ (window.__wmVolume);
+      await v.set({ viewMode: 'side', showVolume: false, showDroplets: false, showGrass: false });
+      await v.run(45, 45);
+      const em = v.params.emitters[0];
+      const [x, y, z] = [em?.x ?? 16, em?.y ?? 0.3, em?.z ?? 8];
+      /** @type {[number, number, number][]} */
+      const points = [[x, y + 0.4, z], [x + 0.13, y + 0.9, z - 0.1], [x - 0.31, y + 1.45, z + 0.13], [x + 0.63, 0.31, z - 0.4]];
+      v.tool.setProbes(points.map(([px, py, pz]) => ({ kind: 'anemometer', x: px, y: py, z: pz })));
+      await v.run(1);
+      await v.tool.drain();
+      const read = [];
+      for (const [px, py, pz] of points) read.push(await v.readAt(px, py, pz));
+      return { probes: v.tool.latestRaw()?.probes ?? [], read };
+    });
+    readoutMatches('volume', r);
+
+    // Both slice axes, between cell centres along the normal.
+    for (const [sideField, sideAxis] of /** @type {const} */ ([
+      ['speed', 'z'], ['temp', 'x'], ['humidity', 'z'], ['tvirt', 'x'], ['vorticity', 'z'], ['vorticity', 'x'], ['pressure', 'z'],
+    ])) {
+      const d = await page.evaluate(async (a) => {
+        const v = /** @type {Volume} */ (window.__wmVolume);
+        const em = v.params.emitters[0];
+        await v.set({ sideField: a.sideField, sideAxis: a.sideAxis, sideX: (em?.x ?? 16) + 0.1, sideZ: (em?.z ?? 8) - 0.1 });
+        const range = await v.autoRange();
+        const { dt, tAmb, rhAmb, sideX, sideZ, gridId } = v.params;
+        return { range, dump: await v.dump(), p: { dt, tAmb, rhAmb, sideX, sideZ, gridId } };
+      }, { sideField, sideAxis });
+      const [nx, ny, nz] = /** @type {[number, number, number]} */ (d.p.gridId === 'coarse' ? [64, 16, 32] : [96, 24, 48]);
+      const h = [32 / nx, 8 / ny, 16 / nz];
+      const vel = /** @type {number[]} */ (d.dump.vel);
+      const T = /** @type {number[]} */ (d.dump.T);
+      const q = /** @type {number[]} */ (d.dump.q);
+      const p = /** @type {number[]} */ (d.dump.p);
+      const solid = /** @type {number[]} */ (d.dump.solid);
+      const qAmb = ambientHumidity(d.p);
+      const at = (/** @type {number} */ i, /** @type {number} */ j, /** @type {number} */ k) => (k * ny + j) * nx + i;
+      /** What the baked textures hold at a cell (yard_sim.wgsl `bake`, `bake_diag`). */
+      const cell = (/** @type {number} */ i, /** @type {number} */ j, /** @type {number} */ k) => {
+        const c = at(i, j, k);
+        const fluid = !solid[c];
+        const nb = (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ e, /** @type {number} */ comp) =>
+          (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz ? vel[4 * c + comp] ?? 0
+            : solid[at(a, b, e)] ? 0 : vel[4 * at(a, b, e) + comp] ?? 0);
+        const u = [0, 1, 2].map((comp) => (fluid ? vel[4 * c + comp] ?? 0 : 0));
+        const wx = (nb(i, j + 1, k, 2) - nb(i, j - 1, k, 2)) / (2 * (h[1] ?? 1)) - (nb(i, j, k + 1, 1) - nb(i, j, k - 1, 1)) / (2 * (h[2] ?? 1));
+        const wz = (nb(i + 1, j, k, 1) - nb(i - 1, j, k, 1)) / (2 * (h[0] ?? 1)) - (nb(i, j + 1, k, 0) - nb(i, j - 1, k, 0)) / (2 * (h[1] ?? 1));
+        return [
+          u[0] ?? 0, u[1] ?? 0, u[2] ?? 0,
+          (T[c] ?? 0) - d.p.tAmb,
+          Math.min(1.5, Math.max(0, (q[c] ?? 0) / qSat(T[c] ?? 0))),
+          fluid ? tv(T[c] ?? 0, q[c] ?? 0) - tv(d.p.tAmb, qAmb) : 0,
+          fluid ? (sideAxis === 'x' ? -wx : wz) : 0,
+          fluid ? (p[c] ?? 0) * fields.pressureScale(d.p.dt) : 0,
+        ];
+      };
+      // The slice's cells across and up; linear between the two layers around the plane.
+      const x = sideAxis === 'x';
+      const pos = x ? d.p.sideX : d.p.sideZ;
+      const hn = (x ? h[0] : h[2]) ?? 1;
+      const layers = x ? nx : nz;
+      const s = pos / hn - 0.5;
+      const f = s - Math.floor(s);
+      const k0 = Math.min(layers - 1, Math.max(0, Math.floor(s)));
+      const k1 = Math.min(layers - 1, Math.max(0, Math.floor(s) + 1));
+      const own = Math.min(layers - 1, Math.floor(pos / hn));
+      const values = [];
+      for (let j = 0; j < ny; j++) for (let a = 0; a < (x ? nz : nx); a++) {
+        if (solid[x ? at(own, j, a) : at(a, j, own)]) continue;
+        const lo = x ? cell(k0, j, a) : cell(a, j, k0);
+        const hi = x ? cell(k1, j, a) : cell(a, j, k1);
+        const m = lo.map((v, c) => v + ((hi[c] ?? 0) - v) * f);
+        const [u = 0, v = 0, w = 0, dT = 0, rh = 0, dtv = 0, vort = 0, pa = 0] = m;
+        values.push({ speed: Math.hypot(u, v, w), temp: dT, humidity: 100 * rh, tvirt: dtv, vorticity: vort, pressure: pa }[sideField]);
+      }
+      extentMatches(`volume ${sideAxis}-slice`, sideField, d.range, values);
+    }
+  } finally {
+    await page.close();
+  }
+}

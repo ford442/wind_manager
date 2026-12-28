@@ -14,17 +14,23 @@ import {
   type CullList, type QualityTier,
 } from './yardUniform';
 import { BLUE_NOISE_SIZE, blueNoiseTexels } from './blueNoise';
+import { ReadbackRing } from '../gpu/readbackRing';
+import { decodeExtent, shaderUnit, type Extent, type ScaleFieldId } from '../scale/fields';
+import { needsDiag } from './sideSlice';
 
 /**
  * The yard renderer: HDR, lit, first-person-capable (src/shaders/yard_*.wgsl,
- * vol_scene.wgsl). Nothing is read back; every pass reads the solver's
- * buffers through textures baked at the start of the frame.
+ * vol_scene.wgsl). Every pass reads the solver's buffers through textures
+ * baked at the start of the frame; only the slice's extent (for an automatic
+ * colour range) is read back, a frame or two later and without waiting.
  *
  * Per frame, recorded after the solver into the caller's encoder (GPU
  * profiler span in brackets):
  *
  * 1. [wind]   bake velocity / ΔT and RH / solid / wetness into 3D rgba16float
- *             textures; tree sway; lawn spring–dampers; tracers and dust.
+ *             textures (and, while the slice shows one, ΔT_v / vorticity /
+ *             pressure); the slice's extent; tree sway; lawn spring–dampers;
+ *             tracers and dust.
  * 2. [mist]   splat drops and dust into the mist grid, add humidity haze,
  *             then the sun / sky transmittance volume.
  * 3. [cull]   which blades, leaves and drops are in view → index lists and
@@ -36,12 +42,16 @@ import { BLUE_NOISE_SIZE, blueNoiseTexels } from './blueNoise';
  * 7. [volume] half-res single-scattering march, temporal reprojection, then
  *             the depth-aware composite, lit drops and tracer streaks.
  * 8. [post]   bloom mip chain, tonemap (AgX / ACES), extended range on an
- *             HDR canvas, sRGB encode; the side view.
+ *             HDR canvas, sRGB encode; the side view and the slice in the yard.
  */
 export interface YardRenderer {
   /** Zero the tree sway, lawn, particles and scene clock and drop the mist history (sim reset). */
   reset: () => void;
   draw: (args: DrawArgs) => void;
+  /** After the frame is submitted: deliver the extents `draw` asked for. */
+  collect: () => void;
+  /** Extents of the slice's field over its fluid cells (null: none), in the field's display unit. */
+  onExtent: ((field: ScaleFieldId, extent: Extent | null) => void) | null;
   /** Tree sway (4 floats per tree: trunk x, z, crown x, z); the probe reads the hero tree's. */
   state: GPUBuffer;
   /** Draw this yard from now on (the asset placed on new terrain, src/volume/terrain.ts). */
@@ -71,6 +81,8 @@ export interface DrawArgs {
   /** Display headroom over SDR white on an extended-range canvas; 1 otherwise. */
   headroom: number;
   timing: (span: YardSpan) => PassTiming | undefined;
+  /** The slice's colour range (display unit), and whether to measure its field's extent. */
+  scale: { lo: number; hi: number; measure: boolean };
 }
 
 export interface Viewports {
@@ -116,6 +128,8 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
   const uniform = buffer('yard uniform', YARD_LAYOUT.BYTE_LENGTH, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
   const state = buffer('yard tree state', MAX_TREES * STATE_PER_TREE * 4, STORAGE | GPUBufferUsage.COPY_SRC);
   const treeBuf = buffer('yard trees', MAX_TREES * TREE_BYTES, STORAGE);
+  const extentBuf = buffer('yard slice extent', 8, STORAGE | GPUBufferUsage.COPY_SRC);
+  const extentRing = new ReadbackRing<ScaleFieldId>(device, 8, 3, 'yard slice extent');
   const writeTrees = () => {
     const trees = new Float32Array(MAX_TREES * TREE_BYTES / 4);
     yard.trees.forEach((t, i) => trees.set([
@@ -166,7 +180,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     n: [number, number, number];
     mist: [number, number, number];
     sun: [number, number, number];
-    vel: GPUTextureView; aux: GPUTextureView; mistV: GPUTextureView; sunV: GPUTextureView;
+    vel: GPUTextureView; aux: GPUTextureView; mistV: GPUTextureView; sunV: GPUTextureView; diag: GPUTextureView;
     acc: GPUBuffer; grass: GPUBuffer; particles: GPUBuffer;
     particleSlots: number;
     all: (GPUBuffer | GPUTexture)[];
@@ -197,6 +211,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     vol = {
       key, n, mist, sun,
       vel: tex3('yard velocity', n), aux: tex3('yard aux', n), mistV: tex3('yard mist', mist), sunV: tex3('yard sun', sun),
+      diag: tex3('yard slice fields', n),
       acc: buf('yard mist splat', mist[0] * mist[1] * mist[2] * 8),
       grass: buf('yard lawn', g.nx * 2 * g.nz * 2 * 16),
       particles: buf('yard particles', slots * PARTICLE_BYTES),
@@ -353,8 +368,11 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     const s = vp.yard ? ensureScreen(vp.yard[2], vp.yard[3], tier.bloomLevels, tier.samples) : null;
     const d = ensureDraws(tier, p.maxDroplets);
     const u = packYardUniform(writer, a, vp, {
-      yard, meshCasters, mist: v.mist, screen: s, tier, frame, historyValid, packed,
+      yard, meshCasters, mist: v.mist, screen: s, tier, frame, historyValid, packed, range: a.scale,
     }, motion);
+    /** The slice is on screen somewhere: its derived fields and extent are wanted. */
+    const sliced = vp.side !== null || (p.sliceInScene && s !== null);
+    const measure = sliced && a.scale.measure && extentRing.free;
     device.queue.writeBuffer(uniform, 0, writer.buffer);
     frame++;
     const [nx, ny, nz] = v.n;
@@ -399,6 +417,9 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
         case 43: return d.args;
         case 44: return s!.ms!.color;
         case 45: return s!.ms!.depth;
+        case 46: case 47: return v.diag;
+        case 48: return f.pressure[0]!.p0;
+        case 49: return extentBuf;
         default: throw new Error(`yard: no resource for binding ${b}`);
       }
     };
@@ -415,8 +436,11 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
     };
 
     // 1. Wind: textures, trees, lawn, particles.
+    if (measure) enc.clearBuffer(extentBuf);
     const wind = cpass('yard wind', a.timing('wind'), true, true);
     dispatch(wind, 'bake', ceil(nx, 4), ceil(ny, 4), ceil(nz, 4));
+    if (sliced && needsDiag(p.sideField)) dispatch(wind, 'bake_diag', ceil(nx, 4), ceil(ny, 4), ceil(nz, 4));
+    if (measure) dispatch(wind, 'cs_side_extent', ceil(p.sideAxis === 'x' ? nz : nx, 8), ceil(ny, 8));
     // Trees sway whether or not the yard is on screen (the probe reads the hero tree).
     dispatch(wind, 'tree_sway_update', 1);
     if (s) {
@@ -424,6 +448,7 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       if (u.tracers + u.dust) dispatch(wind, 'particles_update', ceil(u.tracers + u.dust, 64));
     }
     wind.end();
+    if (measure) extentRing.copy(enc, extentBuf, p.sideField);
 
     if (!s) {
       output(a, vp, null, base);
@@ -597,6 +622,11 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       pass.setPipeline(pipes.output);
       pass.setBindGroup(0, group('output', base));
       pass.draw(3);
+      if (a.params.sliceInScene) {
+        pass.setPipeline(pipes.slice_plane);
+        pass.setBindGroup(0, group('slice_plane', base));
+        pass.draw(6);
+      }
     }
     if (vp.side) {
       pass.setViewport(...vp.side, 0, 1);
@@ -608,10 +638,18 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
   }
 
   reset();
-  return {
+  const renderer: YardRenderer = {
     state,
     reset,
     draw,
+    onExtent: null,
+    collect() {
+      extentRing.collect((data, field) => {
+        const e = decodeExtent(new Uint32Array(data));
+        const unit = shaderUnit(field);
+        renderer.onExtent?.(field, e && { min: e.min * unit, max: e.max * unit });
+      });
+    },
     setYard(next) {
       if (next === yard) return;
       yard = next;
@@ -646,7 +684,9 @@ export async function createYardRenderer(device: GPUDevice, outFormat: GPUTextur
       vol?.all.forEach((r) => r.destroy());
       scr?.all.forEach((t) => t.destroy());
       draws?.all.forEach((r) => r.destroy());
+      extentRing.destroy();
       groups.clear();
     },
   };
+  return renderer;
 }

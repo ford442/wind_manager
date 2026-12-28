@@ -50,7 +50,7 @@ struct YardU {
   screen         : vec4f,       // HDR target w, h; half-res w, h
   yard_rect      : vec4f,       // canvas px: x, y, w, h of the yard view
   side_rect      : vec4f,       // canvas px: x, y, w, h of the side view
-  side           : vec4f,       // slice z (m), field (0 T, 1 speed), canvas w, canvas h
+  side           : vec4f,       // slice position (m), field (src/volume/sideSlice.ts), axis (0: z = const, 1: x = const), 0
   counts         : vec4u,       // max drops, emitter count, tracers, dust
   post           : vec4f,       // bloom strength, bloom threshold, tonemapper (0 AgX, 1 ACES, 2 clamp), HDR headroom
   wind_vis       : vec4f,       // tracer gain, dust threshold (m/s), dust cross-section (m²), streak (s)
@@ -61,6 +61,7 @@ struct YardU {
   shadow         : vec4f,       // shadow map: texels per side, texel size (m, the larger axis), compare taps, 0
   lod            : vec4f,       // px per metre at 1 m from the eye, curve a blade may lose (px), narrowest blade (px), 0
   emitters       : array<vec4f, MAX_EMITTERS>, // xyz, kind (0 water, 1 air)
+  range          : vec4f,       // side view's colour range lo, hi (its field's shader unit), Pa per p unit, ambient T_v (°C-offset K)
 };
 
 // Trees (yardScene.ts YardTree): crown centre + radius, dynamics, size.

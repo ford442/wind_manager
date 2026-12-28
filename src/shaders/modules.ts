@@ -80,7 +80,7 @@ export const SOLVER_STAGES = {
   // substep, and the frame's probes and diagnostics (src/instruments/).
   instruments: {
     src: instrumentsSrc,
-    entryPoints: ['budget_partial', 'budget_total', 'cells_partial', 'columns_partial', 'finalize'],
+    entryPoints: ['budget_partial', 'budget_total', 'cells_partial', 'columns_partial', 'finalize', 'sample_hover'],
   },
 } as const;
 
@@ -134,7 +134,7 @@ function yardModule<E extends string>(
 }
 
 export const YARD_SIM_ENTRIES = [
-  'bake', 'tree_sway_update', 'grass_update', 'particles_update', 'splat_drops', 'splat_dust', 'mist_resolve', 'sun_volume',
+  'bake', 'bake_diag', 'tree_sway_update', 'grass_update', 'particles_update', 'splat_drops', 'splat_dust', 'mist_resolve', 'sun_volume',
 ] as const;
 export const YARD_MIST_ENTRIES = ['mist_march', 'mist_temporal'] as const;
 export const YARD_CULL_ENTRIES = ['cull_grass', 'cull_leaves', 'cull_drops', 'cull_scan', 'cull_compact'] as const;
@@ -143,7 +143,10 @@ export const YARD_SCENE_ENTRIES = [
   'vs_full', 'vs_sky', 'fs_sky', 'vs_ground', 'fs_ground', 'vs_mesh', 'fs_mesh', 'vs_blobs', 'fs_blobs', 'vs_leaves', 'fs_leaves',
   'vs_grass', 'vs_grass_far', 'fs_grass', 'fs_resolve', 'fs_composite', 'vs_drops', 'fs_drops', 'vs_tracers', 'fs_tracers',
 ] as const;
-export const YARD_POST_ENTRIES = ['vs_full', 'fs_bloom_prefilter', 'fs_bloom_down', 'fs_bloom_up', 'fs_output', 'fs_side'] as const;
+export const YARD_POST_ENTRIES = [
+  'vs_full', 'fs_bloom_prefilter', 'fs_bloom_down', 'fs_bloom_up', 'fs_output', 'fs_side',
+  'vs_slice', 'fs_slice', 'cs_side_extent',
+] as const;
 
 export const yardSimModule = () => yardModule('yard_sim', yardSimSrc, YARD_SIM_ENTRIES);
 export const yardMistModule = () => yardModule('yard_mist', yardMistSrc, YARD_MIST_ENTRIES);
@@ -171,7 +174,7 @@ export function sliceRenderModule(): ShaderModuleSpec {
     name: 'render',
     parts: [COMMON, DIM_LAYER[2], PALETTE, part('render.wgsl', renderSrc)],
     entryPoints: [
-      'vs_fullscreen', 'fs_overlay', 'vs_arrows', 'fs_arrows', 'vs_drops', 'fs_drops',
+      'vs_fullscreen', 'fs_overlay', 'fs_pressure', 'cs_extent', 'vs_arrows', 'fs_arrows', 'vs_drops', 'fs_drops',
       'vs_emitter', 'fs_emitter', 'vs_tracer_streaks', 'vs_tracer_dots', 'fs_tracers',
     ],
   };

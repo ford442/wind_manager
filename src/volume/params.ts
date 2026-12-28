@@ -10,6 +10,7 @@ import { DEFAULT_SEED } from '../sim/seed';
 import type { Tier } from '../gpu/tiers';
 import { DEFAULT_VOLUME_GRID, VOLUME_DOMAIN, VOLUME_MAX_DROPLETS, gridById, spacing, type VolumeGrid } from './grid';
 import type { TerrainKind } from '../sim/terrain';
+import { SCALE_FIELD_IDS, type ScaleFieldId, type ScaleSettings } from '../scale/fields';
 
 export { MAX_EMITTERS };
 
@@ -50,15 +51,18 @@ export interface VolumeEmitter {
 
 const VIEW_MODES = ['yard', 'side', 'split'] as const;
 const CAMERA_MODES = ['orbit', 'walk'] as const;
-const SIDE_FIELDS = ['temp', 'speed'] as const;
+const SIDE_AXES = ['z', 'x'] as const;
 const TONEMAPPERS = ['agx', 'aces', 'clamp'] as const;
 export type ViewMode = (typeof VIEW_MODES)[number];
 export type CameraMode = (typeof CAMERA_MODES)[number];
-export type SideField = (typeof SIDE_FIELDS)[number];
+export type SideField = ScaleFieldId;
+/** The coordinate held constant across the slice. */
+export type SideAxis = (typeof SIDE_AXES)[number];
 export type Tonemapper = (typeof TONEMAPPERS)[number];
 export const isViewMode = oneOf(VIEW_MODES);
 export const isCameraMode = oneOf(CAMERA_MODES);
-export const isSideField = oneOf(SIDE_FIELDS);
+export const isSideField = oneOf(SCALE_FIELD_IDS);
+export const isSideAxis = oneOf(SIDE_AXES);
 export const isTonemapper = oneOf(TONEMAPPERS);
 export const isQuality = oneOf(['low', 'medium', 'high'] satisfies Quality[]);
 export type { Quality };
@@ -95,9 +99,17 @@ export interface VolumeParams extends PhysicsParams {
   showVolume: boolean;
   showDroplets: boolean;
   showGrass: boolean;
-  /** Side view: z of the slice (m) and the field it shows. */
+  /**
+   * The vertical slice (side view, and in the yard with `sliceInScene`): it
+   * cuts at z = `sideZ` or x = `sideX` (m), by `sideAxis`, and shows `sideField`.
+   */
+  sideAxis: SideAxis;
   sideZ: number;
+  sideX: number;
   sideField: SideField;
+  sliceInScene: boolean;
+  /** Colour ranges of the fields (src/scale/fields.ts). Change in place. */
+  scales: ScaleSettings;
   /** Thermal tint in the mist march: temperature deficit (K) that reads fully opaque. */
   volumeContrast: number;
   /** Tint the mist march by temperature (the first volume's view), on top of the light. */
@@ -194,8 +206,12 @@ export function defaultVolumeParams(): VolumeParams {
     showVolume: true,
     showDroplets: true,
     showGrass: true,
+    sideAxis: 'z',
     sideZ: VOLUME_DOMAIN.d * 0.5,
+    sideX: VOLUME_DOMAIN.w * 0.5,
     sideField: 'temp',
+    sliceInScene: false,
+    scales: {},
     volumeContrast: 8,
     showThermal: false,
     showLeaves: true,
@@ -273,6 +289,7 @@ const base = (
   p.windFromDeg = d.windFromDeg;
   p.solidObstacles = true;
   p.sideZ = emitters[0]?.z ?? VOLUME_DOMAIN.d * 0.5;
+  p.sideX = emitters[0]?.x ?? VOLUME_DOMAIN.w * 0.5;
   for (const k of EXTENDED_PHYSICS_KEYS) (p as Record<ExtendedPhysicsKey, number | boolean>)[k] = extended[k] ?? d[k];
 };
 

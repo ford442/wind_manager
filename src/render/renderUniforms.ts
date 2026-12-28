@@ -23,7 +23,10 @@ export const RENDER_PARAMS_LAYOUT = {
   showStreaks: 52,
   showGroundMoisture: 56,
   palette: 60,
-  BYTE_LENGTH: 64,
+  rangeLo: 64,
+  rangeHi: 68,
+  pressureScale: 72,
+  BYTE_LENGTH: 80,
 } as const;
 
 /** One element of `emitters : array<EmitterVis>` in `render.wgsl`. */
@@ -57,6 +60,11 @@ export interface RenderParamsInput {
   showGroundMoisture: boolean;
   /** Colour-vision-deficiency safe palette. */
   cvdPalette: boolean;
+  /** The shown overlay's colour range (RH as a fraction): src/scale/. */
+  rangeLo: number;
+  rangeHi: number;
+  /** Pa per unit of the solver's pressure buffer (ρ_air / dt). */
+  pressureScale: number;
 }
 
 export function packRenderParams(w: UniformWriter, v: RenderParamsInput): void {
@@ -77,6 +85,9 @@ export function packRenderParams(w: UniformWriter, v: RenderParamsInput): void {
   w.f32(L.showStreaks, v.showStreaks ? 1 : 0);
   w.f32(L.showGroundMoisture, v.showGroundMoisture ? 1 : 0);
   w.u32(L.palette, v.cvdPalette ? 1 : 0);
+  w.f32(L.rangeLo, v.rangeLo);
+  w.f32(L.rangeHi, v.rangeHi);
+  w.f32(L.pressureScale, v.pressureScale);
 }
 
 /** Pack the gizmo of `em` into element `index` of the emitter array. */

@@ -210,6 +210,30 @@ describe('untrusted yard input', () => {
     expect(junk.adjusted).toEqual(['Source 1 was not a hose or a fan; dropped', 'Source 2 was not a hose or a fan; dropped']);
   });
 
+  it('carries the slice, its place in the yard and the colour ranges', () => {
+    const p = defaultVolumeParams();
+    Object.assign(p, { sideAxis: 'x', sideX: 7.25, sideField: 'vorticity', sliceInScene: true } satisfies Partial<VolumeParams>);
+    p.scales.vorticity = { mode: 'typed', lo: -4, hi: 6 };
+    p.scales.temp = { mode: 'fixed', lo: -3, hi: 3 };
+    const parsed = decodeYardHash(encodeYardHash(serializeYard(p, new YardCamera())));
+    if ('error' in parsed) throw new Error(parsed.error);
+    expect(parsed.state.scales).toEqual({ vorticity: { mode: 'typed', lo: -4, hi: 6 } });
+
+    const q = defaultVolumeParams();
+    q.scales.pressure = { mode: 'auto', lo: -10, hi: 10 };
+    const ranges = q.scales;
+    applyYardState(q, parsed.state);
+    expect(q).toMatchObject({ sideAxis: 'x', sideX: 7.25, sideField: 'vorticity', sliceInScene: true });
+    // In place: the page's legend and control hold this object.
+    expect(q.scales).toBe(ranges);
+    expect(q.scales).toEqual({ vorticity: { mode: 'typed', lo: -4, hi: 6 } });
+    // A link saved before has the z slice through the yard and the fixed ranges.
+    const old = ok({ app: 'yard', v: 1, sideZ: 5, sideField: 'speed' });
+    expect(old.adjusted).toEqual([]);
+    expect(old.state).toMatchObject({ sideAxis: 'z', sliceInScene: false, sideZ: 5, sideField: 'speed' });
+    expect(old.state).not.toHaveProperty('scales');
+  });
+
   it('keeps only its own keys', () => {
     const { state } = ok(JSON.parse(
       '{"app":"yard","v":1,"maxDroplets":1e12,"substeps":9999,"__proto__":{"polluted":true},"emitters":[{"type":"water","extra":1}]}',

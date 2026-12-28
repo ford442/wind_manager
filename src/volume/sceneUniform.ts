@@ -2,6 +2,10 @@ import { MAX_EMITTERS } from '../sim/emitters';
 import { viewPrefs } from '../ui/viewPrefs';
 import type { UniformWriter } from '../sim/uniformWriter';
 import { windVector } from '../physics/wind';
+import { pressureScale, shaderUnit } from '../scale/fields';
+import { virtualTemperature } from '../analysis/theory';
+import { ambientHumidity } from '../physics/params';
+import { SIDE_FIELD_CODES, slicePosition } from './sideSlice';
 import { VOLUME_DOMAIN, spacing } from './grid';
 import type { DrawArgs, Viewports } from './scene';
 import { crownBoxes, sunView, type Box } from './sunShadow';
@@ -47,6 +51,8 @@ export interface YardFrame {
   historyValid: boolean;
   /** The 4-sample colour target is rg11b10ufloat. */
   packed: boolean;
+  /** The slice's colour range, in its field's display unit. */
+  range: { lo: number; hi: number };
 }
 
 export function packYardUniform(writer: UniformWriter, a: DrawArgs, vp: Viewports, view: YardFrame, motion: SceneMotion): FrameCounts {
@@ -88,7 +94,11 @@ export function packYardUniform(writer: UniformWriter, a: DrawArgs, vp: Viewport
   f32(L.screen, screen ? [screen.w, screen.h, screen.hw, screen.hh] : [1, 1, 1, 1]);
   f32(L.yard_rect, yardRect);
   f32(L.side_rect, vp.side ?? [0, 0, 1, 1]);
-  f32(L.side, [p.sideZ, p.sideField === 'speed' ? 1 : 0, a.width, a.height]);
+  f32(L.side, [slicePosition(p), SIDE_FIELD_CODES[p.sideField], p.sideAxis === 'x' ? 1 : 0, 0]);
+  const unit = shaderUnit(p.sideField);
+  f32(L.range, [
+    view.range.lo / unit, view.range.hi / unit, pressureScale(p.dt), virtualTemperature(p.tAmb, ambientHumidity(p)),
+  ]);
   const ems = p.emitters.slice(0, MAX_EMITTERS);
   const tracers = p.showTracers ? tier.tracers : 0;
   const dust = p.showDust ? tier.dust : 0;

@@ -9,10 +9,12 @@ import { applyPreset, getPreset, SIM_PRESETS } from './sim/presets';
 import type { ApplyStateResult } from './sim/state';
 import { sampleFieldDiagnostics } from './render/fieldDiagnostics';
 import { windVector } from './physics/wind';
+import { sliceOverlayField } from './scale/fields';
+import type { ScaleStore } from './scale/store';
 import { readBufferOnce } from './gpu/readback';
 import type { GpuApp, TierInfo } from './gpu/app';
 import type { ScenarioId, SliceGpu } from './slice/gpu';
-import type { ProbeDef, RawRecord } from './instruments/layout';
+import type { ProbeDef, ProbeReading, RawRecord } from './instruments/layout';
 import type { ProbeQuantity } from './instruments/log';
 
 /** The measure-and-compare tool, for scripts/tool-acceptance.mjs. */
@@ -89,6 +91,10 @@ export interface SliceHarnessApi {
   }>;
   snapshot: () => Promise<string>;
   adapter: () => string;
+  /** The hover readout's sample at (x, y) m (src/instruments/readout.ts). */
+  readAt: (x: number, y: number, id?: ScenarioId) => Promise<ProbeReading>;
+  /** Step one frame and return the automatic limits of the shown overlay (display units). */
+  autoRange: () => Promise<{ lo: number; hi: number }>;
   tool: SliceToolHarness;
   /** Destroy the device as a driver reset would; resolves once the app has rebuilt. */
   loseDevice: () => Promise<void>;
@@ -105,6 +111,7 @@ declare global {
 interface SliceHooks {
   applySimulationChanges: (result?: ApplyStateResult) => void;
   resetSim: () => void;
+  scales: ScaleStore;
   tool: SliceToolHarness;
 }
 
@@ -217,6 +224,16 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
       };
     },
     snapshot: () => app.snapshot(),
+    readAt(x, y, id = 'A') {
+      const g = id === 'A' ? gpu().a : gpu().b;
+      if (!g) throw new Error('scenario B is not running');
+      return g.readout.read(g.sim.getFields(), { x, y, z: 0 });
+    },
+    autoRange() {
+      const field = sliceOverlayField(params.overlay);
+      if (!field) throw new Error(`overlay ${params.overlay} has no colour range`);
+      return hooks.scales.measureAuto(field, () => app.run(1, 1 / 60));
+    },
     tool: hooks.tool,
     adapter: () => {
       const info = app.gpu?.adapter.info;
