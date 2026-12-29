@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { sceneShared } from './tools/sceneSharedPlugin.ts';
+import { wgslStripPlugin } from './tools/wgslStripPlugin.ts';
 
 export default defineConfig({
   // Relative asset URLs: the same `dist/` serves from a domain root, a
@@ -10,6 +11,8 @@ export default defineConfig({
   base: './',
   plugins: [
     sceneShared(),
+    // Production ships the shaders without comments; dev keeps them.
+    { ...wgslStripPlugin(), apply: 'build' },
     // Offline copy of the static build (classroom demos without a network):
     // a precached service worker and an installable manifest. The pages
     // register it themselves (src/pwa.ts), never in dev or on ?harness pages.
@@ -53,11 +56,18 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    rollupOptions: {
+    rolldownOptions: {
       // The slice app and the yard volume are separate pages.
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         volume: fileURLToPath(new URL('./volume.html', import.meta.url)),
+      },
+      output: {
+        // What both pages import (solver, shaders, GPU lifecycle, UI) is one
+        // chunk; named, or it takes the name of whichever module comes last.
+        codeSplitting: {
+          groups: [{ name: 'shared', test: /[\\/]src[\\/]|modulepreload-polyfill/, minShareCount: 2 }],
+        },
       },
     },
   },
