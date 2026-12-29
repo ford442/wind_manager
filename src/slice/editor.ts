@@ -1,7 +1,7 @@
 import { SceneEditor } from '../scene/editor';
 import { defaultSliceScene, newObject } from '../scene/defaults';
 import { sceneEditorKey } from '../scene/keys';
-import { footprintHalf, objectName, type BoxKind, type BoxObject } from '../scene/objects';
+import { footprintHalf, type BoxKind, type BoxObject } from '../scene/objects';
 import { setupScenePanel, type ScenePanel } from '../scene/panel';
 import { cellSize } from '../sim/params';
 import { sliceSceneNotes, solidBoxes, type SolidBox } from '../sim/solids';
@@ -23,8 +23,8 @@ export interface SliceEditor {
   readonly active: boolean;
   /** Leave edit mode (another mode takes the canvas). */
   exit: () => void;
-  /** A key pressed on a canvas in edit mode; the message to announce, or null when it is not ours. */
-  key: (e: KeyboardEvent) => string | null;
+  /** A key on the canvas while editing: whether the editor took it. The panel's status says what it did. */
+  key: (e: KeyboardEvent) => boolean;
   /** The parameters were replaced: show the scene they hold. */
   sync: () => void;
 }
@@ -341,14 +341,15 @@ export function setupSliceEditor(
     },
     exit: () => panel.setActive(false),
     key(e) {
-      if (!panel.active) return null;
+      if (!panel.active) return false;
       if (e.key === 'Escape' && drag?.mode === 'paint') {
         finish(true);
-        return 'Stroke given up.';
+        panel.status('Stroke given up.');
+        return true;
       }
       const message = sceneEditorKey(editor, e, { add, exit: () => panel.setActive(false) });
-      if (message !== null && editor.selected !== null) panel.status(`${objectName(editor.scene, editor.selected)} selected.`);
-      return message;
+      if (message !== null) panel.status(message);
+      return message !== null;
     },
     sync() {
       showBrushSize();

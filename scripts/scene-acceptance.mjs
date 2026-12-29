@@ -202,6 +202,13 @@ async function sliceChecks() {
   check('slice keyboard: a wall is added, moved and resized', Math.abs(keyed.x - added.x - 0.6) < 1e-3 && Math.abs(keyed.w - added.w - 0.1) < 1e-3 && Math.abs(keyed.h - added.h - 0.1) < 1e-3,
     `${JSON.stringify(added)} → ${JSON.stringify(keyed)}`);
   const edited = await scene();
+  for (let i = 0; i < 64; i++) await page.keyboard.press('b');
+  const full = /** @type {SceneObject[]} */ (await scene()).length;
+  check('slice keyboard: a full scene says so and adds nothing', full === 64 && /scene is full/.test(await status(page)), `${full} objects: ${await status(page)}`);
+  await run(1);
+  const crowded = await page.evaluate(sliceFields);
+  check('slice: 64 objects are in the GPU mask', crowded.differ === 0 && crowded.finite, say(crowded));
+  while ((await scene()).length > edited.length) await page.keyboard.press('Control+z');
   await run(1);
   const after = await page.evaluate(sliceFields);
   check('slice: the edited scene is in the GPU mask', after.differ === 0 && after.solid !== before.solid, say(after));
@@ -211,7 +218,7 @@ async function sliceChecks() {
     steps++;
   }
   const undone = await scene();
-  while (!(await page.isDisabled('#scene-redo'))) await page.click('#scene-redo');
+  for (let i = 0; i < steps; i++) await page.click('#scene-redo');
   check('slice: undo goes back to the default scene, redo to the edited one', undone === null && JSON.stringify(await scene()) === JSON.stringify(edited), `${steps} steps`);
 
   // 2. Examples and the edited scene, under wind and spray.

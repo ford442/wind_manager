@@ -287,7 +287,11 @@ function main(): void {
       if (session.compare && id !== session.editing) scenarios.setEditing(id);
     });
     canvases[id].addEventListener('keydown', (e) => {
-      const msg = editor.active ? editor.key(e) : emitterKey(params, e);
+      if (editor.active) {
+        if (editor.key(e)) e.preventDefault();
+        return;
+      }
+      const msg = emitterKey(params, e);
       if (msg === null) return;
       e.preventDefault();
       emittersChanged();
