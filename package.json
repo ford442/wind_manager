@@ -34,7 +34,7 @@
     "@webgpu/types": "^0.1.74",
     "eslint": "^9.20.0",
     "globals": "^15.15.0",
-    "typescript": "^5.7.0",
+    "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2"
