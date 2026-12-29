@@ -1,0 +1,19 @@
+# Weekly update pull requests. The versions pinned in ci.yml's `env:` (Naga,
+# emsdk, mpmath, Playwright) are not tracked here; bump those by hand.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One pull request for the routine updates; majors still come one by one.
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
