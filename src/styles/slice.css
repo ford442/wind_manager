@@ -90,6 +90,7 @@ header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; max-width: 52e
   display: block; width: 100%; height: 100%;
 }
 #c { touch-action: none; cursor: crosshair; }
+.canvas-wrap.reading canvas { cursor: crosshair; }
 .panel {
   width: 300px; flex: 0 0 300px; background: var(--panel);
   border: 1px solid var(--border); border-radius: 12px; padding: 14px;

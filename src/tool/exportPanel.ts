@@ -1,4 +1,5 @@
 import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
+import type { LegendModel } from '../scale/legend';
 import { $button, setText, setTextClass } from '../ui/dom';
 import { CanvasRecorder, composite, downloadBlob, exportName, type CompositePanel } from './capture';
 
@@ -9,6 +10,8 @@ import { CanvasRecorder, composite, downloadBlob, exportName, type CompositePane
 export interface ExportPanelOptions {
   /** The panels of a still or a video frame, top to bottom. */
   panels: () => CompositePanel[];
+  /** The colour scales drawn under them. */
+  legends: () => LegendModel[];
   /** The line burned into stills and video frames. */
   footer: () => string;
   /** Sim time of the run on screen: names the files. */
@@ -62,7 +65,7 @@ export function setupExportPanel(opts: ExportPanelOptions): ExportPanel {
       return;
     }
     try {
-      composite(compositeCanvas, opts.panels());
+      composite(compositeCanvas, opts.panels(), undefined, opts.legends());
       video.start(compositeCanvas);
       btn.textContent = '■ Stop recording';
       btn.classList.add('active');
@@ -90,7 +93,7 @@ export function setupExportPanel(opts: ExportPanelOptions): ExportPanel {
     capture() {
       if (!pendingPng && !video.recording) return;
       const t = opts.time();
-      composite(compositeCanvas, opts.panels(), opts.footer());
+      composite(compositeCanvas, opts.panels(), opts.footer(), opts.legends());
       if (!pendingPng) return;
       pendingPng = false;
       const name = opts.name();

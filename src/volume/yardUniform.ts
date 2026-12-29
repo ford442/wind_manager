@@ -7,7 +7,7 @@
 
 import { MAX_EMITTERS } from '../sim/emitters';
 
-/** Byte offsets of `YardU` (736 bytes with 8 emitters). */
+/** Byte offsets of `YardU` (752 bytes with 8 emitters). */
 export const YARD_LAYOUT = {
   view_proj: 0, inv_view_proj: 64, prev_view_proj: 128,
   cam_pos: 192, time: 204, domain: 208, t_amb: 220, h: 224, dt: 236,
@@ -19,7 +19,8 @@ export const YARD_LAYOUT = {
   counts: 416, post: 432, wind_vis: 448, march: 464, haze: 480, grass: 496,
   sun_view_proj: 512, shadow: 576, lod: 592,
   emitters: 608,
-  BYTE_LENGTH: 608 + MAX_EMITTERS * 16,
+  range: 608 + MAX_EMITTERS * 16,
+  BYTE_LENGTH: 608 + MAX_EMITTERS * 16 + 16,
 } as const;
 
 /** `YardU.flags` (yard_common.wgsl). */

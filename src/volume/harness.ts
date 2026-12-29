@@ -14,6 +14,8 @@ import { gridById, spacing } from './grid';
 import { createVoxelizer, voxelizeCpu } from './voxelize';
 import type { VolumeToolHarness } from './tool';
 import type { YardShare } from './share';
+import type { ProbeReading } from '../instruments/layout';
+import type { ScaleStore } from '../scale/store';
 import { NO_INPUT } from './camera';
 import { compileShaderModule } from '../gpu/shader';
 import { voxelizeModule } from '../shaders/modules';
@@ -76,6 +78,10 @@ export interface VolumeHarnessApi {
   probe: () => Promise<VolumeProbe>;
   snapshot: () => Promise<string>;
   adapter: () => string;
+  /** The hover readout's sample at (x, y, z) m (src/instruments/readout.ts). */
+  readAt: (x: number, y: number, z: number) => Promise<ProbeReading>;
+  /** Step one frame and return the automatic limits of the slice's field (display units). */
+  autoRange: () => Promise<{ lo: number; hi: number }>;
   /** Raw readback of the current fields, for parity captures and debugging. */
   dump: () => Promise<Record<string, number[]>>;
   /** The skin and soil column of every floor cell, and its wetness (docs/physics.md "Soil column"); not part of `dump`. */
@@ -142,6 +148,7 @@ interface VolumeHooks {
   /** While on, a paused frame still steps the scene (not the solver). */
   animateScene: (on: boolean) => void;
   share: Pick<YardShare, 'play' | 'replaying' | 'replayLink'>;
+  scales: ScaleStore;
   tool: VolumeToolHarness;
 }
 
@@ -328,6 +335,11 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       return probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time);
     },
     snapshot: () => app.snapshot(),
+    readAt(x, y, z) {
+      const r = res();
+      return r.readout.read(r.fields, { x, y, z });
+    },
+    autoRange: () => hooks.scales.measureAuto(params.sideField, () => app.run(1, 1 / 60)),
     adapter: () => {
       const info = app.gpu?.adapter.info;
       return `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.description ?? ''}`.trim();

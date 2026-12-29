@@ -3,7 +3,8 @@
 // exactly the bindings its entry point statically uses: the table `USES` in
 // src/volume/scene.ts lists them per entry point. Bindings 0–19 are read,
 // 20–31 written, 32–36 are the solver's buffers (read by `bake` only), 37–45
-// the culled draws, the shadow map and the multisampled opaque targets.
+// the culled draws, the shadow map and the multisampled opaque targets,
+// 46–49 the side view's derived fields and its extent.
 
 @group(0) @binding(0) var<uniform> U : YardU;
 @group(0) @binding(1) var samp : sampler;                 // linear, clamp to edge
@@ -55,6 +56,13 @@
 @group(0) @binding(43) var<storage, read_write> draw_args : array<vec4u>;  // drawIndirect arguments per list
 @group(0) @binding(44) var color_ms : texture_multisampled_2d<f32>;        // opaque pass, 4 samples: colour
 @group(0) @binding(45) var depth_ms : texture_depth_multisampled_2d;       // and depth
+
+// The side view's derived fields (yard_sim.wgsl `bake_diag`): r = ω_z, g = −ω_x
+// (1/s), b = pressure − ambient (Pa), a = virtual temperature − ambient (K).
+@group(0) @binding(46) var diag_tex : texture_3d<f32>;
+@group(0) @binding(47) var diag_out : texture_storage_3d<rgba16float, write>;
+@group(0) @binding(48) var<storage, read> src_p : array<f32>;              // the finest level's p = dt·P/ρ
+@group(0) @binding(49) var<storage, read_write> extent_rw : array<atomic<u32>, 2>; // [max ~key, max key]
 
 // --- Field lookups (world metres → texture coordinates) ------------------------
 

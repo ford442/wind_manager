@@ -9,10 +9,11 @@ import { formatBytes, volumeBufferTable } from './grid';
 import { pointerLocked } from './input';
 import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, clampVolumeEmitter, waterEmitter, waterFlowGs,
-  isCameraMode, isQuality, isSideField, isTonemapper, isViewMode,
+  isCameraMode, isQuality, isSideAxis, isSideField, isTonemapper, isViewMode,
   type NumericEmitterKey, type VolumeEmitter, type VolumeParams,
 } from './params';
 import { tierGrids } from './tiers';
+import { VOLUME_DOMAIN } from './grid';
 import type { Tier } from '../gpu/tiers';
 
 /**
@@ -142,8 +143,20 @@ export function setupVolumePanel(
     bindRange('bloom', () => params.bloom, (v) => { params.bloom = v; }, (v) => v.toFixed(2)),
     bindRange('mist-gain', () => params.mistGain, (v) => { params.mistGain = v; }, (v) => `×${v.toFixed(1)}`),
     bindRange('haze-gain', () => params.hazeGain, (v) => { params.hazeGain = v; }, (v) => `×${v.toFixed(1)}`),
-    bindRange('side-z', () => params.sideZ, (v) => { params.sideZ = v; }, (v) => v.toFixed(2)),
+    bindSelect('side-axis', isSideAxis, () => params.sideAxis, (v) => { params.sideAxis = v; }),
+    // One slider for the slice's position, along whichever axis it cuts.
+    () => {
+      const el = $input('side-pos');
+      const x = params.sideAxis === 'x';
+      el.max = String(x ? VOLUME_DOMAIN.w : VOLUME_DOMAIN.d);
+      $('side-pos-label').textContent = `Slice ${params.sideAxis} (m)`;
+    },
+    bindRange('side-pos', () => (params.sideAxis === 'x' ? params.sideX : params.sideZ), (v) => {
+      if (params.sideAxis === 'x') params.sideX = v;
+      else params.sideZ = v;
+    }, (v) => v.toFixed(2)),
     bindSelect('side-field', isSideField, () => params.sideField, (v) => { params.sideField = v; }),
+    bindCheck('slice-in-scene', () => params.sliceInScene, (v) => { params.sliceInScene = v; }),
     // Canopy and sun changes reach the GPU at the next frame (VolumeFields.sync).
     buildPhysicsExtras($('extended-physics'), params, 'volume'),
   ];
@@ -210,7 +223,9 @@ export function setupVolumePanel(
       input.addEventListener('change', () => {
         em[key] = Number(input.value);
         clampVolumeEmitter(em);
+        // The slice follows the source it cuts through.
         if (key === 'z') params.sideZ = em.z;
+        if (key === 'x') params.sideX = em.x;
         syncUi();
       });
       row.append(input);
@@ -286,6 +301,7 @@ export function setupVolumePanel(
       em.z = z;
       clampVolumeEmitter(em);
       params.sideZ = em.z;
+      params.sideX = em.x;
       syncUi();
     },
   };

@@ -15,6 +15,12 @@ struct RParams {
   show_streaks: f32,
   show_ground_moisture : f32,
   palette     : u32,        // 0 classic, 1 colour-vision-deficiency safe (palette.wgsl)
+  // The shown overlay's colour range, in its own unit (RH as a fraction):
+  // src/scale/ resolves it (fixed, automatic or typed).
+  range_lo    : f32,
+  range_hi    : f32,
+  pressure_scale : f32,     // Pa per unit of the solver's pressure (RHO_AIR / dt)
+  _pad0       : f32,
 };
 
 struct EmitterVis {
@@ -38,6 +44,12 @@ struct EmitterVis {
 @group(0) @binding(8) var<storage, read> q_dep : array<f32>;
 // Solid mask (0 fluid, id + 1 solid); src/sim/solids.ts.
 @group(0) @binding(9) var<storage, read> solid : array<u32>;
+// The finest multigrid level's solution p = dt·P/ρ. Only the pressure overlay
+// (`fs_pressure`) and `cs_extent` read it: fs_overlay stays within the fragment
+// storage buffers a compatibility device offers (src/sim/tiers.ts).
+@group(0) @binding(10) var<storage, read> press : array<f32>;
+// cs_extent: [max ~order_key, max order_key] of the shown overlay's cells.
+@group(0) @binding(11) var<storage, read_write> extent : array<atomic<u32>, 2>;
 
 // Bilinear velocity lookup on this module's `vel` binding.
 fn sample_vel(pos: vec2f, h: f32, nx: i32, ny: i32) -> vec2f {
@@ -142,6 +154,98 @@ fn apply_ground_moisture_band(col: vec3f, world: vec2f, nx: i32, ny: i32) -> vec
   return out_col;
 }
 
+// Velocity next door: zero inside a solid (no slip), own past the domain
+// edge, as the solver's velocity_gradient takes it (advect.wgsl).
+fn nb_vel(i: i32, j: i32, nx: i32, ny: i32, own: vec2f) -> vec2f {
+  if (i < 0 || j < 0 || i >= nx || j >= ny) { return own; }
+  let k = cell_index(i, j, nx);
+  if (solid[k] != 0u) { return vec2f(0.0); }
+  return vel[k];
+}
+
+// ω = ∂v/∂x − ∂u/∂y at a cell (1/s), anticlockwise positive, from the
+// velocity itself (the solver keeps it only while turbulence terms are on).
+fn vorticity_at(i: i32, j: i32, nx: i32, ny: i32) -> f32 {
+  let k = cell_index(i, j, nx);
+  if (solid[k] != 0u) { return 0.0; }
+  let own = vel[k];
+  let dvdx = nb_vel(i + 1, j, nx, ny, own).y - nb_vel(i - 1, j, nx, ny, own).y;
+  let dudy = nb_vel(i, j + 1, nx, ny, own).x - nb_vel(i, j - 1, nx, ny, own).x;
+  return (dvdx - dudy) / (2.0 * R.h);
+}
+
+fn virt_temp_anomaly(t: f32, q: f32) -> f32 {
+  return virt_temp(t, q) - virt_temp(R.t_amb, R.q_amb);
+}
+
+fn pressure_at(i: i32, j: i32, nx: i32) -> f32 {
+  return press[cell_index(i, j, nx)] * R.pressure_scale;
+}
+
+// The shown overlay's number at a cell, in the range's unit: modes 1 speed,
+// 2 ΔT, 3 RH, 5 ΔT_v, 6 vorticity, 7 pressure (0 and 4 have no scale).
+fn cell_value(i: i32, j: i32, nx: i32, ny: i32) -> f32 {
+  let k = cell_index(i, j, nx);
+  switch R.mode {
+    case 1u: { return length(vel[k]); }
+    case 2u: { return tf[k] - R.t_amb; }
+    case 3u: { return clamp(qf[k] / max(q_sat(tf[k]), 1.0e-6), 0.0, 1.0); }
+    case 5u: { return virt_temp_anomaly(tf[k], qf[k]); }
+    case 6u: { return vorticity_at(i, j, nx, ny); }
+    case 7u: { return pressure_at(i, j, nx); }
+    default: { return 0.0; }
+  }
+}
+
+// The extent of the shown overlay over the fluid cells, for the automatic
+// range: dispatched only while it is on. Non-finite cells are left out.
+@compute @workgroup_size(64)
+fn cs_extent(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= R.nx * R.ny || solid[gid.x] != 0u) { return; }
+  let v = cell_value(i32(gid.x % R.nx), i32(gid.x / R.nx), i32(R.nx), i32(R.ny));
+  if ((bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u) { return; }
+  let key = order_key(v);
+  atomicMax(&extent[0], ~key);
+  atomicMax(&extent[1], key);
+}
+
+// The colour of the solid cell at `world` (alpha 0 in fluid), cell-exact
+// (nearest cell, not bilinear): the field view shows exactly what the solver
+// treats as wall. Hatched so it reads as "no data" rather than a field value.
+fn solid_colour(world: vec2f, nx: i32, ny: i32) -> vec4f {
+  let ci = clamp(i32(floor(world.x / R.h)), 0, nx - 1);
+  let cj = clamp(i32(floor(world.y / R.h)), 0, ny - 1);
+  let sv = solid[cell_index(ci, cj, nx)];
+  if (sv == TERRAIN_ID + 1u) {
+    // Terrain: earth, darker with depth below the surface.
+    var depth = 0;
+    for (var j = cj + 1; j < ny && solid[cell_index(ci, j, nx)] == sv; j++) { depth++; if (depth > 8) { break; } }
+    return vec4f(mix(vec3f(0.24, 0.30, 0.14), vec3f(0.17, 0.13, 0.09), f32(min(depth, 8)) / 8.0), 1.0);
+  }
+  if (sv != 0u) {
+    let hatch = step(0.5, fract((world.x + world.y) / (R.h * 3.0)));
+    return vec4f(mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch), 1.0);
+  }
+  return vec4f(0.0);
+}
+
+// Mode 7, a pipeline of its own.
+@fragment
+fn fs_pressure(in: FSOut) -> @location(0) vec4f {
+  let nx = i32(R.nx);
+  let ny = i32(R.ny);
+  let world = in.uv * vec2f(f32(nx), f32(R.ny)) * R.h;
+  let wall = solid_colour(world, nx, ny);
+  if (wall.a > 0.0) { return wall; }
+  let b = bilin_at(world, R.h, nx, ny);
+  let p = mix(
+    mix(pressure_at(b.i0, b.j0, nx), pressure_at(b.i1, b.j0, nx), b.fx),
+    mix(pressure_at(b.i0, b.j1, nx), pressure_at(b.i1, b.j1, nx), b.fx),
+    b.fy,
+  );
+  return vec4f(ramp_temp(scale_div(p, R.range_lo, R.range_hi)), 1.0);
+}
+
 @fragment
 fn fs_overlay(in: FSOut) -> @location(0) vec4f {
   let nx = i32(R.nx);
@@ -156,10 +260,10 @@ fn fs_overlay(in: FSOut) -> @location(0) vec4f {
   var col = vec3f(0.045, 0.055, 0.085);
   if (R.mode == 1u) {
     let v = mix(mix(vel[k00], vel[k10], b.fx), mix(vel[k01], vel[k11], b.fx), b.fy);
-    col = ramp_speed(clamp(length(v) / 3.0, 0.0, 1.0));
+    col = ramp_speed(scale_seq(length(v), R.range_lo, R.range_hi));
   } else if (R.mode == 2u) {
     let t = mix(mix(tf[k00], tf[k10], b.fx), mix(tf[k01], tf[k11], b.fx), b.fy);
-    col = ramp_temp(clamp((t - R.t_amb) / 3.0, -1.0, 1.0));
+    col = ramp_temp(scale_div(t - R.t_amb, R.range_lo, R.range_hi));
     if (R.show_ground_moisture > 0.5) {
       col = apply_ground_moisture_band(col, world, nx, ny);
     }
@@ -167,7 +271,7 @@ fn fs_overlay(in: FSOut) -> @location(0) vec4f {
     let t = mix(mix(tf[k00], tf[k10], b.fx), mix(tf[k01], tf[k11], b.fx), b.fy);
     let q = mix(mix(qf[k00], qf[k10], b.fx), mix(qf[k01], qf[k11], b.fx), b.fy);
     let rh = clamp(q / max(q_sat(t), 1.0e-6), 0.0, 1.0);
-    col = ramp_rh(rh);
+    col = ramp_rh(scale_seq(rh, R.range_lo, R.range_hi));
     if (R.show_ground_moisture > 0.5) {
       col = apply_ground_moisture_band(col, world, nx, ny);
     }
@@ -193,26 +297,23 @@ fn fs_overlay(in: FSOut) -> @location(0) vec4f {
     col += vec3f(0.06, 0.24, 0.34) * stain_rim * band * 0.16;
     let sparkle = sin(world.x * 48.0 + R.time * 8.0) * sin(world.x * 29.0 - R.time * 5.5);
     col += vec3f(0.18, 0.42, 0.55) * max(0.0, sparkle) * wv * band * 0.22;
+  } else if (R.mode == 5u) {
+    let t = mix(mix(tf[k00], tf[k10], b.fx), mix(tf[k01], tf[k11], b.fx), b.fy);
+    let q = mix(mix(qf[k00], qf[k10], b.fx), mix(qf[k01], qf[k11], b.fx), b.fy);
+    col = ramp_temp(scale_div(virt_temp_anomaly(t, q), R.range_lo, R.range_hi));
+  } else if (R.mode == 6u) {
+    let w = mix(
+      mix(vorticity_at(b.i0, b.j0, nx, ny), vorticity_at(b.i1, b.j0, nx, ny), b.fx),
+      mix(vorticity_at(b.i0, b.j1, nx, ny), vorticity_at(b.i1, b.j1, nx, ny), b.fx),
+      b.fy,
+    );
+    col = ramp_temp(scale_div(w, R.range_lo, R.range_hi));
   }
 
-  // Solid obstacles, cell-exact (nearest cell, not bilinear): the field view
-  // shows exactly what the solver treats as wall. Hatched so they read as
-  // "no data" rather than a field value.
-  let ci = clamp(i32(floor(world.x / R.h)), 0, nx - 1);
-  let cj = clamp(i32(floor(world.y / R.h)), 0, ny - 1);
-  let sv = solid[cell_index(ci, cj, nx)];
-  if (sv == TERRAIN_ID + 1u) {
-    // Terrain: earth, darker with depth below the surface.
-    var depth = 0;
-    for (var j = cj + 1; j < ny && solid[cell_index(ci, j, nx)] == sv; j++) { depth++; if (depth > 8) { break; } }
-    return vec4f(mix(vec3f(0.24, 0.30, 0.14), vec3f(0.17, 0.13, 0.09), f32(min(depth, 8)) / 8.0), 1.0);
-  }
-  if (sv != 0u) {
-    let hatch = step(0.5, fract((world.x + world.y) / (R.h * 3.0)));
-    return vec4f(mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch), 1.0);
-  }
+  let wall = solid_colour(world, nx, ny);
+  if (wall.a > 0.0) { return wall; }
 
-  if (R.show_wet > 0.5 && R.show_ground_moisture < 0.5 && R.mode != 3u && R.mode != 4u) {
+  if (R.show_wet > 0.5 && R.show_ground_moisture < 0.5 && R.mode <= 2u) {
     let world_y = in.uv.y * f32(ny) * R.h;
     if (world_y < R.h * 2.2) {
       let wv = sample_wet(world.x, nx, R.h);

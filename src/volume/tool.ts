@@ -12,6 +12,7 @@ import { LiveChart, PROBE_COLORS, SCENARIO_COLORS, type ChartData, type LineSpec
 import { downloadText, exportName } from '../tool/capture';
 import { renderDiagnosticTable } from '../tool/diagTable';
 import { setupExportPanel } from '../tool/exportPanel';
+import type { LegendModel } from '../scale/legend';
 import { readFieldDump, type SimDump } from '../tool/fieldDump';
 import { bindInstrumentSettings } from '../tool/instrumentSettings';
 import { ProbeSet, renderProbeChips } from '../tool/probesUi';
@@ -75,7 +76,12 @@ export function setupVolumeTool(
   app: VolumeToolApp,
   canvas: HTMLCanvasElement,
   params: VolumeParams,
-  hooks: { reset: () => void; onAmbient: () => void },
+  hooks: {
+    reset: () => void;
+    onAmbient: () => void;
+    /** The legends on screen, for PNG / WebM exports. */
+    legends: () => LegendModel[];
+  },
 ): VolumeTool {
   const settings: InstrumentSettings = { ...DEFAULT_INSTRUMENT_SETTINGS };
   const log = new InstrumentLog(3, () => settings.froudeK);
@@ -175,6 +181,7 @@ export function setupVolumeTool(
     footer: () => `wind_manager yard · t = ${simTime().toFixed(2)} s · seed ${params.seed}`,
     time: simTime,
     name: () => 'yard',
+    legends: hooks.legends,
     csv: () => {
       downloadText(log.store.toCsv(), exportName('yard-probes', simTime(), 'csv'));
       return `CSV: ${log.store.length} rows.`;

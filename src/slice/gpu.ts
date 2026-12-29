@@ -9,6 +9,7 @@ import { createEnvironmentRenderer, type EnvironmentRenderer } from '../render/e
 import { configureWebGPUCanvas, getWebGPUContext } from '../gpu/canvas';
 import { SLICE_VARIANT } from '../solver/variant';
 import { createInstruments, type Instruments } from '../instruments/gpu';
+import { createReadout, type Readout } from '../instruments/readout';
 
 /**
  * The slice's GPU resources: one set per scenario, on one device. Every buffer
@@ -27,6 +28,8 @@ export interface ScenarioGpu {
   env: EnvironmentRenderer;
   diagnostics: FieldDiagnosticsBuffers;
   instruments: Instruments;
+  /** Point samples for the hover / tap readout. */
+  readout: Readout;
 }
 
 /** Every GPU resource of the slice on one device. */
@@ -47,10 +50,12 @@ export async function buildScenarioGpu(device: GPUDevice, format: GPUTextureForm
   instruments.allocate(fields);
   const sim = await createSim(device, fields, drops, tracers, params, () => instruments.budget);
   instruments.setFields(fields, sim.params);
+  const readout = await createReadout(device, SLICE_VARIANT, label);
+  readout.bind(sim.params);
   const renderer = await createRenderer(device, format, fields, drops, tracers, params);
   const env = await createEnvironmentRenderer(device, format);
   const diagnostics = createFieldDiagnosticsBuffers(device, params.nx * params.ny);
-  return { drops, tracers, sim, renderer, env, diagnostics, instruments };
+  return { drops, tracers, sim, renderer, env, diagnostics, instruments, readout };
 }
 
 export function destroyScenarioGpu(g: ScenarioGpu): void {
@@ -62,6 +67,7 @@ export function destroyScenarioGpu(g: ScenarioGpu): void {
   g.env.destroy();
   g.diagnostics.destroy();
   g.instruments.destroy();
+  g.readout.destroy();
 }
 
 /** Where scenario B draws: a page canvas, or (no frame loop) a texture of this size. */

@@ -13,6 +13,7 @@ import { PHYSICS_KEYS, decodePhysics, type PhysicsParams } from '../physics/para
 import { DROP_SIZE_DEFAULTS, clampDropSize, isDropSizeDist, type DropSizeDist } from '../physics/dropsize';
 import { DEFAULT_SEED, sanitizeSeed } from './seed';
 import { parseReplayLog, type ReplayLog } from './replay';
+import { parseScaleSettings, savedScales, type ScaleSettings } from '../scale/fields';
 import { fromBase64Url, toBase64Url } from './base64url';
 
 /**
@@ -83,6 +84,11 @@ export interface SavedState extends PhysicsParams {
    * the same seed they replay the run frame for frame (src/sim/replay.ts).
    */
   replay?: ReplayLog;
+  /**
+   * The colour ranges away from the fixed defaults (src/scale/fields.ts). View
+   * state, not part of the run: `applySavedState` leaves it to the caller.
+   */
+  scales?: ScaleSettings;
 }
 
 /** Keys a replay patch never carries: changing them rebuilds the grid, which resets the run. */
@@ -119,12 +125,14 @@ function toSavedEmitter(em: Emitter): SavedEmitter {
   };
 }
 
-export function serializeState(p: Params): SavedState {
+export function serializeState(p: Params, scales?: ScaleSettings): SavedState {
   const selected = p.selectedEmitterId
     ? Math.max(0, p.emitters.findIndex((e) => e.id === p.selectedEmitterId))
     : 0;
 
+  const ranges = scales && savedScales(scales);
   return {
+    ...(ranges && { scales: ranges }),
     v: STATE_VERSION,
     seed: p.seed,
     burstDuration: p.burstDuration,
@@ -241,6 +249,8 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
   };
   const replay = version >= 2 ? parseReplayLog(o.replay) : null;
   if (replay) state.replay = replay;
+  const scales = savedScales(parseScaleSettings(o.scales));
+  if (scales) state.scales = scales;
 
   return { state };
 }
@@ -308,8 +318,8 @@ export function applySavedState(target: Params, saved: SavedState, { exact = fal
   };
 }
 
-export function exportStateJson(p: Params, pretty = true): string {
-  const state = serializeState(p);
+export function exportStateJson(p: Params, pretty = true, scales?: ScaleSettings): string {
+  const state = serializeState(p, scales);
   return pretty ? JSON.stringify(state, null, 2) : JSON.stringify(state);
 }
 
@@ -328,8 +338,8 @@ export function importStateJson(json: string): { state: SavedState } | { error: 
   return parseSavedState(raw);
 }
 
-export function encodeStateHash(p: Params): string {
-  return HASH_PREFIX + toBase64Url(exportStateJson(p, false));
+export function encodeStateHash(p: Params, scales?: ScaleSettings): string {
+  return HASH_PREFIX + toBase64Url(exportStateJson(p, false, scales));
 }
 
 export function decodeStateHash(hash: string): { state: SavedState } | { error: string } {
@@ -350,8 +360,8 @@ export function loadStateFromHash(): { state: SavedState } | { error: string } |
   return decodeStateHash(hash);
 }
 
-export function pushStateToUrl(p: Params, replace = true): void {
-  const hash = encodeStateHash(p);
+export function pushStateToUrl(p: Params, replace = true, scales?: ScaleSettings): void {
+  const hash = encodeStateHash(p, scales);
   const url = `${location.pathname}${location.search}${hash}`;
   if (replace) {
     history.replaceState(null, '', url);
@@ -360,7 +370,7 @@ export function pushStateToUrl(p: Params, replace = true): void {
   }
 }
 
-export function shareableUrl(p: Params | SavedState): string {
-  const hash = 'v' in p ? encodeSavedStateHash(p) : encodeStateHash(p);
+export function shareableUrl(p: Params | SavedState, scales?: ScaleSettings): string {
+  const hash = 'v' in p ? encodeSavedStateHash(p) : encodeStateHash(p, scales);
   return `${location.origin}${location.pathname}${location.search}${hash}`;
 }

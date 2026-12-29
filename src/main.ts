@@ -21,6 +21,8 @@ import { bindLoopControls } from './gpu/loopControls';
 import { bindGpuStatusPanel } from './gpu/statusPanel';
 import { installSliceHarness } from './sliceHarness';
 import { setupSliceExports } from './slice/exports';
+import { setupSliceReadout } from './slice/readout';
+import { setupSliceScales } from './slice/scale';
 import { createFrames } from './slice/frames';
 import { buildScenarioGpu, destroySliceGpu, type SliceGpu, type TargetB } from './slice/gpu';
 import { setupSlicePanel } from './slice/panel';
@@ -83,6 +85,13 @@ function main(): void {
   }
 
   const session = createSession(params, () => app.resources);
+  // Read and change the range only through `scales`; the control reports to the share link.
+  const scales = setupSliceScales(session, {
+    legendHost: $('legend'),
+    controlHost: $('scale-range'),
+    changed: () => share.notifyChange(),
+  });
+  if (hashState && 'state' in hashState) scales.load(hashState.state.scales);
 
   const canvases = { A: $canvas('c'), B: $canvas('c-b') };
   const wraps = { A: $('wrap-a'), B: $('wrap-b') };
@@ -112,7 +121,7 @@ function main(): void {
     destroy: destroySliceGpu,
     // A new device starts from t = 0 with the current parameters.
     onReady: (r) => {
-      frames.bindSamples(r);
+      bindScenarios(r);
       syncAllUI();
       syncTierMenu();
       loopControls.sync();
@@ -133,9 +142,16 @@ function main(): void {
     afterSubmit: (r) => {
       r.a.instruments.collect();
       r.b?.instruments.collect();
+      r.a.renderer.collect();
+      r.b?.renderer.collect();
+      readout.afterSubmit(r);
       sliceExports.capture();
     },
-    afterFrame: (r) => frames.updateHud(r),
+    afterFrame: (r) => {
+      frames.updateHud(r);
+      scales.sync();
+      readout.sync();
+    },
     onState: (state, message) => {
       showPanel(state, message);
       setText('status', STATUS_TEXT[state]);
@@ -176,7 +192,7 @@ function main(): void {
       syncAllUI,
       renderMarkers: () => panel.renderMarkers(),
       refreshTool: () => panel.refresh(),
-      bindSamples: (r) => frames.bindSamples(r),
+      bindSamples: (r) => bindScenarios(r),
       notifyShare: () => share.notifyChange(),
     },
   });
@@ -203,6 +219,7 @@ function main(): void {
     loadedFromHash,
     hashError,
     keepHash: replay.playing,
+    scales: { settings: session.scales, load: scales.load },
   });
   setupPresets(params, {
     onApply: () => {
@@ -235,7 +252,12 @@ function main(): void {
     syncBurstUI(params);
     share.notifyChange();
   };
-  for (const c of [canvases.A, canvases.B]) setupEmitterInteraction(c, params, emittersChanged);
+  const readout = setupSliceReadout(session, {
+    canvases, wraps, panel: $('readout'), toggle: $button('read-toggle'),
+  });
+  for (const c of [canvases.A, canvases.B]) {
+    setupEmitterInteraction(c, params, emittersChanged, () => readout.active);
+  }
   // Pause / resume applies to both scenarios.
   $button('pause').addEventListener('click', () => {
     session.stash.paused = params.paused;
@@ -275,6 +297,7 @@ function main(): void {
     canvasB: canvases.B,
     sizerB,
     replay,
+    scales,
     refreshTool: () => panel.refresh(),
     notifyInstability: (message) => advanced.notifyInstability(message),
   });
@@ -284,7 +307,13 @@ function main(): void {
     scenarios,
     notifyShare: () => share.notifyChange(),
   });
-  const sliceExports = setupSliceExports(session, app, { canvases, harness: HARNESS });
+  const sliceExports = setupSliceExports(session, app, { canvases, harness: HARNESS, scales });
+  /** Route each scenario's GPU results (samples, extents, readings) to the page. */
+  function bindScenarios(r: SliceGpu): void {
+    frames.bindSamples(r);
+    scales.bind(r);
+    readout.bind(r);
+  }
 
   // Not `beforeunload`, which also fires for navigations that then do not
   // happen; a persisted page may come back from the back/forward cache.
@@ -293,6 +322,7 @@ function main(): void {
     installSliceHarness(app, params, {
       applySimulationChanges: scenarios.applySimulationChanges,
       resetSim: scenarios.resetSim,
+      scales: scales.store,
       tool: createToolHarness({ session, app, scenarios, panel, replay, exports: sliceExports, recordBurst }),
     });
   }

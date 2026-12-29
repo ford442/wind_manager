@@ -1,0 +1,51 @@
+/* The colour scale, its range control and the hover / tap readout (both pages). */
+
+.scale-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-start; margin-top: 8px; }
+.legends { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.legends[hidden], .scale-bar > [hidden] { display: none; }
+canvas.legend { display: block; width: 100%; height: 62px; }
+
+.scale-range {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0;
+  padding: 4px 10px 8px; border: 1px solid var(--border, #223042); border-radius: 8px; font-size: 12px;
+}
+.scale-range legend { padding: 0 4px; font-size: 11px; color: var(--muted, #7c8ea3); }
+.scale-range label { display: flex; align-items: center; gap: 4px; margin: 0; }
+.scale-range select { width: auto; margin: 0; }
+.scale-range input[type=number] { width: 5.5em; }
+.scale-range input:disabled { opacity: 0.6; }
+.scale-range input[aria-invalid=true] { border-color: var(--bad, #f87171); outline: 1px solid var(--bad, #f87171); }
+.scale-error { color: var(--bad, #f87171); flex-basis: 100%; }
+.scale-error:empty { display: none; }
+
+.readout-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; margin-top: 8px; }
+.readout { flex: 1 1 260px; min-width: 0; min-height: 3.6em; font-size: 12px; overflow-x: auto; }
+.readout-pos { color: var(--muted, #7c8ea3); }
+/* Sized to its values: the yard page stretches its other tables. */
+.readout-table { width: auto; border-collapse: collapse; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.readout-table th, .readout-table td { text-align: left; padding: 1px 14px 1px 0; white-space: nowrap; border: 0; }
+.readout-table th { font-weight: 400; font-size: 10px; color: var(--muted, #7c8ea3); }
+#read-toggle[aria-pressed=true] { background: var(--accent, #38bdf8); border-color: var(--accent, #38bdf8); color: #06202e; }
+
+/* The point being read. It never takes the pointer: taps go to the canvas. */
+button.read-cursor, button.read-cursor:hover {
+  position: absolute; z-index: 3; width: 22px; height: 22px; margin: -11px 0 0 -11px; padding: 0;
+  border: 2px solid #f8fafc; border-radius: 50%; background: transparent;
+  box-shadow: 0 0 0 1px #0a0f14, inset 0 0 0 1px #0a0f14; pointer-events: none;
+}
+button.read-cursor[hidden] { display: none; }
+button.read-cursor::before, button.read-cursor::after {
+  content: ''; position: absolute; left: 50%; top: 50%; background: #f8fafc; box-shadow: 0 0 0 1px #0a0f14;
+  transform: translate(-50%, -50%);
+}
+button.read-cursor::before { width: 10px; height: 1px; }
+button.read-cursor::after { width: 1px; height: 10px; }
+button.read-cursor:focus-visible { outline: 3px solid var(--accent, #38bdf8); outline-offset: 2px; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+@media (pointer: coarse) {
+  .scale-range select, .scale-range input[type=number], #read-toggle { min-height: 36px; }
+}

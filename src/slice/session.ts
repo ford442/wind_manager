@@ -5,6 +5,7 @@ import { DEFAULT_INSTRUMENT_SETTINGS, type InstrumentSettings, type RawRecord } 
 import { InstrumentLog } from '../instruments/log';
 import { SCENARIO_COLORS } from '../tool/charts';
 import { ProbeSet } from '../tool/probesUi';
+import type { ScaleSettings } from '../scale/fields';
 import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
 
 /** CPU-side state of a scenario: survives device rebuilds. */
@@ -32,6 +33,8 @@ export interface SliceSession {
   editing: ScenarioId;
   readonly settings: InstrumentSettings;
   readonly probes: ProbeSet;
+  /** Colour ranges, per field: one set for both scenarios. Change in place. */
+  readonly scales: ScaleSettings;
   readonly scenarios: Record<ScenarioId, ScenarioState>;
   paramsOf: (id: ScenarioId) => Params;
   /** The scenarios that run. */
@@ -48,6 +51,7 @@ export function createSession(params: Params, resources: () => SliceGpu | null):
     editing: 'A',
     settings,
     probes: new ProbeSet(),
+    scales: {},
     scenarios: {
       A: new ScenarioState('A', SCENARIO_COLORS.A, () => settings.froudeK),
       B: new ScenarioState('B', SCENARIO_COLORS.B, () => settings.froudeK),

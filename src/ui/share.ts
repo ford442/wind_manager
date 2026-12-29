@@ -7,6 +7,7 @@ import {
   shareableUrl,
 } from '../sim/state';
 import type { Params } from '../sim/params';
+import type { ScaleSettings } from '../scale/fields';
 import { syncAdvancedUI } from './advanced';
 import { syncControlsUI } from './controls';
 import { syncEmitterPanelUI } from './emitterPanel';
@@ -150,12 +151,15 @@ export function setupShare(
     loadedFromHash = false,
     hashError = null,
     keepHash = false,
+    scales,
   }: {
     onApply: (result: ApplyStateResult) => void;
     loadedFromHash?: boolean;
     hashError?: string | null;
     /** Leave the loaded hash in the address bar until the first edit (a replay link stays reloadable). */
     keepHash?: boolean;
+    /** The colour ranges, saved with the state; `load` takes a loaded state's. */
+    scales: { readonly settings: ScaleSettings; load: (s: ScaleSettings | undefined) => void };
   },
 ): { notifyChange: () => void } {
   const panel = bySelector('.panel', HTMLElement);
@@ -169,21 +173,22 @@ export function setupShare(
   let hashTimer = 0;
   function notifyChange(): void {
     clearTimeout(hashTimer);
-    hashTimer = window.setTimeout(() => pushStateToUrl(params), 400);
+    hashTimer = window.setTimeout(() => pushStateToUrl(params, true, scales.settings), 400);
   }
 
   bindShareControls({
     fileName: 'wind_manager-config.json',
-    json: () => exportStateJson(params),
-    link: () => shareableUrl(params),
-    linked: () => pushStateToUrl(params),
+    json: () => exportStateJson(params, true, scales.settings),
+    link: () => shareableUrl(params, scales.settings),
+    linked: () => pushStateToUrl(params, true, scales.settings),
     load(text) {
       const parsed = importStateJson(text);
       if ('error' in parsed) return parsed;
       const result = applySavedState(params, parsed.state);
+      scales.load(parsed.state.scales);
       syncAll();
       onApply(result);
-      pushStateToUrl(params);
+      pushStateToUrl(params, true, scales.settings);
       return { message: formatApplyResult(result) };
     },
   });
@@ -191,7 +196,7 @@ export function setupShare(
   panel.addEventListener('input', notifyChange);
   panel.addEventListener('change', notifyChange);
 
-  if (!keepHash) pushStateToUrl(params);
+  if (!keepHash) pushStateToUrl(params, true, scales.settings);
   if (hashError) showShareStatus(hashError, true);
   else if (loadedFromHash) showShareStatus('Loaded experiment from URL hash.');
 

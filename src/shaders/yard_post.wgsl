@@ -8,7 +8,9 @@
 //   fs_output           exposure, bloom, tonemap (AgX, ACES fit or clamp),
 //                       extended-range highlights on an HDR canvas, sRGB encoding,
 //                       blue-noise dither on an 8-bit one
-//   fs_side             the side view: the z slice of T or speed, as the slice app draws it
+//   fs_side             the side view: a vertical slice of one field, as the slice app draws it
+//   vs_slice, fs_slice  the same slice drawn inside the yard view
+//   cs_side_extent      its extent, for the automatic colour range
 
 @vertex
 fn vs_full(@builtin(vertex_index) vi: u32) -> FullOut { return full_triangle(vi); }
@@ -152,16 +154,61 @@ fn fs_output(in: FullOut) -> @location(0) vec4f {
   return vec4f(srgb_encode(mapped) + dither, 1.0);
 }
 
-// --- Side view --------------------------------------------------------------------
+// --- Side view and slice plane ----------------------------------------------------
+// One vertical slice of the yard, z = const or x = const, coloured on the range
+// of its legend (U.range). Display-referred colours (already sRGB-encoded), as
+// the slice app draws them.
 
-// Display-referred colours (already sRGB-encoded), as the slice app draws them.
+// The slice's point `along` metres across it (x, or z when x = const) at height y.
+fn slice_world(along: f32, y: f32) -> vec3f {
+  if (U.side.z > 0.5) { return vec3f(U.side.x, y, along); }
+  return vec3f(along, y, U.side.x);
+}
+
+fn slice_width() -> f32 { return select(U.domain.x, U.domain.z, U.side.z > 0.5); }
+
+// The shown field at `world` in the range's unit (U.side.y: 0 ΔT, 1 speed,
+// 2 RH, 3 ΔT_v, 4 vorticity normal to the slice, 5 pressure).
+fn side_value(world: vec3f) -> f32 {
+  let p = uvw(world);
+  switch u32(U.side.y) {
+    case 0u: { return textureSampleLevel(vel_tex, samp, p, 0.0).w; }
+    case 1u: { return length(textureSampleLevel(vel_tex, samp, p, 0.0).xyz); }
+    case 2u: { return textureSampleLevel(aux_tex, samp, p, 0.0).x; }
+    case 3u: { return textureSampleLevel(diag_tex, samp, p, 0.0).w; }
+    case 4u: {
+      let d = textureSampleLevel(diag_tex, samp, p, 0.0);
+      return select(d.x, d.y, U.side.z > 0.5);
+    }
+    default: { return textureSampleLevel(diag_tex, samp, p, 0.0).z; }
+  }
+}
+
+// `v` on its ramp: the colour, and how far from calm / dry / ambient it is (0–1).
+fn side_color(v: f32) -> vec4f {
+  let field = u32(U.side.y);
+  let cb = has(F_CVD);
+  if (field == 1u || field == 2u) {
+    let t = scale_seq(v, U.range.x, U.range.y);
+    if (field == 1u) { return vec4f(pal_speed(t, cb), t); }
+    return vec4f(pal_rh(t, cb), t);
+  }
+  let t = scale_div(v, U.range.x, U.range.y);
+  return vec4f(pal_temp(t, cb), abs(t));
+}
+
+fn solid_cell(world: vec3f) -> bool {
+  let c = clamp(vec3i(floor(world / U.h)), vec3i(0), vec3i(U.n) - 1);
+  return textureLoad(aux_tex, c, 0).y > 0.5;
+}
+
 @fragment
 fn fs_side(in: FullOut) -> @location(0) vec4f {
   let r = U.side_rect;
   var uv = (in.pos.xy - r.xy) / r.zw;
   uv.y = 1.0 - uv.y;
-  // Letterbox to the domain's x:y aspect.
-  let aspect = U.domain.x / U.domain.y;
+  // Letterbox to the slice's aspect (src/volume/sideSlice.ts `sliceBox`).
+  let aspect = slice_width() / U.domain.y;
   let box_aspect = r.z / r.w;
   var u = uv;
   if (box_aspect > aspect) {
@@ -170,19 +217,12 @@ fn fs_side(in: FullOut) -> @location(0) vec4f {
     u.y = (uv.y - 0.5) * aspect / box_aspect + 0.5;
   }
   if (any(u < vec2f(0.0)) || any(u > vec2f(1.0))) { return vec4f(0.03, 0.04, 0.06, 1.0); }
-  let world = vec3f(u.x * U.domain.x, u.y * U.domain.y, U.side.x);
-  let f = textureSampleLevel(vel_tex, samp, uvw(world), 0.0);
-  var col : vec3f;
-  if (U.side.y > 0.5) {
-    col = pal_speed(clamp(length(f.xyz) / 3.0, 0.0, 1.0), has(F_CVD));
-  } else {
-    col = pal_temp(clamp(f.w / 3.0, -1.0, 1.0), has(F_CVD));
-  }
+  let world = slice_world(u.x * slice_width(), u.y * U.domain.y);
+  var col = side_color(side_value(world)).rgb;
   // Solid cells, cell-exact and hatched, as in the slice app.
-  let c = vec3i(floor(world / U.h));
-  let cc = clamp(c, vec3i(0), vec3i(U.n) - 1);
-  if (textureLoad(aux_tex, cc, 0).y > 0.5) {
-    let hatch = step(0.5, fract((world.x + world.y) / (U.h.x * 3.0)));
+  if (solid_cell(world)) {
+    let along = select(world.x, world.z, U.side.z > 0.5);
+    let hatch = step(0.5, fract((along + world.y) / (U.h.x * 3.0)));
     col = mix(vec3f(0.16, 0.19, 0.25), vec3f(0.21, 0.25, 0.32), hatch);
   }
   // The drawn ground surface over its staircase of cells.
@@ -195,4 +235,52 @@ fn fs_side(in: FullOut) -> @location(0) vec4f {
   let e = min(min(u.x, 1.0 - u.x) * r.z, min(u.y, 1.0 - u.y) * r.w);
   col = mix(vec3f(0.35, 0.45, 0.55), col, smoothstep(0.0, 1.5, e));
   return vec4f(col, 1.0);
+}
+
+// The same slice inside the yard view: a sheet over the finished picture,
+// hidden behind whatever the yard drew in front of it, clearer where the value
+// is near ambient.
+
+struct SliceOut {
+  @builtin(position) pos   : vec4f,
+  @location(0)       world : vec3f,
+  @location(1)       st    : vec2f,
+}
+
+@vertex
+fn vs_slice(@builtin(vertex_index) vi: u32) -> SliceOut {
+  var corners = array<vec2f, 6>(
+    vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+  );
+  var o : SliceOut;
+  o.st = corners[vi];
+  o.world = slice_world(o.st.x * slice_width(), o.st.y * U.domain.y);
+  o.pos = U.view_proj * vec4f(o.world, 1.0);
+  return o;
+}
+
+@fragment
+fn fs_slice(in: SliceOut) -> @location(0) vec4f {
+  let w = fwidth(in.st);
+  if (in.pos.z > textureLoad(depth_tex, vec2i(in.pos.xy - U.yard_rect.xy), 0)) { discard; }
+  let c = side_color(side_value(in.world));
+  let edge = min(in.st, 1.0 - in.st) / max(w, vec2f(1.0e-6));
+  if (min(edge.x, edge.y) < 1.5) { return vec4f(0.55, 0.66, 0.78, 0.9); }
+  if (solid_cell(in.world)) { discard; }
+  return vec4f(c.rgb, mix(0.22, 0.85, c.a));
+}
+
+// The shown field's extent over the slice's fluid cells, for the automatic
+// range: dispatched only while it is on. Non-finite values are left out.
+@compute @workgroup_size(8, 8)
+fn cs_side_extent(@builtin(global_invocation_id) gid: vec3u) {
+  let x_const = U.side.z > 0.5;
+  if (gid.x >= select(U.n.x, U.n.z, x_const) || gid.y >= U.n.y) { return; }
+  let world = slice_world((f32(gid.x) + 0.5) * select(U.h.x, U.h.z, x_const), (f32(gid.y) + 0.5) * U.h.y);
+  if (solid_cell(world)) { return; }
+  let v = side_value(world);
+  if ((bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u) { return; }
+  let key = order_key(v);
+  atomicMax(&extent_rw[0], ~key);
+  atomicMax(&extent_rw[1], key);
 }

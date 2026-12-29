@@ -68,7 +68,7 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 
 | Job | When | Runs | Artifact |
 |---|---|---|---|
-| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
+| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, readout and colour ranges, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
 | `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance; about an hour on SwiftShader) | `volume-shots` (the lit-yard shots of each experiment) |
 
 #### GPU checks (`npm run check:gpu`)
@@ -79,7 +79,8 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 2. **Volume.** The yard starts at `?tier=low`, steps, and its probe is finite (`--no-volume` skips it).
 3. **Soil column** (`--no-soil` skips it). The WGSL `soil_column` kernel of each app (the harnesses' `soilKernel`, `src/solver/soilKernel.ts`) runs once on six synthetic columns covering every branch, against the CPU twin (to 3 mK, 2·10⁻⁶ in θ, 10⁻⁵ kg/m²). Then short slice runs at the low tier: dry ground keeps its water and its sunlit equilibrium; saturated ground drains, moistens the air above and stays more than 10 K cooler; the *Sprinkler on dry soil* preset stores water and cools the skin where it lands; and with the sprinkler off and the air relaxed to where it can take water again (relaxation at its maximum, every drop landed), the surface water goes down and nothing is gained; and a volume hose aimed at the lawn stores water in the floor cells it hits. Every store stays in range and the fields finite.
 4. **Ambient wind** (`--no-wind` skips it). Both apps at the low tier. Without emitters or solids, a 3 m/s wind stays uniform in every cell and T and q stay ambient. Past the houses and down a slope the fields stay finite, speeds and divergence bounded and the air ambient: the wind injects no heat or vapour. With a hose, the centre of the cold air moves downwind of the calm run's (the slice: west and east winds; the yard: west and north).
-5. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
+5. **Readout and colour ranges** (`--no-scales` skips it). Both apps at the low tier. The hover readout at four points must say what probes placed there record, and every overlay's automatic range, reduced on the GPU by its shader, must be the extent of that field computed from the raw field dump (in the yard, on both slice axes).
+6. **Goldens.** Four slice presets (`default`, `house-spray`, `latent-off`, `water-plus-air`) at the low tier, drawn as the physics view after 60 frames, against `test/golden/slice-<preset>.png`. A pixel differs when a channel is off by more than 24; a preset fails when more than 0.5 % of pixels differ or the mean difference exceeds 1.5. The goldens are SwiftShader renders: on a real GPU expect differences, and `--update-goldens` writes that machine's renders instead. Options: `--out DIR`, `--frames N`, `--presets a,b`, `--threshold`, `--max-frac`, `--max-mean`.
 
 #### Shader validation (`npm run check:wgsl`)
 
@@ -178,6 +179,7 @@ With `?f16=1`, both apps ask for `shader-f16` when the adapter offers it and the
 - **Touch (volume):** one finger orbits (first person: looks), two fingers pinch to zoom (first person: walk) and drag together to pan, double-tap the ground to move the selected source. The gesture logic is `src/volume/gestures.ts`, unit-tested in `test/volume/gestures.test.ts`.
 - **Keyboard (slice):** Tab to the canvas, then arrows move the selected emitter (Shift: 0.5 m steps), `[` / `]` tilt it, `N` / `P` select the next / previous, `W` / `A` add a water spray / an air stream, `Delete` removes, `Escape` deselects, `Space` bursts. Each change is announced in a polite live region (`src/ui/emitterKeys.ts`).
 - **Keyboard (volume):** arrows / WASD move the view in either camera mode, Q / E turn, R / F tilt, + / − zoom.
+- **Keyboard (readout):** *Read values* is a button; pressing it focuses a crosshair that the arrow keys move ([Reading the fields](#reading-the-fields)).
 - **Sliders:** every range input has an accessible name (from its row label) and an `aria-valuetext` that follows the readout beside it, so screen readers say *"Tracer lifetime, 10 s"*; sliders take arrows, Page Up / Down, Home / End. Focus is always visible.
 - **Palette:** *Colour-blind safe* (`cvd`) draws speed in viridis, humidity in a cividis-like blue → grey → yellow, temperature as dark → blue (cold) / dark → bright yellow (warm), so cold and warm differ in brightness as well as hue, and the emitter kinds in Okabe–Ito sky blue / orange (`src/shaders/palette.wgsl`, both apps, side view and 3D tracers included).
 - **Reduced motion:** with `prefers-reduced-motion: reduce` (or the panel's *Reduce motion* box) the simulation starts paused with a note to press Resume and the wet-ground glints hold still; the system setting also turns CSS transitions and animations off. The choice is remembered (`src/ui/viewPrefs.ts`).
@@ -185,6 +187,24 @@ With `?f16=1`, both apps ask for `shader-f16` when the adapter offers it and the
 ### Offline (PWA)
 
 The production build is an installable **progressive web app** (`vite-plugin-pwa`, configured in `vite.config.ts`): a web manifest with icons (`public/icons/`) and a Workbox service worker that precaches both pages, their code and shaders, the gallery and the yard model (about 1.2 MB). After one online visit, the app opens and runs with no network, e.g. for classroom demos; query strings (`?tier=…`, share links) open the cached pages. The service worker registers only in production builds and never on `?harness` pages (`src/pwa.ts`); new deployments update it automatically. Only the weather import needs the network. `npm run check:offline` (and the CI `gpu` job) verifies this end to end.
+
+## Reading the fields
+
+**Overlays.** The slice draws velocity, temperature, humidity, ground moisture, **buoyancy** (virtual temperature minus ambient, what pushes the air up or down), **vorticity** and **pressure**. The yard's vertical slice draws the same fields except ground moisture. Vorticity is computed in the overlay from the velocity (the solver's own buffer exists only while the turbulence terms are on). Pressure is the projection's solution converted to pascals, P = ρp/Δt. The last three use the temperature ramp, dark at zero: blue below, orange (colour-blind safe: yellow) above.
+
+**Colour scale.** The legend under the canvas shows the ramp in force, its ticks and unit, and where ambient falls on it; screen readers get it as a sentence. PNG and WebM exports include it. Beside it, *Colour range* picks:
+
+| Range | Limits |
+|---|---|
+| **Fixed** (default) | ΔT and ΔT<sub>v</sub> ±3 K, speed 0–3 m/s, RH 0–100 %, vorticity ±10 s⁻¹, pressure ±10 Pa |
+| **Automatic** | the field's extent over the fluid cells (differences from ambient stay symmetric around zero), smoothed so it widens in a quarter second and narrows over a second and a half |
+| **Typed** | your own lower and upper limits |
+
+A and B share one range per field, so their colours stay comparable. The choice is saved in links and JSON. The automatic range follows the single largest value: one hot cell at a nozzle can set the whole pressure scale, and typed limits are the way round it.
+
+**Readout.** Point at the slice, or at the yard's side view, to read position, wind speed and direction, T, T − T<sub>amb</sub> and RH there. *Read values* pins a point instead (in the yard, a click or tap on the side view pins one too): tap or drag, or use the arrow keys (0.1 m, Shift 1 m), Enter to hear it again, Escape to leave. With A/B running, both are read at the same point. It runs the probes' own sampling (`sample_hover` in `instruments.wgsl`), so it says what a probe there says, and it never waits for the GPU: the values arrive a frame or two later.
+
+**The yard's slice.** *View → Slice cuts* puts it at one z (across the yard) or one x (front to back), *Slice z / x* moves it, and *Slice in the yard* also draws it inside the 3D scene, hidden behind whatever stands in front of it. It starts through the hose and follows the source you move.
 
 ## Measure, compare, export
 
@@ -250,7 +270,7 @@ The slice above is 32 m × 8 m: its "radial" outflow is a left-right density cur
 - **Anti-aliasing**: the opaque pass draws 4 samples per pixel at *medium* and *high*, and `fs_resolve` makes one of them, averaged as the tonemapper will show them, with the nearest sample's depth for the mist march. Leaves and crown edges compute which samples they cover (`sample_mask`) instead of discarding whole pixels. The 4-sample colour is `rg11b10ufloat` where the adapter can render to it (`rg11b10ufloat-renderable`, 66 MB with depth at 1080p) and `rgba16float` elsewhere (99 MB). *low* draws one sample. See [why MSAA and not TAA](#anti-aliasing-msaa-or-taa).
 - **Grass and foliage** (`grass_update`, `vs_grass`, `vs_leaves`): blades are generated on the GPU on a world-space lattice around the camera (no vertex buffer), thinned with distance. A blade whose curve would move by less than about a pixel (`bladeErrorPx`; it grows with the wind) is one triangle instead of five, and one thinner than a sample is drawn at that width and faded toward the lawn's colour by what it gained, so far grass blends in instead of sparkling. Each 2 × 2 blade tile is a spring–damper (ω = 9 rad/s, ζ = 0.22) driven by the velocity texture at blade height, so the front flattens the lawn as it passes and the grass springs back after it. Tree crowns sway from the wind loading on trunk and crown (as before), and each leaf card flutters with the local wind speed sampled from the same texture.
 - **Wind made visible**: thousands of 3D tracers advected by the GPU velocity (RK2), drawn as streaks along their motion and coloured by speed, respawned preferentially where the air moves; and optional **dust**: dry ground cells loft particles where the near-ground wind exceeds a threshold u_t (rate ∝ ((u − u_t)/u_t)³, fully suppressed where the spray has wet the ground). The default u_t = 0.3 m/s is far below real lift-off (several m/s) so that a hose's gentle front shows; *View → dust lift-off wind* raises it. Dust settles at 4 cm/s and is splatted into the mist grid as its own extinction, so the march lights and shadows it with the same sun volume: on a dry lawn the outflow front is a visible brown edge.
-- **Side view**: the strip under the yard is the z slice through the hose, drawn with the slice app's temperature (or speed) ramp and hatched solids, so the latent-heat on/off comparison still has its picture.
+- **Side view**: the strip under the yard is a vertical slice (by default the z slice through the hose), drawn with the slice app's ramps and hatched solids, so the latent-heat on/off comparison still has its picture. It can show any of the [overlay fields](#reading-the-fields), cut along x or z, and also be drawn inside the yard.
 - **GPU budget**: the *GPU budget (per frame)* panel shows each pass group's time from timestamp queries (solver, wind/grass/particles, mist splat + sun volume, culling, shadow map, opaque geometry, multisample resolve, volume march + temporal, post) against the 16.7 ms of 60 fps. *Light → quality* (low / medium / high) sets the mist resolution, march steps, blade density and detail, leaf, tracer and dust counts, bloom levels, samples per pixel and the shadow map (`QUALITY` in `src/volume/yardUniform.ts`):
 
 | Quality | Samples per pixel | Shadow map | Compares per lookup | Blade curve lost, at most |
@@ -259,7 +279,7 @@ The slice above is 32 m × 8 m: its "radial" outflow is a left-right density cur
 | medium | 4 | 2048² | 4 | 1 px |
 | high | 4 | 3072² | 9 | 0.5 px |
 
-Pass order per frame: solver substeps → bake buffers into 3D textures (velocity + ΔT, RH + solid + wetness) → tree sway, grass springs, particles → splat droplets/dust → resolve mist → sun transmittance → cull blades, leaves and droplets → sun shadow map → opaque pass (meshes, crown cores, leaves, grass, ground, sky) → resolve its samples → mist march → temporal → composite, droplets and tracers over it → bloom → tonemap/output. Shared state lives in one uniform (`YardU`, 736 B), whose byte layout is checked against the WGSL struct by `test/volume/yardUniform.test.ts`.
+Pass order per frame: solver substeps → bake buffers into 3D textures (velocity + ΔT, RH + solid + wetness) → tree sway, grass springs, particles → splat droplets/dust → resolve mist → sun transmittance → cull blades, leaves and droplets → sun shadow map → opaque pass (meshes, crown cores, leaves, grass, ground, sky) → resolve its samples → mist march → temporal → composite, droplets and tracers over it → bloom → tonemap/output. Shared state lives in one uniform (`YardU`, 752 B), whose byte layout is checked against the WGSL struct by `test/volume/yardUniform.test.ts`.
 
 ### Anti-aliasing: MSAA or TAA
 
@@ -392,7 +412,7 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 
 - Two-way coupled **air / droplet / temperature** solver on GPU (WebGPU)
 - **Latent heat toggle** — ON → downdraft + floor outflow; OFF → momentum-only updraft
-- Field overlays: velocity, temperature, humidity; droplet points; velocity arrows; flow tracers
+- Field overlays: velocity, temperature, humidity, buoyancy, vorticity, pressure and ground moisture, with a [colour scale and hover / tap readout](#reading-the-fields); droplet points; velocity arrows; flow tracers
 - Multiple emitters (water spray + pure air streams), canvas drag + numeric position controls
 - Backyard environment: grass, trees, houses, clouds, ground mist, wet ground
 - Presets, advanced solver controls, JSON export/import, URL hash sharing
@@ -409,8 +429,12 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 src/
   main.ts       slice app entry: wires the src/slice modules to GpuApp; sliceHarness.ts
   slice/        slice app: gpu (per-scenario resources, A/B), session (app state), scenarios, frames,
-                replay, panel (charts, probes, seed, weather), exports, toolHarness
-  instruments/  GPU probes + diagnostics (layout, ring readback), CPU twin, derived diagnostics, series log
+                replay, panel (charts, probes, seed, weather), exports, toolHarness, scale (legends and
+                colour range), readout (hover / tap)
+  instruments/  GPU probes + diagnostics (layout, ring readback), the readout's one-point sample, CPU twin,
+                derived diagnostics, series log
+  scale/        the overlays' colour scales: fields and ranges, ramp twins of palette.wgsl, legend,
+                range control, readout words and panel
   analysis/     density-current and wet-bulb theory, series store + CSV, legacy VTK writer, Open-Meteo client
   tool/         what both apps' measure panels share: uPlot charts, capture (PNG / WebM), export panel
                 (CSV / PNG / WebM / VTK), field readback, instrument settings, diagnostics table,
@@ -439,12 +463,14 @@ src/
                 fields, step, scene (renderer), scenePipelines, sceneUniform, yardUniform, sunShadow (the
                 shadow map's view), blueNoise, camera, gestures (touch), input (keyboard, gamepad,
                 pointer), probe, panel (controls), tool (measure panel), state (share codec), replay,
+                sideSlice (the slice's geometry), scaleUi (legends and colour range), readout,
                 share (links, JSON, replay links), tiers, harness, main
-  styles/       slice.css (index.html)
+  styles/       slice.css (index.html), scale.css (both pages: legend, range control, readout)
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, frame clock,
                render scale, canvas size, params, state, presets, grid,
                camera + input, glTF, voxelizer, volume terrain, yard uniform layout, sun shadow map, blue noise, instruments layout + CPU twin,
-               theory, series/CSV, VTK, weather, seeds and replay, the yard's share codec)
+               theory, series/CSV, VTK, weather, seeds and replay, the yard's share codec, legend colours
+               against the shaders, colour ranges, readout words, slice geometry)
 tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
                volume-acceptance.mjs, tool-acceptance.mjs, gpu-check.mjs, offline-check.mjs, parity.mjs

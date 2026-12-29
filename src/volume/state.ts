@@ -5,10 +5,11 @@ import { ReplayPlayer, parseReplayLog, type ReplayLog } from '../sim/replay';
 import { DEFAULT_SEED, sanitizeSeed } from '../sim/seed';
 import { TERRAIN_RISE_MAX, isTerrainKind, type TerrainKind } from '../sim/terrain';
 import { isTier, type Tier } from '../gpu/tiers';
+import { assignScales, parseScaleSettings, savedScales, type ScaleSettings } from '../scale/fields';
 import { CAMERA_LIMITS, YardCamera } from './camera';
 import { VOLUME_DOMAIN, VOLUME_GRIDS } from './grid';
 import {
-  MAX_EMITTERS, airEmitter, clampVolumeEmitter, defaultVolumeParams, isCameraMode, isQuality, isSideField,
+  MAX_EMITTERS, airEmitter, clampVolumeEmitter, defaultVolumeParams, isCameraMode, isQuality, isSideAxis, isSideField,
   isTonemapper, isViewMode, waterEmitter,
   type CameraMode, type NumericEmitterKey, type VolumeEmitter, type VolumeParams,
 } from './params';
@@ -48,9 +49,10 @@ export interface SavedYardEmitter extends VolumeEmitter {
 
 type NumberViewKey =
   | 'sunElevationDeg' | 'sunAzimuthDeg' | 'exposureEv' | 'bloom' | 'mistGain' | 'hazeGain'
-  | 'volumeContrast' | 'sideZ' | 'dustThreshold';
-type BooleanViewKey = 'showVolume' | 'showDroplets' | 'showGrass' | 'showThermal' | 'showLeaves' | 'showTracers' | 'showDust';
-type EnumViewKey = 'viewMode' | 'sideField' | 'quality' | 'tonemap';
+  | 'volumeContrast' | 'sideZ' | 'sideX' | 'dustThreshold';
+type BooleanViewKey =
+  | 'showVolume' | 'showDroplets' | 'showGrass' | 'showThermal' | 'showLeaves' | 'showTracers' | 'showDust' | 'sliceInScene';
+type EnumViewKey = 'viewMode' | 'sideAxis' | 'sideField' | 'quality' | 'tonemap';
 export type YardViewKey = NumberViewKey | BooleanViewKey | EnumViewKey;
 
 export interface SavedYard extends PhysicsParams, Pick<VolumeParams, YardViewKey> {
@@ -66,11 +68,13 @@ export interface SavedYard extends PhysicsParams, Pick<VolumeParams, YardViewKey
   camera: YardCameraPose;
   /** Parameter changes after the reset this state describes (src/sim/replay.ts). */
   replay?: ReplayLog;
+  /** The colour ranges away from the fixed defaults (src/scale/fields.ts). */
+  scales?: ScaleSettings;
 }
 
-/** Keys a replay patch never carries: each one resets the run, or is not part of it. */
+/** Keys a replay patch never carries: each one resets the run, or is not part of it (the colour ranges are the viewer's). */
 export const YARD_REPLAY_IGNORE: ReadonlySet<string> = new Set([
-  'v', 'app', 'tier', 'gridId', 'terrain', 'terrainRise', 'camera', 'replay',
+  'v', 'app', 'tier', 'gridId', 'terrain', 'terrainRise', 'camera', 'replay', 'scales',
 ]);
 
 /** The ranges of the view's sliders (volume.html). */
@@ -83,13 +87,15 @@ const VIEW_NUMBERS: Readonly<Record<NumberViewKey, readonly [label: string, min:
   hazeGain: ['Humid haze', 0, 5],
   volumeContrast: ['Tint contrast', 0.5, 8],
   sideZ: ['Side slice z', 0, VOLUME_DOMAIN.d],
+  sideX: ['Side slice x', 0, VOLUME_DOMAIN.w],
   dustThreshold: ['Dust lift-off wind', 0.2, 3],
 };
 const VIEW_BOOLEANS: readonly BooleanViewKey[] = [
-  'showVolume', 'showDroplets', 'showGrass', 'showThermal', 'showLeaves', 'showTracers', 'showDust',
+  'showVolume', 'showDroplets', 'showGrass', 'showThermal', 'showLeaves', 'showTracers', 'showDust', 'sliceInScene',
 ];
 const VIEW_ENUMS: Readonly<Record<EnumViewKey, readonly [label: string, accepts: (v: string) => boolean]>> = {
   viewMode: ['Layout', isViewMode],
+  sideAxis: ['Slice axis', isSideAxis],
   sideField: ['Side field', isSideField],
   quality: ['Quality', isQuality],
   tonemap: ['Tonemap', isTonemapper],
@@ -155,6 +161,8 @@ export function serializeYard(p: VolumeParams, camera: YardCamera): SavedYard {
   for (const k of Object.keys(VIEW_ENUMS) as EnumViewKey[]) out[k] = p[k];
   out.emitters = p.emitters.map((em) => emitterFields(em, idOf(em)));
   out.camera = cameraPose(camera);
+  const scales = savedScales(p.scales);
+  if (scales) out.scales = scales;
   return out as unknown as SavedYard;
 }
 
@@ -325,6 +333,8 @@ export function parseYardState(raw: unknown): YardParseResult {
   }
   out.emitters = readEmitters(r, raw.emitters);
   out.camera = readCamera(r, raw.camera);
+  const scales = savedScales(parseScaleSettings(raw.scales, (msg) => r.note(msg)));
+  if (scales) out.scales = scales;
   const replay = parseReplayLog(raw.replay);
   if (replay) out.replay = replay;
   return { state: out as unknown as SavedYard, adjusted: r.report() };
@@ -408,6 +418,7 @@ export function applyYardState(p: VolumeParams, s: SavedYard): string[] {
   for (const k of Object.keys(VIEW_ENUMS) as EnumViewKey[]) target[k] = s[k];
   p.gridId = gridId;
   p.emitters = applyEmitters(p, s.emitters);
+  assignScales(p.scales, s.scales);
   return adjusted;
 }
 

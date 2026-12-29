@@ -28,6 +28,10 @@ import type { Instruments } from '../instruments/gpu';
 import { $, $button, $canvas, $select, findById } from '../ui/dom';
 import { createVolumeInstruments, setupVolumeTool, type VolumeTool } from './tool';
 import { setupYardShare } from './share';
+import { createReadout, type Readout } from '../instruments/readout';
+import { VOLUME_VARIANT } from '../solver/variant';
+import { setupYardScales } from './scaleUi';
+import { setupYardReadout } from './readout';
 
 /**
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
@@ -62,6 +66,8 @@ export interface VolumeGpu {
   placed: YardScene;
   /** Probes and diagnostics (src/volume/tool.ts). */
   instruments: Instruments;
+  /** The side view's hover / tap readout (src/volume/readout.ts). */
+  readout: Readout;
 }
 
 /** Highlight headroom assumed on an HDR display (× SDR white); WebGPU does not report it. */
@@ -89,7 +95,9 @@ async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, param
   instruments.setFields(fields, sim.params);
   const renderer = await createYardRenderer(device, format, placed);
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
-  return { device, fields, sim, renderer, probe, voxelizer, yard, placed, instruments };
+  const readout = await createReadout(device, VOLUME_VARIANT, 'volume');
+  readout.bind(sim.params);
+  return { device, fields, sim, renderer, probe, voxelizer, yard, placed, instruments, readout };
 }
 
 /** The ground the voxelizer adds to the mask (none on flat ground). */
@@ -107,6 +115,7 @@ function destroyVolumeGpu(r: VolumeGpu): void {
   r.renderer.destroy();
   r.voxelizer.destroy();
   r.instruments.destroy();
+  r.readout.destroy();
 }
 
 function main(): void {
@@ -137,6 +146,8 @@ function main(): void {
       // A new device starts from t = 0 with the current parameters.
       probe = null;
       tool.bind(r);
+      scales.bind(r.renderer);
+      readout.bind(r);
       camera.standOnGround();
       // A share link's setup and camera replace the defaults (and restart the run).
       if (!share.startFromLink()) reset();
@@ -156,7 +167,7 @@ function main(): void {
     frame: drawFrame,
     // A resized canvas would break the video.
     holdRenderScale: () => tool.recording(),
-    afterSubmit: (r) => tool.afterSubmit(r),
+    afterSubmit,
     afterFrame: afterFrame,
     onState: onAppState,
     onGpuError: (_kind, message) => {
@@ -189,13 +200,25 @@ function main(): void {
   }
 
   function reset(): void {
+    // A new run finds its own extents.
+    scales.store.auto.clear();
     app.resources?.sim.reset(params);
     app.resources?.renderer.reset();
     tool.reset(app.resources);
     share.restart();
   }
 
-  const tool: VolumeTool = setupVolumeTool(app, canvas, params, { reset, onAmbient: () => panel.syncUi() });
+  const scales = setupYardScales(params, {
+    legendHost: $('legend'),
+    controlHost: $('scale-range'),
+    changed: () => scales.sync(),
+  });
+  const readout = setupYardReadout(params, () => app.resources, {
+    canvas, wrap: canvasParent(canvas), panel: $('readout'), toggle: $button('read-toggle'),
+  });
+  const tool: VolumeTool = setupVolumeTool(app, canvas, params, {
+    reset, onAmbient: () => panel.syncUi(), legends: scales.legends,
+  });
 
   // --- Solids: the glTF colliders voxelized on the GPU ---------------------------------
 
@@ -267,6 +290,8 @@ function main(): void {
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
     r.instruments.setFields(r.fields, r.sim.params);
     r.sim.setFields(r.fields);
+    r.readout.bind(r.sim.params);
+    readout.bind(r);
     void applySolids();
     reset();
     panel.renderBufferTable();
@@ -307,7 +332,14 @@ function main(): void {
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
       dt: steps * frameSeconds(), headroom: headroom(),
       timing: (span) => f.timing(span),
+      scale: scales.frameScale(),
     });
+  }
+
+  function afterSubmit(r: VolumeGpu): void {
+    tool.afterSubmit(r);
+    r.renderer.collect();
+    readout.afterSubmit(r);
   }
 
   /** Extended-range canvas on an HDR display: highlights may rise to HDR_HEADROOM × SDR white. */
@@ -317,6 +349,8 @@ function main(): void {
 
   function afterFrame(r: VolumeGpu): void {
     tool.afterFrame();
+    scales.sync();
+    readout.sync();
     const now = performance.now();
     if (!probeBusy && now - lastProbe > 1000 && !params.paused) {
       probeBusy = true;
@@ -379,7 +413,7 @@ function main(): void {
     worldChanged,
     applySolids,
   });
-  const input = bindCameraInput(canvas, camera, params, (x, z) => panel.moveSource(x, z));
+  const input = bindCameraInput(canvas, camera, params, (x, z) => panel.moveSource(x, z), readout.claims);
   const share = setupYardShare(params, camera, {
     resources: () => app.resources,
     reset,
@@ -410,6 +444,7 @@ function main(): void {
       applyPreset: panel.applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
       animateScene: (on) => { animateScene = on; },
       share,
+      scales: scales.store,
       tool: tool.harness,
     });
   }

@@ -6,6 +6,8 @@
  * streams that 2D canvas (`captureStream` + `MediaRecorder`).
  */
 
+import { LEGEND_HEIGHT, drawLegend, type LegendModel } from '../scale/legend';
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -34,12 +36,19 @@ export interface CompositePanel {
   marks?: { x: number; y: number; label: string }[];
 }
 
-/** Draw panels stacked vertically into `out` (resized to fit), with their labels and marks. */
-export function composite(out: HTMLCanvasElement, panels: CompositePanel[], footer?: string): void {
+/**
+ * Draw panels stacked vertically into `out` (resized to fit), with their labels
+ * and marks, the colour scales under them and the footer line.
+ */
+export function composite(
+  out: HTMLCanvasElement, panels: CompositePanel[], footer?: string, legends: readonly LegendModel[] = [],
+): void {
   const w = Math.max(...panels.map((p) => p.source.width));
   const footerH = footer ? 22 : 0;
   const gap = panels.length > 1 ? 4 : 0;
-  const h = panels.reduce((s, p) => s + p.source.height, 0) + gap * (panels.length - 1) + footerH;
+  const scale = Math.max(1, w / 1200);
+  const legendH = Math.round((LEGEND_HEIGHT + 4) * scale);
+  const h = panels.reduce((s, p) => s + p.source.height, 0) + gap * (panels.length - 1) + legendH * legends.length + footerH;
   if (out.width !== w || out.height !== h) {
     out.width = w;
     out.height = h;
@@ -49,7 +58,6 @@ export function composite(out: HTMLCanvasElement, panels: CompositePanel[], foot
   g.fillStyle = '#060a0f';
   g.fillRect(0, 0, w, h);
   let y = 0;
-  const scale = Math.max(1, w / 1200);
   for (const p of panels) {
     g.drawImage(p.source, 0, y);
     g.font = `${Math.round(11 * scale)}px ui-sans-serif, system-ui, sans-serif`;
@@ -74,6 +82,11 @@ export function composite(out: HTMLCanvasElement, panels: CompositePanel[], foot
       g.fillText(p.label, 18 * scale, y + 24 * scale);
     }
     y += p.source.height + gap;
+  }
+  y -= gap;
+  for (const m of legends) {
+    drawLegend(g, 10 * scale, y + 4 * scale, Math.min(w - 20 * scale, 640 * scale), scale, m);
+    y += legendH;
   }
   if (footer) {
     g.fillStyle = '#7c8ea3';
