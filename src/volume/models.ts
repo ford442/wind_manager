@@ -64,7 +64,9 @@ export function modelId(bytes: Uint8Array): string {
 export function meshSolidity(prims: readonly GltfPrimitive[]): { closed: boolean; thickness: number } {
   // Vertices are welded by position: a flat-shaded mesh repeats them per face.
   const ids = new Map<string, number>();
-  // Directed edges, +1 one way and −1 the other: a closed mesh cancels.
+  // Uses of each edge, 1 for one way and OTHER_WAY for the other: a closed mesh
+  // has one of each. Coincident faces do not: the parity test would cancel them.
+  const OTHER_WAY = 2 ** 26;
   const edges = new Map<number, number>();
   let volume = 0;
   let area = 0;
@@ -83,8 +85,8 @@ export function meshSolidity(prims: readonly GltfPrimitive[]): { closed: boolean
       const [a, b, c] = [weld[i]!, weld[j]!, weld[k]!];
       if (a === b || b === c || c === a) continue;
       for (const [u, v] of [[a, b], [b, c], [c, a]] as const) {
-        const [lo, hi, d] = u < v ? [u, v, 1] : [v, u, -1];
-        const key = lo * 2 ** 26 + hi;
+        const [from, to, d] = u < v ? [u, v, 1] : [v, u, OTHER_WAY];
+        const key = from * 2 ** 26 + to;
         edges.set(key, (edges.get(key) ?? 0) + d);
       }
       const at = (q: number) => [P[q * 3]!, P[q * 3 + 1]!, P[q * 3 + 2]!] as const;
@@ -102,7 +104,7 @@ export function meshSolidity(prims: readonly GltfPrimitive[]): { closed: boolean
       volume += (A[0] * n[0] + A[1] * n[1] + A[2] * n[2]) / 6;
     }
   }
-  const closed = edges.size > 0 && [...edges.values()].every((d) => d === 0);
+  const closed = edges.size > 0 && [...edges.values()].every((d) => d === 1 + OTHER_WAY);
   if (!closed || !(area > 0)) return { closed, thickness: 0 };
   const side = [0, 1, 2].map((c) => hi[c]! - lo[c]!);
   const block = 2 * Math.abs(volume) >= side[0]! * side[1]! * side[2]!;

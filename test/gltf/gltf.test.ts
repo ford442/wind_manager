@@ -221,6 +221,34 @@ describe('files from the user', () => {
     refuse({ nodes: [{ children: [1] }, { children: [0] }] }, /appears twice/);
   });
 
+  it('points a normal without a direction up', () => {
+    const data = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, NaN, 0, 0, 0, 0, 0, 0, 0, 2]);
+    const s = parseGltf({
+      asset: { version: '2.0' }, nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+      accessors: [acc, { ...acc, byteOffset: 36 }].map((a) => ({ ...a, type: 'VEC3' as const })),
+      bufferViews: [{ buffer: 0, byteLength: 72 }], buffers: [{ byteLength: 72 }],
+    }, [data.buffer]);
+    expect(Array.from(at(at(s.nodes, 0).primitives, 0).normals)).toEqual([0, 1, 0, 0, 1, 0, 0, 0, 1]);
+  });
+
+  it('goes through a long list once, not once for every primitive that refers to it', () => {
+    const n = 50;
+    const accessors = Array.from({ length: n }, () => ({ ...acc, type: 'VEC3' as const }));
+    let scans = 0;
+    const every = accessors.every.bind(accessors);
+    accessors.every = ((f: Parameters<typeof every>[0]) => {
+      scans++;
+      return every(f);
+    }) as typeof accessors.every;
+    const s = parseGltf({
+      asset: { version: '2.0' }, nodes: [{ mesh: 0 }], accessors,
+      meshes: [{ primitives: accessors.map((_, i) => ({ attributes: { POSITION: i } })) }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ byteLength: 36 }],
+    }, [new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]).buffer]);
+    expect(at(s.nodes, 0).primitives).toHaveLength(n);
+    expect(scans).toBeLessThanOrEqual(1);
+  });
+
   it('stops at its limits', () => {
     const tri = { mesh: 0 };
     refuse({ scenes: [{ nodes: [0, 1, 2, 3] }], nodes: [tri, tri, tri, tri] }, /more than 3 parts/);

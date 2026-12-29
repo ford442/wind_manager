@@ -79,7 +79,29 @@ describe('fitSlice', () => {
   });
 });
 
+describe('fitSlice of a house', () => {
+  it('leaves room for its roof', () => {
+    const p = withScene(null);
+    const house = { ...newObject('house', 'slice', 0, 0), w: 2, h: 6 };
+    const b = solidBoxes(withScene([normalizeObject(fitSlice(p, house)) as BoxObject]))[0]!;
+    const h = cellSize(p);
+    expect(b.cx - b.roofHalf).toBeGreaterThanOrEqual(SLICE_EDGE_CELLS * h - h / 2);
+    expect(b.top + b.roofH).toBeLessThanOrEqual(p.domainH - SLICE_TOP_CELLS * h + h);
+  });
+
+  it('keeps the height of an object that is dragged over a hill', () => {
+    const p = Object.assign(withScene(null), { terrain: 'hill', terrainRise: 3 });
+    const o = block(4, 2, 6);
+    expect(fitSlice(p, { ...o, x: 16 })).toMatchObject({ h: 6 });
+  });
+});
+
 describe('the wall brush', () => {
+  it('cuts a wall taller than a block may be into several', () => {
+    const blocks = strokeBlocks(tilesAlong(10, 0.05, 10, 7.7, 0.25), 0.25, () => 0).map((b) => normalizeObject(b) as BoxObject);
+    expect(blocks.map((b) => [b.y, b.h])).toEqual([[0, 7], [7, 0.75]]);
+  });
+
   const key = (t: Tile) => `${t.i},${t.j}`;
   /** Tiles a list of blocks covers. */
   const covered = (blocks: BoxObject[], size: number) => blocks.flatMap((b) => {

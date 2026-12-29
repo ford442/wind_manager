@@ -168,8 +168,9 @@ export function analyse(
 
   /** The hero tree's wind and sway, outward from the source. */
   function watch(tree: ProbeTree): NonNullable<VolumeProbe['tree']> {
-    const tk = Math.min(nz - 1, Math.floor(tree.z / h[2]));
-    const tc = Math.min(nx - 1, Math.floor(tree.x / h[0]));
+    // A tree of an imported model may stand outside the yard.
+    const tk = Math.max(0, Math.min(nz - 1, Math.floor(tree.z / h[2])));
+    const tc = Math.max(0, Math.min(nx - 1, Math.floor(tree.x / h[0])));
     // Upstream of the trunk (−x, toward the default hose), two cells clear of
     // the bark: the cell touching it has its wall-normal velocity clamped.
     // `row(i)` is the row looked at in column i.

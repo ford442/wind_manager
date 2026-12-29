@@ -51,6 +51,8 @@ export function sceneEditorKey(editor: SceneEditor, e: SceneKey, actions: SceneK
     if (key === 'z') return editor.undo() ? 'Undone.' : 'Nothing to undo.';
     return null;
   }
+  // Any other edit would pull the object out from under the pointer.
+  if (editor.dragging && (key === 'Delete' || key === 'Backspace' || (key.length === 1 && key !== ' '))) return 'Let go of the object first.';
   const step = e.shiftKey ? 0.5 : 0.1;
 
   const change = (patch: (o: SceneObject) => Parameters<SceneEditor['patch']>[1] | string, say: (o: SceneObject) => string): string => {

@@ -47,6 +47,8 @@ export function setupYardShare(
     syncUi: () => void;
     /** The page's imported models. */
     models: ModelStore;
+    /** Why the grid of `saved` cannot take its scene (whose models are in the store), or null. */
+    problem: (saved: SavedYard) => string | null;
   },
 ): YardShare {
   const replay = new YardReplay(params, camera);
@@ -55,10 +57,21 @@ export function setupYardShare(
   let note = '';
   let shownRemaining: number | null = null;
 
+  /** Take over a parsed configuration, or refuse it and leave everything as it was; what to tell the user. */
+  function adopt(saved: SavedYard, adjusted: string[]): { message: string } | { error: string } {
+    const { added, notes } = loadModels(saved);
+    const problem = deps.problem(saved);
+    if (problem) {
+      for (const id of added) deps.models.remove(id);
+      return { error: `${problem} The yard is unchanged.` };
+    }
+    return { message: load(saved, [...adjusted, ...notes]) };
+  }
+
   /** Apply a parsed configuration and restart the run on it; returns what to tell the user. */
   function load(saved: SavedYard, adjusted: string[]): string {
     const f = deps.resources()?.fields ?? null;
-    const notes = [...adjusted, ...replayAdjustments(saved), ...loadModels(saved), ...applyYardState(params, saved)];
+    const notes = [...adjusted, ...replayAdjustments(saved), ...applyYardState(params, saved)];
     const missing = missingModels(params.scene, deps.models);
     if (missing.length) {
       notes.push(`${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing: a link does not carry imported models.`
@@ -88,19 +101,22 @@ export function setupYardShare(
       : note;
   }
 
-  /** Put a file's models in the store; what could not be read stays missing. */
-  function loadModels(saved: SavedYard): string[] {
+  /** Put a file's models in the store; what could not be read stays missing. `added`: those it did not have. */
+  function loadModels(saved: SavedYard): { added: string[]; notes: string[] } {
     const notes: string[] = [];
+    const added: string[] = [];
     const wanted = new Set((saved.scene ?? []).flatMap((o) => (o.kind === 'model' ? [o.model] : [])));
     for (const m of (saved.models ?? []).slice(0, MAX_MODELS)) {
       try {
         const model = loadSavedModel(m);
-        if (wanted.has(model.id)) deps.models.add(model);
+        if (!wanted.has(model.id) || deps.models.get(model.id)) continue;
+        deps.models.add(model);
+        added.push(model.id);
       } catch (e) {
         notes.push(`An imported model could not be read (${e instanceof Error ? e.message : String(e)})`);
       }
     }
-    return notes;
+    return { added, notes };
   }
 
   /** The setup with its models: too long for a link or a text area. */
@@ -124,7 +140,7 @@ export function setupYardShare(
     linked: (url) => history.replaceState(null, '', url),
     load(text) {
       const parsed = importYardJson(text, MAX_YARD_FILE);
-      return 'error' in parsed ? parsed : { message: load(parsed.state, parsed.adjusted) };
+      return 'error' in parsed ? parsed : adopt(parsed.state, parsed.adjusted);
     },
   });
 
@@ -165,7 +181,12 @@ export function setupYardShare(
         showShareStatus(from.error, true);
         return false;
       }
-      showShareStatus(load(from.state, from.adjusted));
+      const r = adopt(from.state, from.adjusted);
+      if ('error' in r) {
+        showShareStatus(r.error, true);
+        return false;
+      }
+      showShareStatus(r.message);
       return true;
     },
     restart: () => replay.restart(),

@@ -4,8 +4,8 @@ import {
 } from '../scene/objects';
 import { shortLength, thinNote, type ThinObject } from '../scene/notes';
 import { SOLID_GEOMETRY } from '../render/sceneData';
-import { VOLUME_DOMAIN } from './grid';
-import { groundRange, snapBase, type VolumeGround } from './terrain';
+import { VOLUME_DOMAIN, spacing, type VolumeGrid } from './grid';
+import { groundRange, placeYard, snapBase, type VolumeGround } from './terrain';
 import { EDGE_CLEAR, MAX_COLLIDERS, latticeColliders, type ColliderObject, type GridDims } from './voxelize';
 import { YARD_MATERIALS, boxMode, turner, yardModel, type MeshBuilder } from './yardModel';
 import { partMode, type ModelStore } from './models';
@@ -120,12 +120,18 @@ export function colliderProblem(colliders: readonly ColliderObject[], g: GridDim
   }
 }
 
+/** {@link colliderProblem} of a whole scene on `ground`; the grid always takes one without imports. */
+export function sceneProblem(scene: Scene | null, ground: VolumeGround, g: VolumeGrid, models: ModelStore): string | null {
+  if (!scene?.some((o) => o.kind === 'model')) return null;
+  return colliderProblem(placeYard(sceneYard(scene, spacing(g), models), ground).colliders, g, spacing(g));
+}
+
 // --- Fitting an object into the yard --------------------------------------------------
 
 /** Height (m) solids may reach: the rows above it stay open. */
 export const solidCeiling = (g: GridDims): number => ((g.ny - EDGE_CLEAR - 1) / g.ny) * VOLUME_DOMAIN.h;
 
-/** `o` with its whole footprint three cells clear of the open sides (shrunk when it is too long), and under the open top. */
+/** `o` with its whole footprint (a house with its roof) three cells clear of the open sides, shrunk when it is too long, and under the open top. */
 export function fitYard(o: SceneObject, g: GridDims): SceneObject {
   const margin = [(EDGE_CLEAR / g.nx) * VOLUME_DOMAIN.w, (EDGE_CLEAR / g.nz) * VOLUME_DOMAIN.d] as const;
   // Rounded inwards by a stored length's step, so rounding cannot reach over the edge.
@@ -134,6 +140,9 @@ export function fitYard(o: SceneObject, g: GridDims): SceneObject {
   const hi = [VOLUME_DOMAIN.w - margin[0] - step, VOLUME_DOMAIN.d - margin[1] - step] as const;
   const room = [hi[0] - lo[0], hi[1] - lo[1]] as const;
   const top = solidCeiling(g);
+  // The roof's overhang on both sides, and how much taller it makes a house.
+  const eaves = o.kind === 'house' ? 2 * SOLID_GEOMETRY.roofOverhang : 0;
+  const tall = o.kind === 'house' ? 1 + SOLID_GEOMETRY.roofHeightFrac : 1;
   let next = o;
   if (o.kind === 'model') {
     const [hx, hz] = footprintHalf(o);
@@ -147,14 +156,14 @@ export function fitYard(o: SceneObject, g: GridDims): SceneObject {
       a > 1e-9 ? (room[0] - b * other) / a : Infinity, b > 1e-9 ? (room[1] - a * other) / b : Infinity,
     );
     // The depth leaves room for the narrowest width there is.
-    const d = Math.min(o.d, within(s, c, SIZE_LIMITS[o.kind].w[0]));
-    const w = Math.max(0, Math.min(o.w, within(c, s, d)));
+    const d = Math.min(o.d, within(s, c, SIZE_LIMITS[o.kind].w[0] + eaves));
+    const w = Math.max(0, Math.min(o.w, within(c, s, d) - eaves));
     const y = Math.min(o.y, Math.max(0, top - 0.05));
-    next = { ...o, w, d, y, h: Math.min(o.h, top - y) };
+    next = { ...o, w, d, y, h: Math.min(o.h, (top - y) / tall) };
   }
   // Its place depends on the size it will be stored with.
   next = normalizeObject(next);
-  const [hx, hz] = footprintHalf(next);
+  const [hx, hz] = footprintHalf(next.kind === 'house' ? { ...next, w: next.w + eaves } : next);
   const clamp = (v: number, half: number, a: 0 | 1) =>
     (2 * half > room[a] ? (lo[a] + hi[a]) / 2 : Math.max(lo[a] + half, Math.min(hi[a] - half, v)));
   return { ...next, x: clamp(next.x, hx, 0), z: clamp(next.z, hz, 1) };
@@ -262,9 +271,14 @@ export function yardSceneNotes(
 
 /** The models `scene` needs that are not in the store, by file name. */
 export function missingModels(scene: Scene | null, models: ModelStore): string[] {
-  const out = (scene ?? []).flatMap((o) => (o.kind === 'model' && !models.get(o.model) ? [o.name] : []));
-  return [...new Set(out)];
+  return [...new Set(missing(scene, models).map((o) => o.name))];
 }
+
+/** Which models are missing, for telling two states of the store apart (two files may share a name). */
+export const missingKey = (scene: Scene | null, models: ModelStore): string => missing(scene, models).map((o) => o.model).join();
+
+const missing = (scene: Scene | null, models: ModelStore): ModelObject[] =>
+  (scene ?? []).filter((o): o is ModelObject => o.kind === 'model' && !models.get(o.model));
 
 /** How large to make a new import: as saved (glTF is in metres), or scaled to fit the yard when that is out of all proportion. */
 export function importScale(size: readonly [number, number, number], g: GridDims): number {

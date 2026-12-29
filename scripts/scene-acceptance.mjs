@@ -299,8 +299,16 @@ async function files() {
     accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }], bufferViews: [{ buffer: 0, byteLength: 36 }],
     buffers: [{ uri: 'https://example.com/model.bin', byteLength: 36 }],
   }));
+  // One model of 128 parts, placed twice: more solids than a grid tells apart.
+  // @ts-expect-error a module of the dev server
+  const models = await import('/src/volume/models.ts');
+  const many = models.readModel(m.boxesGlb(Array.from({ length: 128 }, (_, i) => sheet(`p${i}`, [i, 0, 0], [i + 1, 1, 1]))), 'many.glb');
+  const crowded = JSON.stringify({
+    models: [models.saveModel(many)],
+    scene: [5, 10].map((z) => ({ kind: 'model', x: 16, z, yaw: 0, model: many.id, name: many.name, scale: 0.1, size: many.size, solid: many.solid })),
+  });
   const shed = m.shedGlb();
-  return { shed: b64(shed), sealed: b64(sealed), heavy: b64(heavy), external: b64(external), cut: b64(shed.slice(0, 900)) };
+  return { crowded, shed: b64(shed), sealed: b64(sealed), heavy: b64(heavy), external: b64(external), cut: b64(shed.slice(0, 900)) };
 }
 
 async function yardChecks() {
@@ -408,9 +416,10 @@ async function yardChecks() {
       h.reset();
       await h.run(8, 8);
       const [p, m] = [await h.probe(), h.maskCheck()];
+      const all = Object.values(await h.dump()).every((f) => f.every(Number.isFinite));
       return {
         differ: m.mismatches, solid: m.solid, intoFace: p.solid.maxIntoFace, inside: p.solid.maxInside,
-        finite: p.finite, maxSpeed: p.maxSpeed, maxDivergence: p.maxDivergence,
+        finite: p.finite && all, maxSpeed: p.maxSpeed, maxDivergence: p.maxDivergence,
       };
     });
     check(`yard: ${id} holds the wind out`, holds(f), say(f));
@@ -489,6 +498,15 @@ async function yardChecks() {
   await older.waitForFunction(() => /Loaded the yard setup/.test(document.getElementById('share-status')?.textContent ?? ''));
   check('yard: a file restores the scene with its model, cell for cell',
     await sceneOf(older) === JSON.stringify(edited) && JSON.stringify(await solidOf(older)) === JSON.stringify(solid), await older.textContent('#share-status'));
+  const windOf = () => older.evaluate(() => /** @type {Volume} */ (window.__wmVolume).params.windSpeed);
+  const wind = await windOf();
+  const crowded = JSON.stringify({ ...JSON.parse(String(saved)), ...JSON.parse(model.crowded), windSpeed: wind + 1 });
+  await older.setInputFiles('#share-file', { name: 'crowded.json', mimeType: 'application/json', buffer: Buffer.from(crowded) });
+  await older.waitForFunction(() => /unchanged/.test(document.getElementById('share-status')?.textContent ?? ''), undefined, { timeout: 20_000 })
+    .catch(() => undefined);
+  check('yard: a file with more solids than the grid holds is refused, the yard untouched',
+    /256 solid parts/.test(await older.textContent('#share-status') ?? '') && await sceneOf(older) === JSON.stringify(edited)
+    && await windOf() === wind && JSON.stringify(await solidOf(older)) === JSON.stringify(solid), await older.textContent('#share-status'));
   const again = await replayed.evaluate(async () => {
     const h = /** @type {Volume} */ (window.__wmVolume);
     await h.run(8, 1);

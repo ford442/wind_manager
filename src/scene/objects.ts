@@ -71,7 +71,7 @@ export const MAX_YARD_TREES = 16;
 export const MAX_MODELS = 4;
 /** Parts of one model that can be told apart (solid or not). */
 export const MAX_MODEL_PARTS = 200;
-export const MODEL_SCALE = { min: 0.001, max: 1000 } as const;
+export const MODEL_SCALE = { min: 1e-5, max: 1000 } as const;
 
 export const KIND_LABEL: Readonly<Record<ObjectKind, string>> = {
   house: 'House', wall: 'Wall', fence: 'Fence', tree: 'Tree', block: 'Block', model: 'Model',

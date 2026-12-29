@@ -151,8 +151,10 @@ export function createFields(device: GPUDevice, p: Params): Fields {
 
   let writtenMask = '';
   let writtenCells = '';
-  /** The ground and the objects at the last step (or reset). */
+  /** The ground, the sun on it and the objects at the last step (or reset). */
   let steppedGround = groundKey(p);
+  let steppedMask = maskKey(p);
+  let steppedCells = cellDataKey(p);
   let steppedScene = sceneObjects(p);
   let surfaceKey = 'off';
 
@@ -199,17 +201,13 @@ export function createFields(device: GPUDevice, p: Params): Fields {
   }
 
   function sync(queue: GPUQueue, params: Params): void {
-    const ground = groundKey(params);
-    let sunChanged = ground !== steppedGround;
-    if (sunChanged) dryChangedWalls(queue, params);
-    steppedGround = ground;
-    if (maskKey(params) !== writtenMask) {
-      writeSolids(queue, params);
-      sunChanged = true;
-    } else if (cellDataKey(params) !== writtenCells) {
-      writeCellData(queue, params);
-      sunChanged = true;
-    }
+    const [ground, mask, cells] = [groundKey(params), maskKey(params), cellDataKey(params)];
+    if (ground !== steppedGround) dryChangedWalls(queue, params);
+    // What `show` wrote since the last step does not count: the scene may be back as it was.
+    const sunChanged = mask !== steppedMask || cells !== steppedCells;
+    [steppedGround, steppedMask, steppedCells] = [ground, mask, cells];
+    if (mask !== writtenMask) writeSolids(queue, params);
+    else if (cells !== writtenCells) writeCellData(queue, params);
     const key = surfaceStateKey(params);
     if (key !== 'off' && (key !== surfaceKey || sunChanged)) writeSurface(queue, params);
     surfaceKey = key;
@@ -239,7 +237,7 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     // Domain size, the obstacle toggle, terrain and sun can change without a
     // grid rebuild.
     writeSolids(queue, params);
-    steppedGround = groundKey(params);
+    [steppedGround, steppedMask, steppedCells] = [groundKey(params), maskKey(params), cellDataKey(params)];
     steppedScene = sceneObjects(params);
     writeSurface(queue, params);
     // With wind, the run starts with it already blowing through the domain.

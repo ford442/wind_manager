@@ -31,6 +31,14 @@ describe('readModel', () => {
     expect(partMode(m.parts[1]!, 1, 5)).toBe('volume');
   });
 
+  it('does not take doubled faces for a closed part: the parity test would find it empty', () => {
+    const box = boxMesh([0, 0, 0], [1, 1, 1]);
+    const twice = { meshes: [{ name: 'a', primitives: [{ ...box, material: 0 }, { ...box, material: 0 }] }] };
+    const m = readModel(boxesGlb([{ name: 'a', lo: [0, 0, 0], hi: [1, 1, 1] }], twice), 'twice.glb');
+    expect(m.parts[0]!.closed).toBe(false);
+    expect(partMode(m.parts[0]!, 1, 1 / 3)).toBe('surface');
+  });
+
   it('voxelizes a part by its inside only when it is closed and thick enough at its scale', () => {
     const m = readModel(shedGlb(), 'shed.glb');
     expect(partMode(m.parts[4]!, 1, 1 / 3)).toBe('volume');

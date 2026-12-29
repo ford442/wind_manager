@@ -4,8 +4,10 @@ import { parseGlb } from '../../src/gltf/gltf';
 import { EXAMPLE_SCENES, defaultYardScene, newObject } from '../../src/scene/defaults';
 import { BOX_KINDS, normalizeObject, type BoxObject, type ModelObject, type Scene, type SceneObject } from '../../src/scene/objects';
 import { VOLUME_DOMAIN, VOLUME_GRIDS, gridById, spacing, type VolumeGrid } from '../../src/volume/grid';
-import { ModelStore, meshSolidity, readModel } from '../../src/volume/models';
-import { fitYard, importScale, missingModels, objectBox, rayBox, sceneYard, solidCeiling, yardSceneNotes } from '../../src/volume/sceneYard';
+import { ModelStore, meshSolidity, readModel, type StoredModel } from '../../src/volume/models';
+import {
+  fitYard, importScale, missingKey, missingModels, objectBox, rayBox, sceneProblem, sceneYard, solidCeiling, yardSceneNotes,
+} from '../../src/volume/sceneYard';
 import { placeYard, volumeGround } from '../../src/volume/terrain';
 import { EDGE_CLEAR, countSolid, voxelizeCpu } from '../../src/volume/voxelize';
 import { interpretYard, type YardScene } from '../../src/volume/yardScene';
@@ -197,7 +199,7 @@ describe('fitYard', () => {
         };
         clear(o.x, hx, h[0], VOLUME_DOMAIN.w);
         clear(o.z, hz, h[2], VOLUME_DOMAIN.d);
-        if (o.kind !== 'house') expect(b.y1).toBeLessThanOrEqual(solidCeiling(grid) + 1e-3);
+        expect(b.y1).toBeLessThanOrEqual(Math.max(solidCeiling(grid), 0) + 1e-3);
         expect(normalizeObject(fitYard(o, grid))).toEqual(o);
       }
     }
@@ -205,6 +207,37 @@ describe('fitYard', () => {
 });
 
 describe('imported models', () => {
+  it('are told apart by file, not by name, when they are missing', () => {
+    const [a, b] = [1, 2].map((s) => readModel(boxesGlb([{ name: 'box', lo: [0, 0, 0], hi: [s, s, s] }]), 'same.glb')) as [StoredModel, StoredModel];
+    const scene = [a, b].map((m, i): SceneObject => ({
+      kind: 'model', x: 8 + 8 * i, z: 8, yaw: 0, model: m.id, name: m.name, scale: 1, size: m.size, solid: m.solid,
+    }));
+    const models = new ModelStore();
+    expect(missingModels(scene, models)).toEqual(['same.glb']);
+    const both = missingKey(scene, models);
+    models.add(a);
+    expect(missingModels(scene, models)).toEqual(['same.glb']);
+    expect(missingKey(scene, models)).not.toBe(both);
+  });
+
+  it('are refused when the grid cannot tell all their parts apart', () => {
+    const m = readModel(boxesGlb(Array.from({ length: 128 }, (_, i) => ({ name: `p${i}`, lo: [i, 0, 0], hi: [i + 1, 1, 1] }))), 'many.glb');
+    const models = new ModelStore();
+    models.add(m);
+    const one = (z: number): SceneObject => ({ kind: 'model', x: 16, z, yaw: 0, model: m.id, name: m.name, scale: 0.1, size: m.size, solid: m.solid });
+    const grid = gridById('yard');
+    expect(sceneProblem([one(5)], flat(grid), grid, models)).toBeNull();
+    expect(sceneProblem([one(5), one(10)], flat(grid), grid, models)).toMatch(/256 solid parts; the grid tells 254 apart/);
+    expect(sceneProblem(null, flat(grid), grid, models)).toBeNull();
+  });
+
+  it('fit the yard however large their units are', () => {
+    const o = normalizeObject({ kind: 'model', x: 16, z: 8, yaw: 0, model: '1-0123456789abcdef', name: 'm', scale: 1, size: [500_000, 1000, 1000], solid: [] });
+    const w = 500_000 * (normalizeObject(fitYard(o, gridById('yard'))) as { scale: number }).scale;
+    expect(w).toBeGreaterThan(29);
+    expect(w).toBeLessThanOrEqual(30);
+  });
+
   it('stand where the scene puts them, turned and scaled about the middle of their foot', () => {
     const { models, objects: [o] } = store(boxesGlb([{ name: 'slab', lo: [100, 7, 50], hi: [104, 9, 51] }]));
     const yard = place([{ ...o!, x: 10, z: 6, yaw: 90, scale: 0.5 }], gridById('yard'), models);

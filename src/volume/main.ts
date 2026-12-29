@@ -23,7 +23,7 @@ import { createVoxelizer, type VoxelGround, type Voxelizer } from './voxelize';
 import { groundAt, isGroundMask, placeYard, volumeGround } from './terrain';
 import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
 import { ModelStore } from './models';
-import { colliderProblem, missingModels, sceneYard } from './sceneYard';
+import { missingKey, sceneProblem, sceneYard } from './sceneYard';
 import { setupYardEditor } from './yardEditor';
 import type { Scene } from '../scene/objects';
 import type { VolumeGrid } from './grid';
@@ -97,7 +97,7 @@ const models = new ModelStore();
 export const yardOf = (scene: Scene | null, asset: YardScene, grid: VolumeGrid): YardScene =>
   (scene ? sceneYard(scene, spacing(grid), models) : asset);
 
-const placedFor = (p: VolumeParams): PlacedFor => ({ scene: p.scene, missing: missingModels(p.scene, models).join() });
+const placedFor = (p: VolumeParams): PlacedFor => ({ scene: p.scene, missing: missingKey(p.scene, models) });
 
 /** The tree the probe watches: the hero tree, or the tallest one of an edited scene. */
 export function probeTree(p: VolumeParams, placed: YardScene): ProbeTree | null {
@@ -348,13 +348,11 @@ function main(): void {
       return false;
     }
     const ground = volumeGround(params.terrain, params.terrainRise, grid);
-    if (params.scene) {
-      // An imported model may be too detailed for a finer grid.
-      const tooMuch = colliderProblem(placeYard(yardOf(params.scene, r.asset, grid), ground).colliders, grid, spacing(grid));
-      if (tooMuch) {
-        alert(tooMuch);
-        return false;
-      }
+    // An imported model may be too detailed for a finer grid.
+    const tooMuch = sceneProblem(params.scene, ground, grid, models);
+    if (tooMuch) {
+      alert(tooMuch);
+      return false;
     }
     r.fields.destroy();
     r.probe.destroy();
@@ -521,6 +519,7 @@ function main(): void {
       editor.sync();
     },
     models,
+    problem: (s) => sceneProblem(s.scene, volumeGround(s.terrain, s.terrainRise, gridById(s.gridId)), gridById(s.gridId), models),
   });
 
   function pause(): void {

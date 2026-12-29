@@ -66,7 +66,8 @@ const STYLE_LABEL: Partial<Record<BoxKind, readonly string[]>> = {
   tree: ['Tall', 'Small', 'Broad', 'Slim', 'Large, sways most'],
 };
 
-const show = (v: number) => String(Number(v.toFixed(3)));
+// A scale can be far below 0.001 (a model saved in millimetres).
+const show = (v: number) => String(Number(Math.abs(v) < 0.1 ? v.toPrecision(3) : v.toFixed(3)));
 
 export function setupScenePanel(opts: ScenePanelOptions): ScenePanel {
   const { editor, host } = opts;
@@ -173,7 +174,10 @@ export function setupScenePanel(opts: ScenePanelOptions): ScenePanel {
 
   function setActive(on: boolean): void {
     if (on === active) return;
-    if (!on) editor.commit();
+    if (!on) {
+      const r = editor.commit();
+      if (!r.ok) say(r.reason, true);
+    }
     active = on;
     toggle.setAttribute('aria-pressed', String(on));
     toggle.classList.toggle('active', on);

@@ -1,4 +1,4 @@
-import { roundLength, type BoxObject } from '../scene/objects';
+import { SIZE_LIMITS, roundLength, type BoxObject } from '../scene/objects';
 
 /**
  * The wall brush: a stroke paints square tiles, and when it ends the tiles
@@ -73,6 +73,16 @@ function cover(tiles: ReadonlySet<string>, first: 'i' | 'j'): TileRect[] {
   return out;
 }
 
+/** `r` cut where it is larger than a block may be. */
+function pieces(r: TileRect, size: number): TileRect[] {
+  const [wide, high] = [SIZE_LIMITS.block.w[1], SIZE_LIMITS.block.h[1]].map((m) => Math.max(1, Math.floor(m / size))) as [number, number];
+  const out: TileRect[] = [];
+  for (let j0 = r.j0; j0 < r.j1; j0 += high) {
+    for (let i0 = r.i0; i0 < r.i1; i0 += wide) out.push({ i0, i1: Math.min(r.i1, i0 + wide), j0, j1: Math.min(r.j1, j0 + high) });
+  }
+  return out;
+}
+
 /**
  * The fewest blocks (of two greedy covers) for a stroke's tiles. `ground` gives
  * the highest ground (m) between two x: a block that reaches it stands on it.
@@ -81,7 +91,7 @@ export function strokeBlocks(tiles: readonly Tile[], size: number, ground: (x0: 
   const set = new Set(tiles.map((t) => `${t.i},${t.j}`));
   const rows = cover(set, 'i');
   const columns = cover(set, 'j');
-  const best = columns.length <= rows.length ? columns : rows;
+  const best = (columns.length <= rows.length ? columns : rows).flatMap((r) => pieces(r, size));
   return best.flatMap((r): BoxObject[] => {
     const [x0, x1] = [r.i0 * size, r.i1 * size];
     const floor = ground(x0, x1);

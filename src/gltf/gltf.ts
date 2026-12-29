@@ -120,10 +120,15 @@ const TYPE_SIZE: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** Lists {@link objects} has been through: a file may refer to a long one from every primitive. */
+const checkedLists = new WeakSet<object>();
+
 /** An array of objects at the top level (absent: empty). */
 function objects<T>(v: T[] | undefined, what: string): T[] {
   if (v === undefined) return [];
+  if (typeof v === 'object' && v !== null && checkedLists.has(v)) return v;
   if (!Array.isArray(v) || !v.every(isRecord)) throw new GltfError(`"${what}" is not a list of objects`);
+  checkedLists.add(v);
   return v;
 }
 
@@ -372,6 +377,12 @@ function readAccessor(
   return { data, size, count, componentType };
 }
 
+/** (x, y, z) at length 1; up where it has no direction: bad shading is all a bad normal does. */
+function unitNormal(x: number, y: number, z: number): [number, number, number] {
+  const l = Math.hypot(x, y, z);
+  return l > 0 && Number.isFinite(l) ? [x / l, y / l, z / l] : [0, 1, 0];
+}
+
 /** What is left of the limits as the scene is read. */
 interface Budget { triangles: number; vertices: number }
 
@@ -424,9 +435,7 @@ function readPrimitive(
     for (let v = 0; v < nv; v++) {
       const x = nrm.data[v * 3]!, y = nrm.data[v * 3 + 1]!, z = nrm.data[v * 3 + 2]!;
       const w = [n[0]! * x + n[1]! * y + n[2]! * z, n[3]! * x + n[4]! * y + n[5]! * z, n[6]! * x + n[7]! * y + n[8]! * z];
-      const l = Math.hypot(w[0]!, w[1]!, w[2]!) || 1;
-      // Bad shading is all a bad normal does: point it up.
-      normals.set(Number.isFinite(l) ? [w[0]! / l, w[1]! / l, w[2]! / l] : [0, 1, 0], v * 3);
+      normals.set(unitNormal(w[0]!, w[1]!, w[2]!), v * 3);
     }
   } else {
     // Area-weighted vertex normals from the (world-space, re-wound) faces.
@@ -439,8 +448,7 @@ function readPrimitive(
       for (const v of [a, b, c]) for (let k = 0; k < 3; k++) acc[v * 3 + k]! += fn[k]!;
     }
     for (let v = 0; v < nv; v++) {
-      const l = Math.hypot(acc[v * 3]!, acc[v * 3 + 1]!, acc[v * 3 + 2]!) || 1;
-      normals.set([acc[v * 3]! / l, acc[v * 3 + 1]! / l, acc[v * 3 + 2]! / l], v * 3);
+      normals.set(unitNormal(acc[v * 3]!, acc[v * 3 + 1]!, acc[v * 3 + 2]!), v * 3);
     }
   }
 

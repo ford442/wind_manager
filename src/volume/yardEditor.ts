@@ -2,7 +2,7 @@ import { SceneEditor, type EditResult } from '../scene/editor';
 import { defaultYardScene, newObject } from '../scene/defaults';
 import { sceneEditorKey } from '../scene/keys';
 import {
-  footprintHalf, objectSize, sceneKey, type BoxKind, type ModelObject, type Scene, type SceneObject,
+  footprintHalf, objectSize, sceneKey, type BoxKind, type Scene, type SceneObject,
 } from '../scene/objects';
 import { setupScenePanel, type ScenePanel } from '../scene/panel';
 import { createEl } from '../ui/dom';
@@ -14,9 +14,9 @@ import { MAX_MODEL_BYTES, readModel, type ModelStore, type StoredModel } from '.
 import type { VolumeParams } from './params';
 import { viewports } from './scene';
 import {
-  colliderProblem, fitYard, importScale, missingModels, objectBox, rayBox, sceneYard, yardSceneNotes, type ObjectBox,
+  fitYard, importScale, objectBox, rayBox, sceneProblem, yardSceneNotes, type ObjectBox,
 } from './sceneYard';
-import { placeYard, volumeGround, type VolumeGround } from './terrain';
+import { volumeGround, type VolumeGround } from './terrain';
 import type { ColliderObject } from './voxelize';
 import { turner } from './yardModel';
 
@@ -85,17 +85,7 @@ export function setupYardEditor(
     return groundNow;
   }
 
-  /** The imports the grid was last found to take: moving one about does not change that. */
-  let checked = '';
-  function check(scene: Scene): string | null {
-    const imports = scene.filter((o): o is ModelObject => o.kind === 'model');
-    if (imports.length === 0) return null;
-    const key = `${params.gridId} ${scene.length} ${imports.map((o) => `${o.model} ${o.scale} ${o.yaw} ${o.solid.join()}`).join('|')}`;
-    if (key === checked) return null;
-    const problem = colliderProblem(placeYard(sceneYard(scene, cell(), models), ground()).colliders, grid(), cell());
-    if (!problem) checked = key;
-    return problem;
-  }
+  const check = (scene: Scene): string | null => sceneProblem(scene, ground(), grid(), models);
 
   const editor = new SceneEditor({
     app: 'yard',
@@ -433,8 +423,12 @@ export function setupYardEditor(
     if (!drag || e.pointerId !== pointer) return;
     drag = null;
     pointer = null;
-    if (cancelled) editor.cancel();
-    else editor.commit();
+    if (cancelled) {
+      editor.cancel();
+      return;
+    }
+    const r = editor.commit();
+    if (!r.ok) panel.status(`${r.reason} It is back where it was.`, true);
   };
   canvas.addEventListener('pointerup', (e) => up(e, false));
   canvas.addEventListener('pointercancel', (e) => up(e, true));
@@ -544,8 +538,12 @@ export function setupYardEditor(
     frame,
     importFile,
     sync() {
-      if (missingModels(params.scene, models).length) checked = '';
       editor.sync();
+      // Another scene (a replayed change) came up under the pointer: what it held is not there any more.
+      if (drag && !editor.dragging) {
+        drag = null;
+        pointer = null;
+      }
     },
     settled(error) {
       if (error === undefined && failed) panel.status('');

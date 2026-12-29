@@ -4,6 +4,7 @@ import { sceneEditorKey } from '../scene/keys';
 import { footprintHalf, type BoxKind, type BoxObject } from '../scene/objects';
 import { setupScenePanel, type ScenePanel } from '../scene/panel';
 import { cellSize } from '../sim/params';
+import { DOMAIN } from '../render/sceneData';
 import { sliceSceneNotes, solidBoxes, type SolidBox } from '../sim/solids';
 import { groundHeightAt, terrainRows } from '../sim/terrain';
 import { createEl } from '../ui/dom';
@@ -57,6 +58,7 @@ export function setupSliceEditor(
     params,
     defaults: () => defaultSliceScene(params.domainW, params.domainH),
     fit: (o) => fitSlice(params, o),
+    adapt: (o) => fitSlice(params, { ...o, x: (o.x / DOMAIN.w) * params.domainW }),
     changed: (settled) => { if (settled) deps.changed(); },
     slot: () => session.editing,
   });
@@ -212,6 +214,8 @@ export function setupSliceEditor(
 
   let drag: Drag | null = null;
   let pointer: number | null = null;
+  /** The scenario the drag began in. */
+  let dragIn: ScenarioId = 'A';
 
   /** `px` CSS pixels in metres on `canvas`, per axis (the canvas may be stretched). */
   function metres(canvas: HTMLCanvasElement, px: number): [number, number] {
@@ -243,6 +247,7 @@ export function setupSliceEditor(
     e.preventDefault();
     canvas.focus({ preventScroll: true });
     pointer = e.pointerId;
+    dragIn = session.editing;
     canvas.setPointerCapture(e.pointerId);
     const { x, y } = canvasToWorld(e.clientX, e.clientY, canvas, params);
     if (brush) {
@@ -342,9 +347,9 @@ export function setupSliceEditor(
     exit: () => panel.setActive(false),
     key(e) {
       if (!panel.active) return false;
-      if (e.key === 'Escape' && drag?.mode === 'paint') {
+      if (e.key === 'Escape' && drag) {
+        panel.status(drag.mode === 'paint' ? 'Stroke given up.' : 'Move given up.');
         finish(true);
-        panel.status('Stroke given up.');
         return true;
       }
       const message = sceneEditorKey(editor, e, { add, exit: () => panel.setActive(false) });
@@ -354,6 +359,12 @@ export function setupSliceEditor(
     sync() {
       showBrushSize();
       editor.sync();
+      // Another scenario or scene came up under the pointer: what it held is not there any more.
+      if (drag && (drag.mode === 'paint' ? dragIn !== session.editing : !editor.dragging)) {
+        drag = null;
+        pointer = null;
+        painted([]);
+      }
     },
   };
 }

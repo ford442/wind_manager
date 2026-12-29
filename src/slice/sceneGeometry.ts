@@ -1,4 +1,5 @@
 import { roundLength, type BoxObject, type SceneObject } from '../scene/objects';
+import { SOLID_GEOMETRY } from '../render/sceneData';
 import { cellSize, type Params } from '../sim/params';
 import { SLICE_EDGE_CELLS, SLICE_TOP_CELLS, type SolidBox } from '../sim/solids';
 
@@ -106,7 +107,9 @@ export function resized(o: BoxObject, handle: Handle, x: number, y: number, grou
 /**
  * `o` within the part of the domain that can be solid: two cells clear of the
  * open sides, three rows of the top (`solidBoxes` leaves those cells open
- * whatever is drawn there).
+ * whatever is drawn there); a house with its roof. Heights are above the ground
+ * and fitted as on flat ground: an object dragged over a hill keeps its own,
+ * and is cut only where it stands too high.
  */
 export function fitSlice(p: Params, o: SceneObject): SceneObject {
   if (o.kind === 'model') return o;
@@ -115,12 +118,16 @@ export function fitSlice(p: Params, o: SceneObject): SceneObject {
   const lo = Math.ceil(SLICE_EDGE_CELLS * h * 1e4) / 1e4;
   const hi = Math.floor((p.domainW - SLICE_EDGE_CELLS * h) * 1e4) / 1e4;
   const ceiling = Math.floor((p.domainH - SLICE_TOP_CELLS * h) * 1e4) / 1e4;
-  const w = Math.min(o.w, hi - lo);
+  const house = o.kind === 'house';
+  const eave = house ? SOLID_GEOMETRY.roofOverhang : 0;
+  const tall = house ? 1 + SOLID_GEOMETRY.roofHeightFrac : 1;
+  const w = Math.min(o.w, hi - lo - 2 * eave);
+  const half = w / 2 + eave;
   const y = Math.min(o.y, Math.max(0, ceiling - h));
   return {
     ...o, w, y,
-    x: Math.max(lo + w / 2, Math.min(hi - w / 2, o.x)),
+    x: Math.max(lo + half, Math.min(hi - half, o.x)),
     // A tree may be taller than the open top allows a wall to be: only its trunk is solid.
-    h: o.kind === 'tree' ? o.h : Math.min(o.h, ceiling - y),
+    h: o.kind === 'tree' ? o.h : Math.min(o.h, Math.floor(((ceiling - y) / tall) * 1e4) / 1e4),
   };
 }

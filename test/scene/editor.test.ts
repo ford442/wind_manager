@@ -126,6 +126,55 @@ describe('SceneEditor', () => {
     expect(params.scene).toBeNull();
   });
 
+  it('checks where a drag ends, and takes it back when the app cannot take that', () => {
+    const { editor, params } = setup({ check: (s) => (s.some((o) => o.yaw === 45) ? 'Too much at an angle.' : null) });
+    editor.add([wall()]);
+    const before = params.scene;
+    editor.begin();
+    expect(editor.patch(editor.selected!, { yaw: 45 }).ok).toBe(true);
+    expect(editor.commit()).toEqual({ ok: false, reason: 'Too much at an angle.' });
+    expect(params.scene).toBe(before);
+    expect(editor.dragging).toBe(false);
+    editor.begin();
+    editor.patch(editor.selected!, { yaw: 45 });
+    editor.patch(editor.selected!, { yaw: 50 });
+    expect(editor.commit()).toEqual({ ok: true });
+    editor.undo();
+    expect(params.scene).toBe(before);
+  });
+
+  it('ends a drag when the other scenario or another scene comes up under it', () => {
+    let slot = 'a';
+    const { editor, params } = setup({ slot: () => slot });
+    editor.add([wall()]);
+    const a = params.scene;
+    editor.begin();
+    editor.patch(editor.selected!, { x: 20 });
+    const dragged = params.scene;
+    slot = 'b';
+    params.scene = null;
+    editor.sync();
+    expect([editor.dragging, editor.canUndo, params.scene]).toEqual([false, false, null]);
+    expect(editor.commit()).toEqual({ ok: true });
+    expect(params.scene).toBeNull();
+    // Back in the first one, what was dragged so far is one step.
+    slot = 'a';
+    params.scene = dragged;
+    editor.sync();
+    editor.undo();
+    expect(params.scene).toBe(a);
+    editor.begin();
+    params.scene = [normalizeObject(wall(9))];
+    editor.sync();
+    expect(editor.dragging).toBe(false);
+  });
+
+  it('lays an example out for the domain it is loaded into', () => {
+    const { editor, params } = setup({ adapt: (o) => ({ ...o, x: o.x / 4 }) });
+    editor.load(EXAMPLE_SCENES[2]!.yard);
+    expect(params.scene!.map((o) => o.x)).toEqual(EXAMPLE_SCENES[2]!.yard.map((o) => o.x / 4));
+  });
+
   it('forgets the history when another scene is loaded from outside', () => {
     const { editor, params } = setup();
     editor.add([wall()]);
@@ -187,6 +236,18 @@ describe('keyboard editing', () => {
     expect(params.scene).toHaveLength(n + 1);
     press(editor, 'Z', { ctrlKey: true, shiftKey: true });
     expect(params.scene).toHaveLength(n);
+  });
+
+  it('takes only Escape, and moves, while the pointer holds an object', () => {
+    const { editor, params } = setup();
+    press(editor, 'w');
+    const before = params.scene;
+    editor.begin();
+    editor.patch(editor.selected!, { x: 20 });
+    for (const key of ['Delete', 'd', 'n', 'h']) expect(press(editor, key).said).toBe('Let go of the object first.');
+    expect(press(editor, 'Shift').said).toBeNull();
+    expect(press(editor, 'Escape').said).toBe('Move given up.');
+    expect(params.scene).toBe(before);
   });
 
   it('walks through the objects, and leaves in two steps', () => {

@@ -16,6 +16,8 @@ export interface SceneHost {
   readonly params: { scene: Scene | null };
   /** The built-in layout as it stands in the domain now. */
   defaults: () => Scene;
+  /** An example's object for the domain as it is now (the slice's can be narrower than the examples are laid out for). */
+  adapt?: (o: SceneObject) => SceneObject;
   /** `o` moved (and shrunk if it must be) so all of it can be solid: clear of the open edges. */
   fit: (o: SceneObject) => SceneObject;
   /** The scene changed. `settled` is false while a drag is still going. */
@@ -48,7 +50,7 @@ export class SceneEditor {
   private readonly histories = new Map<string, History>();
   private readonly listeners: (() => void)[] = [];
   /** The scene at the start of the drag under way. */
-  private before: { scene: Scene | null } | null = null;
+  private before: { scene: Scene | null; slot: string } | null = null;
 
   constructor(private readonly host: SceneHost) {}
 
@@ -86,8 +88,12 @@ export class SceneEditor {
     for (const l of this.listeners) l();
   }
 
+  private get slot(): string {
+    return this.host.slot?.() ?? '';
+  }
+
   private get history(): History {
-    const slot = this.host.slot?.() ?? '';
+    const { slot } = this;
     let h = this.histories.get(slot);
     if (!h) {
       h = { past: [], future: [], known: sceneKey(this.host.params.scene) };
@@ -106,6 +112,13 @@ export class SceneEditor {
 
   /** The parameters were replaced (a link, a preset, the other scenario): drop what no longer applies. */
   sync(): void {
+    const b = this.before;
+    if (b && b.slot !== this.slot) {
+      // The other scenario came up during a drag: what was dragged so far stays, as one step of its own.
+      this.before = null;
+      const its = this.histories.get(b.slot);
+      if (its && its.known !== sceneKey(b.scene)) this.push(its, b.scene);
+    }
     const h = this.history;
     const now = sceneKey(this.host.params.scene);
     if (now !== h.known) {
@@ -135,7 +148,7 @@ export class SceneEditor {
 
   /** Start a drag: everything until {@link commit} is one undo step. */
   begin(): void {
-    this.before ??= { scene: this.host.params.scene };
+    this.before ??= { scene: this.host.params.scene, slot: this.slot };
   }
 
   private put(scene: Scene | null, settled: boolean): void {
@@ -147,21 +160,30 @@ export class SceneEditor {
   }
 
   private record(before: Scene | null): void {
-    const h = this.history;
-    if (sceneKey(before) === sceneKey(this.host.params.scene)) return;
+    if (sceneKey(before) !== sceneKey(this.host.params.scene)) this.push(this.history, before);
+  }
+
+  private push(h: History, before: Scene | null): void {
     h.past.push(before);
     if (h.past.length > MAX_HISTORY) h.past.shift();
     h.future = [];
   }
 
-  /** End the drag that {@link begin} started. */
-  commit(): void {
+  /** End the drag that {@link begin} started. Where the app cannot take what it led to, it is given up. */
+  commit(): EditResult {
     const b = this.before;
-    if (!b) return;
+    if (!b) return OK;
+    const { scene } = this.host.params;
+    const problem = scene && sceneKey(scene) !== sceneKey(b.scene) ? this.host.check?.(scene) : null;
+    if (problem) {
+      this.cancel();
+      return { ok: false, reason: problem };
+    }
     this.before = null;
     this.record(b.scene);
     this.host.changed(true);
     this.notify();
+    return OK;
   }
 
   /** Give the drag up: back to the scene it started from. */
@@ -172,7 +194,7 @@ export class SceneEditor {
     this.put(b.scene, true);
   }
 
-  /** Put `scene` in place as one undo step (or as part of the drag under way). A refused one changes nothing. */
+  /** Put `scene` in place as one undo step (or as part of the drag under way, checked at its end). A refused one changes nothing. */
   apply(scene: Scene | null): EditResult {
     const problem = scene && !this.before ? this.host.check?.(scene) : null;
     if (problem) return { ok: false, reason: problem };
@@ -256,7 +278,7 @@ export class SceneEditor {
   /** Replace the whole scene (an example); one undo step. */
   load(scene: Scene): void {
     this.selected = null;
-    this.apply(scene.map(normalizeObject));
+    this.apply(scene.map((o) => normalizeObject(this.host.adapt?.(o) ?? o)));
   }
 
   /** Back to the built-in layout; one undo step. */
