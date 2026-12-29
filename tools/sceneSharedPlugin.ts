@@ -36,20 +36,19 @@ export function sceneShared(): Plugin {
     // Unit tests never load the playground.
     apply: (config) => config.mode !== 'test',
     configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
+      server.middlewares.use((req, res, next) => {
         const path = req.url?.split('?')[0] ?? '';
         if (path !== `/${FILE}` && !path.endsWith(`/${FILE}`)) {
           next();
           return;
         }
-        try {
-          const code = await bundleSceneShared();
-          res.setHeader('Content-Type', 'text/javascript');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.end(code);
-        } catch (err) {
-          next(err);
-        }
+        bundleSceneShared()
+          .then((code) => {
+            res.setHeader('Content-Type', 'text/javascript');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.end(code);
+          })
+          .catch(next);
       });
     },
     async generateBundle() {

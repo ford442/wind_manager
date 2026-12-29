@@ -60,7 +60,7 @@ export function terrainHeight(kind: TerrainKind, rise: number, w: number, x: num
       const d = Math.abs(t - 0.5) / 0.35;
       return rise * smooth(d);
     }
-    default:
+    case 'flat':
       return 0;
   }
 }

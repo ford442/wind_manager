@@ -8,6 +8,11 @@ const tsRules = {
   ...tsPlugin.configs.recommended.rules,
   // Project is fully strict in tsconfig; keep ESLint aligned with that intent.
   '@typescript-eslint/no-explicit-any': 'error',
+  // Typed rules: a promise nobody handles loses its error, and a union member
+  // without a case falls through silently.
+  '@typescript-eslint/no-floating-promises': 'error',
+  '@typescript-eslint/no-misused-promises': 'error',
+  '@typescript-eslint/switch-exhaustiveness-check': 'error',
   '@typescript-eslint/no-unused-vars': [
     'error',
     { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },

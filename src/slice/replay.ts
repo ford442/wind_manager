@@ -3,7 +3,7 @@ import { applySavedState, parseSavedState, serializeState, shareableUrl, type Sa
 import type { ReplayEvent, ReplayPlayer } from '../sim/replay';
 import { triggerBurst } from '../sim/burst';
 import { savedScales } from '../scale/fields';
-import { $button, setText } from '../ui/dom';
+import { $button, asyncListener, setText } from '../ui/dom';
 import type { ScenarioGpu, ScenarioId, SliceGpu } from './gpu';
 import type { SliceSession } from './session';
 
@@ -60,7 +60,7 @@ export function setupReplay(
     return shareableUrl({ ...s.base, ...(scales && { scales }), replay: s.recorder.log(g.sim.frame) });
   }
 
-  $button('replay-link').addEventListener('click', async () => {
+  const copyLink = async (): Promise<void> => {
     const url = link();
     if (!url) return;
     const s = session.scenarios[session.editing];
@@ -72,7 +72,11 @@ export function setupReplay(
       setStatus('Clipboard unavailable: copy the link from the prompt.');
       window.prompt('Replay link', url);
     }
-  });
+  };
+  $button('replay-link').addEventListener('click', asyncListener(copyLink, (e) => {
+    console.error('replay link failed', e);
+    setStatus(`Could not make the replay link: ${e instanceof Error ? e.message : String(e)}`);
+  }));
   setStatus();
 
   return {

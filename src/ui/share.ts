@@ -11,7 +11,7 @@ import type { ScaleSettings } from '../scale/fields';
 import { syncAdvancedUI } from './advanced';
 import { syncControlsUI } from './controls';
 import { syncEmitterPanelUI } from './emitterPanel';
-import { $, $button, $input, $textarea, bySelector, createEl } from './dom';
+import { $, $button, $input, $textarea, asyncListener, bySelector, createEl } from './dom';
 
 /** What the share controls of an app do with its configuration. */
 export interface ShareCodec {
@@ -103,14 +103,19 @@ export function bindShareControls(codec: ShareCodec): void {
     showShareStatus('Exported JSON — also shown in the text area.');
   });
 
-  copyBtn.addEventListener('click', async () => {
+  const copyFailed = (e: unknown): void => {
+    console.error('share failed', e);
+    showShareStatus(`Could not share: ${e instanceof Error ? e.message : String(e)}`, true);
+  };
+
+  copyBtn.addEventListener('click', asyncListener(async () => {
     const json = codec.json();
     textarea.value = json;
     const ok = await copyText(json, copyBtn, 'Copied!');
     showShareStatus(ok ? 'JSON copied to clipboard.' : 'Copy failed — use Export or select the text area.', !ok);
-  });
+  }, copyFailed));
 
-  linkBtn.addEventListener('click', async () => {
+  linkBtn.addEventListener('click', asyncListener(async () => {
     const url = codec.link();
     const ok = await copyText(url, linkBtn, 'Link copied!');
     showShareStatus(
@@ -120,7 +125,7 @@ export function bindShareControls(codec: ShareCodec): void {
       !ok,
     );
     codec.linked(url);
-  });
+  }, copyFailed));
 
   importBtn.addEventListener('click', () => load(textarea.value.trim()));
 

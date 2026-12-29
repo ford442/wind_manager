@@ -1,5 +1,5 @@
 import { bindShareControls, copyText, showShareStatus } from '../ui/share';
-import { $button } from '../ui/dom';
+import { $button, asyncListener } from '../ui/dom';
 import type { YardCamera } from './camera';
 import type { VolumeFields } from './fields';
 import type { VolumeParams } from './params';
@@ -102,7 +102,7 @@ export function setupYardShare(
   };
 
   const replayBtn = $button('share-replay');
-  replayBtn.addEventListener('click', async () => {
+  replayBtn.addEventListener('click', asyncListener(async () => {
     const run = replayLink();
     if (!run) {
       showShareStatus('No run to replay yet.', true);
@@ -117,7 +117,10 @@ export function setupYardShare(
         : 'Copy failed — copy the URL from the address bar.',
       !ok,
     );
-  });
+  }, (e) => {
+    console.error('replay link failed', e);
+    showShareStatus(`Could not make the replay link: ${e instanceof Error ? e.message : String(e)}`, true);
+  }));
 
   return {
     startFromLink() {

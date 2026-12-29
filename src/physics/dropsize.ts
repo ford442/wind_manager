@@ -156,7 +156,7 @@ export function dropSizeCdf(s: DropSizeSpec, r: number): number {
       return normalCdf(Math.log(r / um(s.dScaleUm)) / Math.log(s.dShape));
     case 'rosin-rammler':
       return 1 - Math.exp(-Math.pow(r / um(s.dScaleUm), s.dShape));
-    default:
+    case 'loguniform':
       return hi > lo ? Math.min(1, Math.max(0, Math.log(r / lo) / Math.log(hi / lo))) : 0;
   }
 }
