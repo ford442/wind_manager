@@ -166,7 +166,6 @@ jobs:
   # per group of checks (about 50–75 min for `flat`, 35–55 min for `terrain`).
   # The lit-yard shots of each experiment are uploaded.
   volume:
-    name: volume (${{ matrix.group }})
     needs: volume-gate
     if: needs.volume-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
