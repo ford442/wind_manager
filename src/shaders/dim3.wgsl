@@ -125,6 +125,10 @@ fn surface_slots(p: Params) -> u32 {
   return p.nx * p.nz;
 }
 
+fn surface_slots_used(p: Params) -> u32 {
+  return surface_slots(p);
+}
+
 // Set a parcel's multiplicity (coalescence); 0 kills it.
 fn set_mult(d: ptr<function, Droplet>, m: f32) {
   (*d).mult = m;

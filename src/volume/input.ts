@@ -1,5 +1,5 @@
 import { isFormControl } from '../ui/dom';
-import { combineInputs, gamepadInput, keyboardInput, type CameraInput, type YardCamera } from './camera';
+import { combineInputs, gamepadInput, keyboardInput, type CameraInput, type V3, type YardCamera } from './camera';
 import { PointerGestures } from './gestures';
 import type { VolumeParams } from './params';
 import { viewports } from './scene';
@@ -15,14 +15,33 @@ import { viewports } from './scene';
 /** The canvas holds the pointer (first person). */
 export const pointerLocked = (canvas: HTMLCanvasElement): boolean => document.pointerLockElement === canvas;
 
+/**
+ * The world ray under a client position in the yard view; null outside it
+ * (`clamp`: from the nearest point of the view, for drags that leave it).
+ */
+export function yardRay(
+  canvas: HTMLCanvasElement, camera: YardCamera, params: VolumeParams, clientX: number, clientY: number, clamp = false,
+): { o: V3; d: V3 } | null {
+  const vp = viewports(params, canvas.width, canvas.height).yard;
+  if (!vp) return null;
+  const rect = canvas.getBoundingClientRect();
+  let u = (((clientX - rect.left) / rect.width) * canvas.width - vp[0]) / vp[2];
+  let v = (((clientY - rect.top) / rect.height) * canvas.height - vp[1]) / vp[3];
+  if (clamp) [u, v] = [Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v))];
+  else if (!(u >= 0 && v >= 0 && u <= 1 && v <= 1)) return null;
+  return camera.ray(u * 2 - 1, 1 - v * 2, vp[2] / vp[3]);
+}
+
 export function bindCameraInput(
   canvas: HTMLCanvasElement,
   camera: YardCamera,
   params: VolumeParams,
   /** Put the selected source on the ground at (x, z). */
   moveSource: (x: number, z: number) => void,
-  /** The pointer there is someone else's (the side view's readout): no orbit, pan or pointer lock. */
-  claimed: (clientX: number, clientY: number) => boolean = () => false,
+  /** The pointer there is someone else's (the side view's readout, the scene editor): no orbit, pan or pointer lock. */
+  claimed: (e: MouseEvent) => boolean = () => false,
+  /** The scene is being edited: clicks do not take the pointer, and double ones do not move the source. */
+  editing: () => boolean = () => false,
 ): { poll: () => CameraInput } {
   const locked = () => pointerLocked(canvas);
   const keys = new Set<string>();
@@ -43,7 +62,7 @@ export function bindCameraInput(
   }
 
   canvas.addEventListener('click', (e) => {
-    if (camera.mode === 'walk' && !locked() && !claimed(e.clientX, e.clientY)) {
+    if (camera.mode === 'walk' && !locked() && !claimed(e) && !editing()) {
       // Not every browser returns a promise; either may reject outside a user gesture.
       try {
         void Promise.resolve(canvas.requestPointerLock()).catch(() => undefined);
@@ -63,7 +82,7 @@ export function bindCameraInput(
   const gestures = new PointerGestures();
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
-    if (locked() || claimed(e.clientX, e.clientY)) return;
+    if (locked() || claimed(e)) return;
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch { /* the pointer is already gone (or synthetic): track it without capture */ }
@@ -96,16 +115,9 @@ export function bindCameraInput(
 
   /** Put the selected source where the ray through (clientX, clientY) meets the ground. */
   function moveSourceTo(clientX: number, clientY: number): void {
-    const vp = viewports(params, canvas.width, canvas.height).yard;
-    if (!vp) return;
-    const rect = canvas.getBoundingClientRect();
-    const px = ((clientX - rect.left) / rect.width) * canvas.width;
-    const py = ((clientY - rect.top) / rect.height) * canvas.height;
-    if (px < vp[0] || py < vp[1] || px > vp[0] + vp[2] || py > vp[1] + vp[3]) return;
-    const ndcX = ((px - vp[0]) / vp[2]) * 2 - 1;
-    const ndcY = 1 - ((py - vp[1]) / vp[3]) * 2;
-    const ray = camera.ray(ndcX, ndcY, vp[2] / vp[3]);
-    const hit = camera.groundHit(ray);
+    if (editing()) return;
+    const ray = yardRay(canvas, camera, params, clientX, clientY);
+    const hit = ray && camera.groundHit(ray);
     if (hit) moveSource(hit[0], hit[2]);
   }
 

@@ -25,6 +25,8 @@ const HINT = 'Hover over the slice to read it, or press “Read values” to pin
 export interface SliceReadout {
   /** Read mode is on: the canvases' pointer is the readout's, not the emitters'. */
   readonly active: boolean;
+  /** Leave read mode (another mode takes the canvas). */
+  exit: () => void;
   /** Route each scenario's readings here. */
   bind: (r: SliceGpu) => void;
   /** After a frame's submit: sample the point again if the fields moved on. */
@@ -201,6 +203,9 @@ export function setupSliceReadout(
   return {
     get active() {
       return active;
+    },
+    exit() {
+      if (active) setActive(false);
     },
     bind(r) {
       const bind = (id: ScenarioId, g: ScenarioGpu | null) => {

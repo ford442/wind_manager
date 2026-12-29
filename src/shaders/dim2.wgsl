@@ -35,7 +35,7 @@ struct Params {
   relax        : f32,
   damp         : f32,
   emitter_count: u32,
-  _pad0        : u32,
+  solid_count  : u32, // solid ids in use (objects of the scene)
   _pad1        : u32,
   _pad2        : u32,
   // Extended physics (PHYSICS_EXT_LAYOUT in src/physics/params.ts): the same
@@ -115,9 +115,14 @@ fn drop_mult(d: Droplet) -> f32 {
 }
 
 // Wetness slots before the canopy water (solver.wgsl `canopy_slot`): the
-// ground columns, then the wall faces.
+// ground columns, then room for the wall faces of MAX_SOLIDS solids.
 fn surface_slots(p: Params) -> u32 {
-  return p.nx + N_SOLIDS * N_SOLID_FACES;
+  return p.nx + MAX_SOLIDS * N_SOLID_FACES;
+}
+
+// Of those, the slots in use.
+fn surface_slots_used(p: Params) -> u32 {
+  return p.nx + min(p.solid_count, MAX_SOLIDS) * N_SOLID_FACES;
 }
 
 // Set a drop's multiplicity (coalescence). A slice drop is one real drop, so

@@ -16,32 +16,29 @@
 //      ground moisture), `vs_env_shapes` (clouds, mist, houses, foliage) and
 //      `vs_env_strokes` (blades, trunks, flags) read `vel` and `state`.
 
-const N_TREES  : u32 = 5u;
-const N_HOUSES : u32 = 3u;
+// Objects of the scene are drawn by solid id: MAX_SOLIDS is the room there is
+// for them (common.wgsl), E.solid_count how many there are.
 const N_CLOUDS : u32 = 5u;
 const N_MIST   : u32 = 18u;
 const MAX_BLADES : u32 = 1024u;
 
 // `state` layout (f32 indices).
-const S_TREE  : u32 = 0u;   // [trunk, foliage] per tree
-const S_FLAG  : u32 = 10u;  // one per house
-const S_CLOUD : u32 = 13u;  // drift (m) per cloud
-const S_BLADE : u32 = 32u;  // angle (rad) per blade
-// Threads [0, OBJ_THREADS) update objects; the rest update blades.
-const OBJ_THREADS : u32 = 16u;
+const S_OBJ   : u32 = 0u;                  // two per solid id: tree [trunk, foliage], house [flag, -]
+const S_CLOUD : u32 = 2u * MAX_SOLIDS;     // drift (m) per cloud
+const S_BLADE : u32 = S_CLOUD + 8u;        // angle (rad) per blade
+// Threads [0, OBJ_THREADS) update objects, then clouds; the rest update blades.
+const OBJ_THREADS : u32 = MAX_SOLIDS + 8u;
 
 // Shape instance ranges (vs_env_shapes).
 const SH_CLOUD : u32 = 0u;                       // 4 ellipses per cloud
 const SH_MIST  : u32 = 20u;                      // 1 gradient ellipse per sample
-const SH_HOUSE : u32 = 38u;                      // HOUSE_PRIMS per house
-const HOUSE_PRIMS : u32 = 12u;
-const SH_TREE  : u32 = 74u;                      // TREE_PRIMS per tree
-const TREE_PRIMS : u32 = 11u;
+const SH_OBJ   : u32 = 38u;                      // OBJ_PRIMS per solid id
+const OBJ_PRIMS : u32 = 12u;
+const TREE_PRIMS : u32 = 11u;                    // of which a tree uses
 
 // Stroke instance ranges (vs_env_strokes).
-const ST_TRUNK : u32 = 0u;
-const ST_FLAG  : u32 = 5u;
-const ST_BLADE : u32 = 8u;
+const ST_OBJ   : u32 = 0u;                       // one per solid id: a tree's trunk, a house's flag
+const ST_BLADE : u32 = MAX_SOLIDS;
 const STROKE_SEGS : u32 = 12u;
 
 // EnvParams.flags
@@ -70,37 +67,37 @@ struct EnvParams {
   grass_resp : f32,
   rh_amb     : f32,
   water_count: u32,
-  _pad0      : u32,
+  solid_count: u32, // solid ids in use
   // xy: water emitter position (m).
   water      : array<vec4f, MAX_EMITTERS>,
 };
 
-// Static backyard layout from src/render/sceneData.ts (LAYOUT), uploaded once.
-struct TreeDef {
-  a : vec4f, // xFrac, height (m), depth, phase
-  b : vec4f, // sampleYFrac, trunkTau, foliageTau, windAmp
-};
+// SolidDef.a.w: what the object is (KIND_CODE in src/sim/solids.ts).
+const KIND_HOUSE : u32 = 0u;
+const KIND_TREE  : u32 = 1u;
+const KIND_WALL  : u32 = 2u;
+const KIND_FENCE : u32 = 3u;
+const KIND_BLOCK : u32 = 4u;
 
-// Solid obstacle, exactly as src/sim/solids.ts rasterized it into the sim's
-// mask (metres; `packSolidDefs`). Houses are ids 0..N_HOUSES-1 in layout
-// order, then one trunk per tree. Houses and trunks are drawn from these so
-// what blocks the wind is what is on screen.
+// One object of the scene, exactly as src/sim/solids.ts rasterized it into the
+// sim's mask (metres; `packSolidDefs`), by solid id. Everything is drawn from
+// these, so what blocks the wind is what is on screen.
 struct SolidDef {
-  a : vec4f, // x0, x1, top (body box: [x0, x1] x [base, top]), kind (0 house, 1 trunk)
-  b : vec4f, // roof apex x, roof half base, roof height, layout index
-  c : vec4f, // base (the ground under it), unused
+  a : vec4f, // x0, x1, top (body box: [x0, x1] x [base, top]), kind
+  b : vec4f, // roof apex x, roof half base, roof height, chimney (0/1)
+  c : vec4f, // base (the ground under it); trees: height (m), depth, phase
+  d : vec4f, // trees: sway sample height above base (m), trunkTau, foliageTau, windAmp
+  e : vec4f, // trees: sway sample x (m), leaf layers, unused
 };
 
 // Ground profile samples across the domain (src/sim/terrain.ts terrainProfile).
 const GROUND_SAMPLES : u32 = 128u;
 
 struct SceneLayout {
-  trees  : array<TreeDef, N_TREES>,
-  houses : array<vec4f, N_HOUSES>, // xFrac, wFrac, hFrac, chimney (0/1)
   clouds : array<vec4f, N_CLOUDS>, // xFrac, yFrac, s, phase
-  solids : array<SolidDef, N_SOLIDS>,
   // Ground height (m) at GROUND_SAMPLES evenly spaced x, four per vec4f.
   ground : array<vec4f, 32>,
+  solids : array<SolidDef>, // MAX_SOLIDS
 };
 
 @group(0) @binding(0) var<uniform> E : EnvParams;
@@ -212,8 +209,10 @@ fn blade_def(i: u32) -> Blade {
   return b;
 }
 
-// House body from its rasterized solid: centre x (px), ground y (px), w, h (px).
-fn house_px(hi: u32) -> vec4f {
+fn solid_kind(id: u32) -> u32 { return u32(scene.solids[id].a.w); }
+
+// An object's body from its rasterized solid: centre x (px), ground y (px), w, h (px).
+fn body_px(hi: u32) -> vec4f {
   let sd = scene.solids[hi].a;
   let ground = world_to_px(vec2f(0.5 * (sd.x + sd.y), scene.solids[hi].c.x));
   let top = world_to_px(vec2f(0.0, sd.z)).y;
@@ -238,36 +237,34 @@ fn env_update(@builtin(global_invocation_id) gid: vec3u) {
   let dt = E.dt;
   let time = E.sim_time;
 
-  if (g < N_TREES) {
-    let td = scene.trees[g];
-    let wx = td.a.x * E.domain_w;
-    let sample_y = scene.solids[N_HOUSES + g].c.x + td.a.y * td.b.x;
-    let v = sample_vel(vec2f(wx, sample_y));
-    let sway_scale = px_per_m() * 0.11 * td.a.z;
+  if (g < MAX_SOLIDS) {
+    if (g >= E.solid_count) { return; }
+    let k = S_OBJ + g * 2u;
+    let kind = solid_kind(g);
+    if (kind == KIND_HOUSE) {
+      state_rw[k] = low_pass_rate(state_rw[k], house_vx(g) * px_per_m() * 0.55, 5.5, dt);
+      return;
+    }
+    if (kind != KIND_TREE) { return; }
+    let td = scene.solids[g];
+    let v = sample_vel(vec2f(td.e.x, td.c.x + td.d.x));
+    let sway_scale = px_per_m() * 0.11 * td.c.z;
     let wind_x = v.x * 0.82 + v.y * 0.14;
-    let gust = wind_x * td.b.w * sway_scale;
-    let phase = td.a.w;
+    let gust = wind_x * td.d.w * sway_scale;
+    let phase = td.c.w;
     let idle = sin(time * 1.35 + phase) * sway_scale * 0.35;
-    let k = S_TREE + g * 2u;
-    state_rw[k] = low_pass(state_rw[k], gust * 0.42 + idle * 0.25, td.b.y, dt);
+    state_rw[k] = low_pass(state_rw[k], gust * 0.42 + idle * 0.25, td.d.y, dt);
     state_rw[k + 1u] = low_pass(
       state_rw[k + 1u],
       gust * 1.15 + idle * 0.9 + sin(time * 2.4 + phase * 1.7) * sway_scale * 0.2,
-      td.b.z,
+      td.d.z,
       dt,
     );
     return;
   }
 
-  if (g < N_TREES + N_HOUSES) {
-    let i = g - N_TREES;
-    let vx = house_vx(i);
-    state_rw[S_FLAG + i] = low_pass_rate(state_rw[S_FLAG + i], vx * px_per_m() * 0.55, 5.5, dt);
-    return;
-  }
-
-  if (g < N_TREES + N_HOUSES + N_CLOUDS) {
-    let i = g - N_TREES - N_HOUSES;
+  if (g < MAX_SOLIDS + N_CLOUDS) {
+    let i = g - MAX_SOLIDS;
     let cd = scene.clouds[i];
     let base_x = cd.x * E.domain_w;
     let cy = cd.y * E.domain_h;

@@ -35,6 +35,8 @@ export interface YardObject {
   sway: { tree: number; from: number; to: number } | null;
   /** On terrain: raised whole ('rigid') or draped over the ground ('follow'). */
   ground: 'rigid' | 'follow';
+  /** The scene object it is part of (src/volume/sceneYard.ts): parts of one object are raised together. */
+  owner?: number;
 }
 
 export interface YardTree {
@@ -51,6 +53,8 @@ export interface YardTree {
   trunkRadius: number;
   /** Height (m) the tree was raised to stand on terrain (src/volume/terrain.ts `placeYard`); 0 as authored. */
   base: number;
+  /** The scene object it is part of, as {@link YardObject.owner}. */
+  owner?: number;
 }
 
 export interface YardScene {

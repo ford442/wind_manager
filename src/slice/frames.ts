@@ -86,12 +86,12 @@ export function createFrames(
     deps.scales.beginFrame();
     const t = r.targetB;
     const texB = session.compare && r.b ? t.texture ?? t.context?.getCurrentTexture() : undefined;
-    drawScenario('A', r.a, f.view, f.width, f.height, f, !texB);
-    if (r.b && texB) drawScenario('B', r.b, texB.createView(), texB.width, texB.height, f, true);
+    drawScenario('A', r.a, r.device.queue, f.view, f.width, f.height, f, !texB);
+    if (r.b && texB) drawScenario('B', r.b, r.device.queue, texB.createView(), texB.width, texB.height, f, true);
   }
 
   function drawScenario(
-    id: ScenarioId, g: ScenarioGpu, view: GPUTextureView, width: number, height: number, f: FrameContext, last: boolean,
+    id: ScenarioId, g: ScenarioGpu, queue: GPUQueue, view: GPUTextureView, width: number, height: number, f: FrameContext, last: boolean,
   ): void {
     const s = session.scenarios[id];
     const p: Params = session.paramsOf(id);
@@ -101,6 +101,8 @@ export function createFrames(
       s.wasBursting = bursting;
     }
     const fields = g.sim.getFields();
+    // An edited scene shows at once, also while paused.
+    fields.show(queue, p);
     g.renderer.rebuildBindGroups(fields);
     g.env.prepare(p, fields, { simTime: g.sim.time, canvasW: width, canvasH: height });
     const env = g.env;

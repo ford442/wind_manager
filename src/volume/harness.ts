@@ -8,11 +8,13 @@ import { readSoil, runSoilKernel, type SoilKernelCase, type SoilKernelResult, ty
 import { VOLUME_VARIANT } from '../solver/variant';
 import { VOL_BYTES } from './grid';
 import { probeVolume, type VolumeProbe } from './probe';
-import type { VolumeGpu } from './main';
+import { probeTree, yardOf, type VolumeGpu } from './main';
 import type { YardCamera } from './camera';
 import { gridById, spacing } from './grid';
 import { createVoxelizer, voxelizeCpu } from './voxelize';
 import type { VolumeToolHarness } from './tool';
+import type { EditResult } from '../scene/editor';
+import type { YardEditor } from './yardEditor';
 import type { YardShare } from './share';
 import type { ProbeReading } from '../instruments/layout';
 import type { ScaleStore } from '../scale/store';
@@ -100,6 +102,8 @@ export interface VolumeHarnessApi {
   tier: () => TierInfo | null;
   /** Probes and diagnostics (src/volume/tool.ts). */
   tool: VolumeToolHarness;
+  /** Import a model as if its file (base64) had been dropped on the yard; the reason when it is refused. */
+  importModel: (name: string, base64: string) => Promise<EditResult>;
 }
 
 export interface MaskCheck {
@@ -150,6 +154,7 @@ interface VolumeHooks {
   share: Pick<YardShare, 'play' | 'replaying' | 'replayLink'>;
   scales: ScaleStore;
   tool: VolumeToolHarness;
+  importFile: YardEditor['importFile'];
 }
 
 export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParams, camera: YardCamera, hooks: VolumeHooks): void {
@@ -170,7 +175,8 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       const gridChanged = (patch.gridId !== undefined && patch.gridId !== params.gridId)
         || (patch.terrain !== undefined && patch.terrain !== params.terrain)
         || (patch.terrainRise !== undefined && patch.terrainRise !== params.terrainRise);
-      const solidsChanged = patch.solidObstacles !== undefined && patch.solidObstacles !== params.solidObstacles;
+      const solidsChanged = (patch.solidObstacles !== undefined && patch.solidObstacles !== params.solidObstacles)
+        || (patch.scene !== undefined && patch.scene !== params.scene);
       Object.assign(params, patch);
       if (gridChanged) hooks.rebuildGrid();
       else if (solidsChanged) await hooks.applySolids();
@@ -246,9 +252,9 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
       };
     },
     async voxelParity(cases) {
-      const { device, yard } = res();
+      const { device, asset, placed: live } = res();
       const spec = voxelizeModule();
-      const vox = await createVoxelizer(device, yard.colliders, await compileShaderModule(device, spec.name, spec.parts));
+      const vox = await createVoxelizer(device, live.colliders, await compileShaderModule(device, spec.name, spec.parts));
       const out: VoxelParity[] = [];
       try {
         for (const c of cases) {
@@ -256,7 +262,7 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
           const h = spacing(grid);
           const n = grid.nx * grid.ny * grid.nz;
           const ground = volumeGround(c.terrain, c.rise, grid);
-          const placed = placeYard(yard, ground);
+          const placed = placeYard(yardOf(params.scene, asset, grid), ground);
           vox.setColliders(placed.colliders);
           const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
           const solidBuf = device.createBuffer({ label: 'parity mask', size: n * 4, usage });
@@ -332,7 +338,7 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     },
     probe: () => {
       const r = res();
-      return probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time);
+      return probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time, probeTree(params, r.placed));
     },
     snapshot: () => app.snapshot(),
     readAt(x, y, z) {
@@ -379,6 +385,11 @@ export function installVolumeHarness(app: GpuApp<VolumeGpu>, params: VolumeParam
     status: () => ({ state: app.state, generation: app.generation }),
     tier: () => app.tierInfo,
     tool: hooks.tool,
+    async importModel(name, base64) {
+      const r = hooks.importFile(name, Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+      await hooks.applySolids();
+      return r;
+    },
   };
 
   // Publish once the first device is ready; a failed start sets `__wmVolumeError`.

@@ -81,18 +81,23 @@ export interface VolumeFields {
    * pass `upload`) and rebuild the pressure graphs around it.
    */
   setMask: (queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload?: boolean) => void;
+  /** The trees changed: their crowns enter the cell data with the next {@link setMask}. */
+  setCrowns: (crowns: readonly VolCrown[]) => void;
   /**
-   * Rewrite the cell data when the canopy or sun settings changed, and start
-   * the ground skin in equilibrium with the sun when it changed or the surface
-   * energy balance was turned on.
+   * Before a step: rewrite the cell data when the canopy or sun settings
+   * changed, and start the ground skin in equilibrium with the sun when it (or
+   * what stands in it) is not what the last step had, or the surface energy
+   * balance was turned on. Comparing with the last step, not the last edit,
+   * makes a replay of a run whose user tried several scenes while paused match.
    */
   sync: (queue: GPUQueue, p: VolumeParams) => void;
   destroy: () => void;
 }
 
 export function createVolumeFields(
-  device: GPUDevice, p: VolumeParams, crowns: readonly VolCrown[] = [], groundIn: VolumeGround | null = null,
+  device: GPUDevice, p: VolumeParams, initialCrowns: readonly VolCrown[] = [], groundIn: VolumeGround | null = null,
 ): VolumeFields {
+  let crowns = initialCrowns;
   const grid = volumeGrid(p);
   const ground = groundIn ?? volumeGround(p.terrain, p.terrainRise, grid);
   if (ground.nx !== grid.nx || ground.ny !== grid.ny || ground.nz !== grid.nz) throw new Error('createVolumeFields: ground is for another grid');
@@ -168,6 +173,7 @@ export function createVolumeFields(
       queue.writeBuffer(f.drops, 0, data);
     },
     setMask,
+    setCrowns: (next) => { crowns = next; },
     sync,
     destroy: () => { for (const b of all) b.destroy(); },
   };
@@ -178,6 +184,12 @@ export function createVolumeFields(
   let cellParams: VolumeParams = p;
   let writtenCells = '';
   let surfaceKey = 'off';
+  /** What stood in the sun at the last step (or reset). */
+  let stepped = { mask: empty, crowns };
+  /** No step was made since the reset: a mask that arrives now is the one the run starts with. */
+  let fresh = false;
+  const sameScene = (): boolean => (stepped.mask === f.mask || stepped.mask.every((v, i) => v === f.mask[i]))
+    && (stepped.crowns === crowns || JSON.stringify(stepped.crowns) === JSON.stringify(crowns));
 
   function writeCellData(queue: GPUQueue, params: VolumeParams): void {
     f.cellData = volumeCellData(params, grid, f.mask, crowns, ground);
@@ -192,6 +204,14 @@ export function createVolumeFields(
     surfaceKey = surfaceStateKey(params);
   }
 
+  /** With wind, the run starts with it already blowing through the yard. */
+  function writeWind(queue: GPUQueue, params: VolumeParams): void {
+    const wind = windVector(params);
+    if (wind.x === 0 && wind.z === 0) return;
+    const vel = windField(wind, f.mask, 4);
+    for (const b of [f.vel0, f.vel1]) queue.writeBuffer(b, 0, vel);
+  }
+
   function setMask(queue: GPUQueue, mask: Uint32Array<ArrayBuffer>, upload = false): void {
     if (mask.length !== n) throw new Error(`setMask: ${mask.length} cells, grid has ${n}`);
     f.mask = mask;
@@ -200,13 +220,15 @@ export function createVolumeFields(
     volPressureHierarchy(grid.nx, grid.ny, grid.nz, h, mask).forEach((lv, i) => {
       queue.writeBuffer(pressure[i]!.graph, 0, lv.nodes);
     });
-    // Crowns and shade follow the new mask.
+    // Crowns and shade follow the new mask; the ground skin at the next step (sync).
     writeCellData(queue, cellParams);
-    if (surfaceKey !== 'off') writeSurface(queue, cellParams);
+    if (fresh) writeWind(queue, cellParams);
   }
 
   function sync(queue: GPUQueue, params: VolumeParams): void {
-    let sunChanged = false;
+    fresh = false;
+    let sunChanged = !sameScene();
+    stepped = { mask: f.mask, crowns };
     if (volumeCellDataKey(params) !== writtenCells) {
       writeCellData(queue, params);
       sunChanged = true;
@@ -229,12 +251,9 @@ export function createVolumeFields(
     queue.writeBuffer(f.turb, 0, new Float32Array(n * 2));
     writeCellData(queue, params);
     writeSurface(queue, params);
-    // With wind, the run starts with it already blowing through the yard.
-    const wind = windVector(params);
-    if (wind.x !== 0 || wind.z !== 0) {
-      const vel = windField(wind, f.mask, 4);
-      for (const b of [f.vel0, f.vel1]) queue.writeBuffer(b, 0, vel);
-    }
+    stepped = { mask: f.mask, crowns };
+    writeWind(queue, params);
+    fresh = true;
     for (const lv of pressure) {
       const z = new Float32Array(lv.nx * lv.ny * lv.nz);
       queue.writeBuffer(lv.p0, 0, z);

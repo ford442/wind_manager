@@ -5,6 +5,7 @@ import { ReplayPlayer, parseReplayLog, type ReplayLog } from '../sim/replay';
 import { DEFAULT_SEED, sanitizeSeed } from '../sim/seed';
 import { TERRAIN_RISE_MAX, isTerrainKind, type TerrainKind } from '../sim/terrain';
 import { isTier, type Tier } from '../gpu/tiers';
+import { parseScene, sceneKey, type Scene } from '../scene/objects';
 import { assignScales, parseScaleSettings, savedScales, type ScaleSettings } from '../scale/fields';
 import { CAMERA_LIMITS, YardCamera } from './camera';
 import { VOLUME_DOMAIN, VOLUME_GRIDS } from './grid';
@@ -14,12 +15,14 @@ import {
   type CameraMode, type NumericEmitterKey, type VolumeEmitter, type VolumeParams,
 } from './params';
 import { VOLUME_TIERS } from './tiers';
+import type { SavedModel } from './models';
 
 /**
  * The yard's saved state: the codec of its share links, JSON files and replay
  * logs, built on the shared physics schema (src/physics/params.ts). It holds
- * the grid, terrain, sources, sun and view, camera pose and seed; what belongs
- * to the device (tier, droplet pool) is not restored from it.
+ * the grid, terrain, scene, sources, sun and view, camera pose and seed; what
+ * belongs to the device (tier, droplet pool) is not restored from it. Imported
+ * models are in a JSON file only: a link says which are missing.
  *
  * Everything read here is untrusted: every value is type-checked and clamped,
  * lists are capped, and each change is reported.
@@ -28,6 +31,8 @@ export const YARD_STATE_VERSION = 1;
 export const YARD_HASH_PREFIX = '#y=';
 /** Longest JSON text read from a link or a file (a full replay log is well under it). */
 export const MAX_YARD_JSON = 4 * 1024 * 1024;
+/** Longest JSON file: the above and the imported models of a scene, base64. */
+export const MAX_YARD_FILE = 96 * 1024 * 1024;
 /** Adjustments listed one by one; the rest are only counted. */
 const MAX_REPORTED = 12;
 
@@ -64,6 +69,10 @@ export interface SavedYard extends PhysicsParams, Pick<VolumeParams, YardViewKey
   gridId: string;
   terrain: TerrainKind;
   terrainRise: number;
+  /** The objects in the yard; null is the default scene (src/scene/objects.ts). */
+  scene: Scene | null;
+  /** The files of the scene's imported models, unread (src/volume/models.ts `loadSavedModel`): in a JSON file only. */
+  models?: SavedModel[];
   emitters: SavedYardEmitter[];
   camera: YardCameraPose;
   /** Parameter changes after the reset this state describes (src/sim/replay.ts). */
@@ -74,7 +83,7 @@ export interface SavedYard extends PhysicsParams, Pick<VolumeParams, YardViewKey
 
 /** Keys a replay patch never carries: each one resets the run, or is not part of it (the colour ranges are the viewer's). */
 export const YARD_REPLAY_IGNORE: ReadonlySet<string> = new Set([
-  'v', 'app', 'tier', 'gridId', 'terrain', 'terrainRise', 'camera', 'replay', 'scales',
+  'v', 'app', 'tier', 'gridId', 'terrain', 'terrainRise', 'camera', 'replay', 'scales', 'models',
 ]);
 
 /** The ranges of the view's sliders (volume.html). */
@@ -154,6 +163,7 @@ export function serializeYard(p: VolumeParams, camera: YardCamera): SavedYard {
     gridId: p.gridId,
     terrain: p.terrain,
     terrainRise: p.terrainRise,
+    scene: p.scene,
   };
   for (const k of PHYSICS_KEYS) out[k] = p[k];
   for (const k of Object.keys(VIEW_NUMBERS) as NumberViewKey[]) out[k] = p[k];
@@ -323,6 +333,10 @@ export function parseYardState(raw: unknown): YardParseResult {
   out.gridId = r.choice(raw.gridId, 'grid', d.gridId, (s) => VOLUME_GRIDS.some((g) => g.id === s));
   out.terrain = r.choice(raw.terrain, 'terrain', d.terrain, isTerrainKind);
   out.terrainRise = r.number(raw.terrainRise, 'Terrain rise', d.terrainRise, [TERRAIN_RISE_MIN, TERRAIN_RISE_MAX]);
+  const { scene, notes } = parseScene(raw.scene, 'yard');
+  out.scene = scene;
+  for (const msg of notes) r.note(msg.replace(/\.$/, ''));
+  if (Array.isArray(raw.models) && raw.models.length) out.models = raw.models;
   Object.assign(out, readPhysics(r, raw));
   for (const [k, [label, min, max]] of Object.entries(VIEW_NUMBERS) as [NumberViewKey, readonly [string, number, number]][]) {
     out[k] = r.number(raw[k], label, d[k], [min, max]);
@@ -340,8 +354,8 @@ export function parseYardState(raw: unknown): YardParseResult {
   return { state: out as unknown as SavedYard, adjusted: r.report() };
 }
 
-export function importYardJson(json: string): YardParseResult {
-  if (json.length > MAX_YARD_JSON) return { error: 'Configuration too large' };
+export function importYardJson(json: string, limit = MAX_YARD_JSON): YardParseResult {
+  if (json.length > limit) return { error: 'Configuration too large' };
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -367,7 +381,7 @@ export function decodeYardHash(hash: string): YardParseResult {
  * state, and each event is validated like one when it is played.
  */
 export function replayAdjustments(s: SavedYard): string[] {
-  const { replay, ...start } = s;
+  const { replay, models: _models, ...start } = s;
   if (!replay) return [];
   const player = new ReplayPlayer<SavedYard>(replay, YARD_REPLAY_IGNORE);
   const found = new Set<string>();
@@ -411,6 +425,8 @@ export function applyYardState(p: VolumeParams, s: SavedYard): string[] {
   p.seed = s.seed;
   p.terrain = s.terrain;
   p.terrainRise = s.terrainRise;
+  // The same scene keeps its list: nothing is rebuilt for it.
+  if (sceneKey(p.scene) !== sceneKey(s.scene)) p.scene = s.scene;
   const target = p as unknown as Record<string, unknown>;
   for (const k of PHYSICS_KEYS) target[k] = s[k];
   for (const k of Object.keys(VIEW_NUMBERS) as NumberViewKey[]) p[k] = s[k];

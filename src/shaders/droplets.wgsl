@@ -17,7 +17,7 @@
 @group(0) @binding(7) var<storage, read> solid : array<u32>;
 // DIM velocity components per cell, fixed point.
 @group(0) @binding(8) var<storage, read_write> acc_m : array<atomic<i32>>;
-// Wetness slots: slice — nx ground columns, then N_SOLIDS * N_SOLID_FACES wall
+// Wetness slots: slice — nx ground columns, then MAX_SOLIDS * N_SOLID_FACES wall
 // faces; volume — one per floor cell (floor_slot).
 @group(0) @binding(9) var<storage, read_write> acc_wet : array<atomic<i32>>;
 
@@ -132,7 +132,7 @@ fn vaporize_on_ground(pos: VecN, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f3
 // at the foot of the wall instead of vaporizing.
 fn vaporize_on_wall(p_from: VecN, p_to: VecN, id: i32, v: VecN, m_liquid: f32, mcell: f32, wet_amt: f32) {
   if (m_liquid <= 1.0e-15) { return; }
-  if (u32(id) >= N_SOLIDS) {
+  if (is_ground_id(id)) {
     // Terrain (TERRAIN_ID): the drop has landed on the ground.
     vaporize_on_ground(p_from, v, m_liquid, mcell, wet_amt);
     return;

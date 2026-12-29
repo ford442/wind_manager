@@ -45,7 +45,7 @@ function isPlainObject(v: unknown): v is Record<string, Json> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** The keys of `next` that differ from `prev`, as a patch {@link applyPatch} replays. */
 export function diffState(prevState: object, nextState: object, ignore: ReadonlySet<string> = new Set()): Patch | null {

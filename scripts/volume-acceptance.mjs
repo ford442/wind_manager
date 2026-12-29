@@ -237,14 +237,17 @@ try {
       const v = /** @type {Harness} */ (window.__wmVolume);
       return Math.round(s / (v.params.dt * v.params.substeps));
     }, PROBE_EVERY);
-    /** @type {Awaited<ReturnType<Harness['probe']>>[]} */
+    /** @typedef {Awaited<ReturnType<Harness['probe']>>} Probe */
+    /** @type {(Probe & { tree: NonNullable<Probe['tree']> })[]} */
     const series = [];
     const t0 = Date.now();
     let frames = 0;
     for (let t = PROBE_EVERY; t <= SECONDS + 1e-6; t += PROBE_EVERY) {
       await page.evaluate((/** @type {number} */ n) => /** @type {Harness} */ (window.__wmVolume).run(n), framesPer);
       frames += framesPer;
-      const p = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).probe());
+      const seen = await page.evaluate(() => /** @type {Harness} */ (window.__wmVolume).probe());
+      if (!seen.tree) throw new Error('the default scene has a hero tree');
+      const p = { ...seen, tree: seen.tree };
       series.push(p);
       console.log(`  t=${p.time.toFixed(1).padStart(5)}s front +x ${p.front.px.toFixed(2)} +z ${p.front.pz.toFixed(2)} -x ${p.front.mx.toFixed(2)} -z ${p.front.mz.toFixed(2)} m` +
         ` | u(2m) +x ${p.outflow2m.px.toFixed(2)} +z ${p.outflow2m.pz.toFixed(2)} | cool ${p.coolingAtSource.toFixed(2)} K` +

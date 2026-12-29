@@ -1,4 +1,5 @@
 import { cellSize, type Params } from './params';
+import { solidCount } from './solids';
 import { PHYSICS_EXT_LAYOUT, writePhysicsUniform } from '../physics/params';
 import { MAX_EMITTERS, type Emitter } from './emitters';
 import { DIST_CODE, truncationBounds } from '../physics/dropsize';
@@ -25,7 +26,8 @@ import type { UniformWriter } from './uniformWriter';
  * |     40 | relax          | f32  | `params.relax`                      |
  * |     44 | damp           | f32  | `params.damp`                       |
  * |     48 | emitter_count  | u32  | live entries in the emitter array   |
- * |  52–63 | _pad           |      |                                     |
+ * |     52 | solid_count    | u32  | objects of the scene (`solidCount`) |
+ * |  56–63 | _pad           |      |                                     |
  * |  64–95 | les_cs … _ext2 | f32  | `PHYSICS_EXT_LAYOUT` (`physicsCoefficients`) |
  */
 export const SIM_PARAMS_LAYOUT = {
@@ -42,6 +44,7 @@ export const SIM_PARAMS_LAYOUT = {
   relax: 40,
   damp: 44,
   emitterCount: 48,
+  solidCount: 52,
   ...PHYSICS_EXT_LAYOUT,
   BYTE_LENGTH: PHYSICS_EXT_LAYOUT.END,
 } as const;
@@ -134,6 +137,7 @@ export function packSimParams(
   w.u32(base + L.maxDroplets, params.maxDroplets);
   w.u32(base + L.seed, seed);
   w.u32(base + L.emitterCount, emitterCount);
+  w.u32(base + L.solidCount, solidCount(params));
 }
 
 export function packEmitterParams(w: UniformWriter, base: number, d: EmitterDispatch): void {

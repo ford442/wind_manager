@@ -1,5 +1,6 @@
 import { cellSize, type Params } from './sim/params';
 import { SOLID_WET_SLOTS } from './sim/fields';
+import { N_SOLID_FACES, solidCount } from './sim/solids';
 import { SIM_PARAMS_LAYOUT, packSimParams } from './sim/simParamsUniform';
 import { UniformWriter } from './sim/uniformWriter';
 import { readSoil, runSoilKernel, type SoilKernelCase, type SoilKernelResult, type SoilReadout } from './solver/soilKernel';
@@ -163,7 +164,8 @@ export function installSliceHarness(app: GpuApp<SliceGpu>, params: Params, hooks
         T: await read(f.T0, n * 4),
         q: await read(f.q0, n * 4),
         p: await read(f.p0, n * 4),
-        wet: await read(f.wet, (params.nx + SOLID_WET_SLOTS) * 4),
+        // The slots in use: ground columns, then two faces per object of the scene.
+        wet: await read(f.wet, (params.nx + solidCount(params) * N_SOLID_FACES) * 4),
         qDep: await read(f.qDep, params.nx * 4),
         emitted: await read(r.drops.counter, 4, 'u32'),
       };

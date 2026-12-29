@@ -1,0 +1,43 @@
+/* The scene editor: its controls and the outlines over the canvas (both pages). */
+
+.scene-editor {
+  margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border, #223042); border-radius: 8px;
+  display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+}
+.scene-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.scene-row[hidden], .scene-body[hidden], .scene-field[hidden], .scene-editor [hidden] { display: none; }
+.scene-body { display: flex; flex-direction: column; gap: 8px; }
+.scene-editor select { width: auto; max-width: 100%; margin: 0; }
+.scene-editor button:disabled { opacity: 0.5; cursor: default; }
+.scene-editor button[aria-pressed=true] {
+  background: var(--accent, #38bdf8); border-color: var(--accent, #38bdf8); color: #06202e;
+}
+.scene-field, .scene-editor label.scene-check { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.scene-field span { color: var(--muted, #7c8ea3); font-size: 11px; }
+.scene-field input[type=number] {
+  width: 6em; background: #0a1218; color: var(--text, #dbe4ee); border: 1px solid var(--border, #223042);
+  border-radius: 6px; padding: 4px 6px; font: 12px ui-monospace, monospace;
+}
+.scene-field input[type=range] { width: 110px; }
+.scene-parts { display: flex; flex-wrap: wrap; gap: 4px 12px; max-height: 9em; overflow: auto; border: 0; margin: 0; padding: 0; min-width: 0; }
+.scene-status { min-height: 1.4em; overflow-wrap: anywhere; line-height: 1.4; }
+.scene-status.bad { color: var(--bad, #f87171); }
+.scene-notes { margin: 0; padding-left: 16px; color: #fbbf24; line-height: 1.45; }
+.scene-notes:empty { display: none; }
+
+/* Outlines and handles. The pointer goes to the canvas underneath. */
+svg.scene-overlay {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; z-index: 2;
+}
+svg.scene-overlay[hidden] { display: none; }
+.scene-overlay .obj { fill: transparent; stroke: rgba(226, 232, 240, 0.6); stroke-width: 1; stroke-dasharray: 4 4; }
+.scene-overlay .obj.sel { stroke: var(--accent, #38bdf8); stroke-width: 2; stroke-dasharray: none; }
+.scene-overlay .obj.missing { stroke: var(--bad, #f87171); }
+.scene-overlay .handle { fill: #f8fafc; stroke: #06202e; stroke-width: 1.5; }
+.scene-overlay .brush { fill: rgba(56, 189, 248, 0.45); stroke: none; }
+.scene-overlay .stem { stroke: var(--accent, #38bdf8); stroke-width: 2; fill: none; }
+.canvas-wrap.dropping { outline: 3px dashed var(--accent, #38bdf8); outline-offset: -6px; }
+
+@media (pointer: coarse) {
+  .scene-editor button, .scene-editor select, .scene-field input { min-height: 36px; }
+}
