@@ -1,6 +1,7 @@
 import { createReadbackBuffer, readMappedBuffer } from '../gpu/readback';
 import type { VolumeFields } from './fields';
-import { heroTree, volumeSpacing, type VolumeParams } from './params';
+import { MAX_TREES } from './yardScene';
+import { volumeSpacing, type VolumeParams } from './params';
 import { windVector } from '../physics/wind';
 import { volProjectedDivergence } from './pressure';
 import { isGroundMask } from './terrain';
@@ -32,9 +33,9 @@ export interface VolumeProbe {
    * Hero tree, along the unit vector from the source to the tree: ground wind
    * (m/s, mean of the two lowest air rows) and wind 1 m above its base beside the trunk, and
    * crown sway (m). Positive = pushed away from the source (the outflow);
-   * negative = drawn toward it (entrainment).
+   * negative = drawn toward it (entrainment). Null in a scene without trees.
    */
-  tree: { ground: number; wind: number; sway: number };
+  tree: { ground: number; wind: number; sway: number } | null;
   /**
    * |u| inside solid cells (the terrain's included; `ground` of them), and the
    * largest velocity into a solid face from its fluid neighbour.
@@ -55,6 +56,9 @@ export const FRONT_SPEED = 0.15;
 /** Ground wetness that counts as wet in {@link VolumeProbe.spray}. */
 export const WET_MIN = 1e-3;
 
+/** The tree the probe watches: its foot (m) and its index in the renderer's tree table. */
+export interface ProbeTree { x: number; z: number; index: number }
+
 export interface ProbeBuffers {
   vel: GPUBuffer;
   t: GPUBuffer;
@@ -70,7 +74,7 @@ export function createProbeBuffers(device: GPUDevice, f: VolumeFields, maxDrople
     vel: createReadbackBuffer(device, f.n * 16),
     t: createReadbackBuffer(device, f.n * 4),
     solid: createReadbackBuffer(device, f.n * 4),
-    state: createReadbackBuffer(device, 5 * 4 * 4),
+    state: createReadbackBuffer(device, MAX_TREES * 4 * 4),
     drops: createReadbackBuffer(device, maxDroplets * 32),
     wet: createReadbackBuffer(device, f.grid.nx * f.grid.nz * 4),
   };
@@ -79,12 +83,13 @@ export function createProbeBuffers(device: GPUDevice, f: VolumeFields, maxDrople
 
 export async function probeVolume(
   device: GPUDevice, bufs: ProbeBuffers, f: VolumeFields, treeState: GPUBuffer, p: VolumeParams, time: number,
+  hero: ProbeTree | null,
 ): Promise<VolumeProbe> {
   const enc = device.createCommandEncoder({ label: 'vol probe' });
   enc.copyBufferToBuffer(f.vel0, 0, bufs.vel, 0, f.n * 16);
   enc.copyBufferToBuffer(f.T0, 0, bufs.t, 0, f.n * 4);
   enc.copyBufferToBuffer(f.solid, 0, bufs.solid, 0, f.n * 4);
-  enc.copyBufferToBuffer(treeState, 0, bufs.state, 0, 5 * 16);
+  enc.copyBufferToBuffer(treeState, 0, bufs.state, 0, MAX_TREES * 16);
   enc.copyBufferToBuffer(f.drops, 0, bufs.drops, 0, p.maxDroplets * 32);
   enc.copyBufferToBuffer(f.wet, 0, bufs.wet, 0, f.grid.nx * f.grid.nz * 4);
   device.queue.submit([enc.finish()]);
@@ -97,12 +102,12 @@ export async function probeVolume(
     readMappedBuffer(bufs.drops, (m) => new Float32Array(m.slice(0))),
     readMappedBuffer(bufs.wet, (m) => new Float32Array(m.slice(0))),
   ]);
-  return analyse(vel, T, solid, state, drops, wet, f, p, time);
+  return analyse(vel, T, solid, state, drops, wet, f, p, time, hero);
 }
 
 export function analyse(
   vel: Float32Array, T: Float32Array, solid: Uint32Array, state: Float32Array, drops: Float32Array,
-  wet: Float32Array, f: VolumeFields, p: VolumeParams, time: number,
+  wet: Float32Array, f: VolumeFields, p: VolumeParams, time: number, hero: ProbeTree | null,
 ): VolumeProbe {
   const { nx, ny, nz } = f.grid;
   const h = volumeSpacing(p);
@@ -161,27 +166,35 @@ export function analyse(
     cooling = Math.max(cooling, p.tAmb - T[idx(i, gr(i, k), k)]!);
   }
 
-  const tree = heroTree();
-  const tk = Math.min(nz - 1, Math.floor(tree.z / h[2]));
-  const tc = Math.min(nx - 1, Math.floor(tree.x / h[0]));
-  // Upstream of the trunk (−x, toward the default hose), two cells clear of
-  // the bark: the cell touching it has its wall-normal velocity clamped.
-  // `row(i)` is the row looked at in column i.
-  const besideTrunk = (row: (i: number) => number) => {
-    let i = tc;
-    while (i > 0 && isSolid(i, row(i), tk)) i--;
-    return Math.max(0, i - 1);
-  };
-  const tj = Math.min(ny - 1, gr(tc, tk) + Math.floor(1 / h[1]));
-  const ti = besideTrunk(() => tj);
-  const twx = vel[idx(ti, tj, tk) * 4]!;
-  const twz = vel[idx(ti, tj, tk) * 4 + 2]!;
-  const gi = besideTrunk((i) => gr(i, tk));
-  const hs = tree.index * 4;
-  const rx = tree.x - (src?.x ?? tree.x - 1);
-  const rz = tree.z - (src?.z ?? tree.z);
-  const rl = Math.hypot(rx, rz) || 1;
-  const radial = (x: number, z: number) => (x * rx + z * rz) / rl;
+  /** The hero tree's wind and sway, outward from the source. */
+  function watch(tree: ProbeTree): NonNullable<VolumeProbe['tree']> {
+    // A tree of an imported model may stand outside the yard.
+    const tk = Math.max(0, Math.min(nz - 1, Math.floor(tree.z / h[2])));
+    const tc = Math.max(0, Math.min(nx - 1, Math.floor(tree.x / h[0])));
+    // Upstream of the trunk (−x, toward the default hose), two cells clear of
+    // the bark: the cell touching it has its wall-normal velocity clamped.
+    // `row(i)` is the row looked at in column i.
+    const besideTrunk = (row: (i: number) => number) => {
+      let i = tc;
+      while (i > 0 && isSolid(i, row(i), tk)) i--;
+      return Math.max(0, i - 1);
+    };
+    const tj = Math.min(ny - 1, gr(tc, tk) + Math.floor(1 / h[1]));
+    const ti = besideTrunk(() => tj);
+    const twx = vel[idx(ti, tj, tk) * 4]!;
+    const twz = vel[idx(ti, tj, tk) * 4 + 2]!;
+    const gi = besideTrunk((i) => gr(i, tk));
+    const hs = tree.index * 4;
+    const rx = tree.x - (src?.x ?? tree.x - 1);
+    const rz = tree.z - (src?.z ?? tree.z);
+    const rl = Math.hypot(rx, rz) || 1;
+    const radial = (x: number, z: number) => (x * rx + z * rz) / rl;
+    return {
+      ground: radial(ground(gi, tk, 0), ground(gi, tk, 2)),
+      wind: radial(twx, twz),
+      sway: radial(state[hs + 2]!, state[hs + 3]!),
+    };
+  }
 
   let cells = 0, groundCells = 0, maxInside = 0, maxIntoFace = 0;
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
@@ -228,11 +241,7 @@ export function analyse(
     front: { px: front(1, 0), mx: front(-1, 0), pz: front(0, 1), mz: front(0, -1) },
     outflow2m: { px: at(2, 1, 0), pz: at(2, 0, 1) },
     coolingAtSource: cooling,
-    tree: {
-      ground: radial(ground(gi, tk, 0), ground(gi, tk, 2)),
-      wind: radial(twx, twz),
-      sway: radial(state[hs + 2]!, state[hs + 3]!),
-    },
+    tree: hero && watch(hero),
     solid: { cells, ground: groundCells, maxInside, maxIntoFace },
     liveDrops,
     spray: { inSolid, wetColumns, wetReach },

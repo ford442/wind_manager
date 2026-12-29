@@ -10,6 +10,7 @@
   <title>wind_manager — evaporative downdraft (coupled air ⇄ droplet ⇄ thermal)</title>
   <link rel="stylesheet" href="/src/styles/slice.css">
   <link rel="stylesheet" href="/src/styles/scale.css">
+  <link rel="stylesheet" href="/src/styles/scene.css">
 </head>
 <body>
   <div class="wrap">
@@ -66,6 +67,7 @@
           <button id="read-toggle" type="button" aria-pressed="false" title="Pin a point and read the values there: tap or drag on the slice, or use the arrow keys">Read values</button>
           <div id="readout" class="readout"></div>
         </div>
+        <section id="scene-editor" aria-label="Scene editor"></section>
         <div class="canvas-toolbar">
           <div class="toggle-row" title="Composite painterly sky, grass, trees from the art playground on top of physics overlays">
             <input type="checkbox" id="stylized-view" checked>
@@ -77,6 +79,7 @@
           <strong>Wide yard (32 m):</strong> click for water spray, Shift+click for <strong>air stream</strong>.
           <span class="hint-touch">On touch: <strong>double-tap</strong> empty canvas for air stream.</span>
           Drag emitters to move; drag the ring or handle to aim.
+          <strong>Edit scene</strong> to move the houses, build walls or load an example.
           Load the <strong>100 ft tree shake</strong> preset and watch flow tracers ride the floor outflow.
           <span id="canvas-keys"><strong>Keyboard:</strong> Tab to the canvas, then arrows move the selected emitter
           (Shift: faster), <kbd>[</kbd> <kbd>]</kbd> tilt it, <kbd>N</kbd> / <kbd>P</kbd> select the next / previous,
@@ -157,6 +160,7 @@
               <li class="hint-touch"><strong>Double-tap</strong> (touch) — air stream on empty canvas</li>
               <li><strong>Drag emitter</strong> — move; drag ring/handle — aim</li>
               <li><strong>Space / Burst</strong> — short high-rate spray on selected emitter (or all)</li>
+              <li><strong>Edit scene</strong> — drag, resize, add and delete houses, walls, fences, trees and blocks; paint walls with the brush</li>
               <li><strong>Share → Copy link</strong> — bookmark exact setup</li>
             </ul>
 
@@ -254,9 +258,9 @@
 
         <div class="section">
           <div class="label">Obstacles</div>
-          <div class="toggle-row" title="Houses and tree trunks are solid: wind goes around and over them, spray wets their walls. OFF = visual overlays only.">
-            <input type="checkbox" id="solid-toggle" checked title="Toggle solid houses and trunks">
-            <span id="solid-state">Solid — houses and trunks block wind and catch spray</span>
+          <div class="toggle-row" title="Houses, walls and tree trunks are solid: wind goes around and over them, spray wets their walls. OFF = visual overlays only. Change them with “Edit scene” under the canvas.">
+            <input type="checkbox" id="solid-toggle" checked title="Toggle solid objects">
+            <span id="solid-state">Solid — houses, walls and trunks block wind and catch spray</span>
           </div>
         </div>
 

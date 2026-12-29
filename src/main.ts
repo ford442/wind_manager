@@ -21,6 +21,7 @@ import { bindLoopControls } from './gpu/loopControls';
 import { bindGpuStatusPanel } from './gpu/statusPanel';
 import { installSliceHarness } from './sliceHarness';
 import { setupSliceExports } from './slice/exports';
+import { setupSliceEditor } from './slice/editor';
 import { setupSliceReadout } from './slice/readout';
 import { setupSliceScales } from './slice/scale';
 import { createFrames } from './slice/frames';
@@ -43,6 +44,7 @@ import { $, $button, $canvas, $select, findById, setText, setTextClass } from '.
  * - frames: what a simulation frame and a displayed frame do
  * - replay: replay links
  * - panel: the measure & compare panel
+ * - editor: the scene editor (src/scene, shared with the yard)
  * - exports: CSV / PNG / WebM / VTK
  *
  * A run is a function of its seed, its settings and the simulation frames at
@@ -178,6 +180,7 @@ function main(): void {
     syncEmitterPanelUI(params);
     syncBurstUI(params);
     syncSliceExtrasUI();
+    editor.sync();
     panel.syncSeed();
     panel.renderMarkers();
   }
@@ -190,7 +193,10 @@ function main(): void {
     replay,
     hooks: {
       syncAllUI,
-      renderMarkers: () => panel.renderMarkers(),
+      renderMarkers: () => {
+        panel.renderMarkers();
+        editor.sync();
+      },
       refreshTool: () => panel.refresh(),
       bindSamples: (r) => bindScenarios(r),
       notifyShare: () => share.notifyChange(),
@@ -217,6 +223,7 @@ function main(): void {
   const share = setupShare(params, {
     onApply: (result: ApplyStateResult) => scenarios.applySimulationChanges(result),
     loadedFromHash,
+    hashNotes: (hashState && 'state' in hashState && hashState.notes) || [],
     hashError,
     keepHash: replay.playing,
     scales: { settings: session.scales, load: scales.load },
@@ -256,8 +263,15 @@ function main(): void {
     canvases, wraps, panel: $('readout'), toggle: $button('read-toggle'),
   });
   for (const c of [canvases.A, canvases.B]) {
-    setupEmitterInteraction(c, params, emittersChanged, () => readout.active);
+    setupEmitterInteraction(c, params, emittersChanged, () => readout.active || editor.active);
   }
+  const editor = setupSliceEditor(session, {
+    canvases, wraps, host: $('scene-editor'),
+    onActive: (on) => { if (on) readout.exit(); },
+    changed: () => share.notifyChange(),
+  });
+  // One mode at a time on the canvas (capture: before the readout's own listener).
+  $button('read-toggle').addEventListener('click', () => editor.exit(), { capture: true });
   // Pause / resume applies to both scenarios.
   $button('pause').addEventListener('click', () => {
     session.stash.paused = params.paused;
@@ -273,6 +287,10 @@ function main(): void {
       if (session.compare && id !== session.editing) scenarios.setEditing(id);
     });
     canvases[id].addEventListener('keydown', (e) => {
+      if (editor.active) {
+        if (editor.key(e)) e.preventDefault();
+        return;
+      }
       const msg = emitterKey(params, e);
       if (msg === null) return;
       e.preventDefault();

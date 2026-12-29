@@ -6,9 +6,11 @@ import {
   MAX_EMITTERS, VOLUME_PRESETS, airEmitter, defaultVolumeParams, waterEmitter, type VolumeParams,
 } from '../../src/volume/params';
 import {
-  MAX_YARD_JSON, YARD_HASH_PREFIX, applyCameraPose, applyYardState, cameraPose, decodeYardHash, encodeYardHash,
+  MAX_YARD_FILE, MAX_YARD_JSON, YARD_HASH_PREFIX, applyCameraPose, applyYardState, cameraPose, decodeYardHash, encodeYardHash,
   importYardJson, parseYardState, replayAdjustments, serializeYard, yardJson, type SavedYard,
 } from '../../src/volume/state';
+import { EXAMPLE_SCENES } from '../../src/scene/defaults';
+import { normalizeObject, type ModelObject } from '../../src/scene/objects';
 import { applyVolumeTier } from '../../src/volume/tiers';
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -122,6 +124,62 @@ describe('yard state round trip', () => {
     applyYardState(p, { ...saved, emitters: [saved.emitters[1]!] });
     expect(p.emitters).toEqual([before[1]]);
     expect(p.emitters[0]).toBe(before[1]);
+  });
+});
+
+describe('the scene in a yard state', () => {
+  const model: ModelObject = {
+    kind: 'model', x: 10, z: 6, yaw: 45, model: '1z-0123456789abcdef', name: 'shed.glb', scale: 0.25, size: [4, 2, 3], solid: [0, 2],
+  };
+
+  it('is restored exactly through a link and through JSON', () => {
+    for (const scene of [null, [], [model].map(normalizeObject), ...EXAMPLE_SCENES.map((s) => s.yard.map(normalizeObject))]) {
+      const p = defaultVolumeParams();
+      p.scene = scene;
+      const saved = serializeYard(p, new YardCamera());
+      for (const parsed of [decodeYardHash(encodeYardHash(saved)), importYardJson(yardJson(saved, true))]) {
+        if ('error' in parsed) throw new Error(parsed.error);
+        expect(parsed.adjusted).toEqual([]);
+        const q = defaultVolumeParams();
+        q.scene = [normalizeObject(model)];
+        applyYardState(q, parsed.state);
+        expect(q.scene).toEqual(scene);
+      }
+    }
+  });
+
+  it('is the default scene in a link from before there were scenes', () => {
+    const { scene: _scene, ...old } = serializeYard(defaultVolumeParams(), new YardCamera());
+    const { state, adjusted } = ok(clone(old));
+    expect(adjusted).toEqual([]);
+    expect(state.scene).toBeNull();
+    const p = defaultVolumeParams();
+    p.scene = [];
+    applyYardState(p, state);
+    expect(p.scene).toBeNull();
+  });
+
+  it('keeps the list a page already has when it is the same scene, so nothing is rebuilt', () => {
+    const p = defaultVolumeParams();
+    p.scene = EXAMPLE_SCENES[1]!.yard.map(normalizeObject);
+    const list = p.scene;
+    applyYardState(p, ok(clone(serializeYard(p, new YardCamera()))).state);
+    expect(p.scene).toBe(list);
+  });
+
+  it('says what was dropped, and passes a file\'s models on unread', () => {
+    const { state, adjusted } = ok({ app: 'yard', v: 1, scene: [{ kind: 'castle' }, model], models: [{ id: 'x' }] });
+    expect(state.scene).toEqual([normalizeObject(model)]);
+    expect(adjusted).toEqual(['1 scene object(s) could not be read and were left out']);
+    expect(state.models).toEqual([{ id: 'x' }]);
+    // Never in what the page makes itself.
+    expect(serializeYard(defaultVolumeParams(), new YardCamera())).not.toHaveProperty('models');
+  });
+
+  it('has room in a file, not in a link, for models', () => {
+    const big = `{"app":"yard","v":1,"seed":7,"pad":"${'x'.repeat(MAX_YARD_JSON)}"}`;
+    expect(importYardJson(big)).toHaveProperty('error');
+    expect(importYardJson(big, MAX_YARD_FILE)).toMatchObject({ state: { seed: 7 } });
   });
 });
 

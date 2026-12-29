@@ -30,10 +30,11 @@ const QDEP_DECAY    : f32 = 0.06;
 const QDEP_INTEG    : f32 = 3.2;
 
 // Solid obstacles (src/sim/solids.ts). The mask holds 0 for fluid and
-// `id + 1` inside solid `id`; houses first, then tree trunks. Wall wetness
-// lives after the `nx` ground columns of `wet`: slot `nx + id * 2 + face`,
-// face 0 = left wall, 1 = right wall.
-const N_SOLIDS      : u32 = 8u;
+// `id + 1` inside solid `id`, the object's index in the scene. MAX_SOLIDS is the
+// room there is; how many ids are in use is a uniform (`solid_count`). Wall
+// wetness lives after the `nx` ground columns of `wet`: slot
+// `nx + id * 2 + face`, face 0 = left wall, 1 = right wall.
+const MAX_SOLIDS    : u32 = 64u;
 const N_SOLID_FACES : u32 = 2u;
 // Share of an impacting drop's along-wall velocity shed into the air (the
 // wall counterpart of GROUND_SPLASH), and of wall water that runs down to wet
@@ -42,7 +43,7 @@ const WALL_SPLASH : f32 = 0.3;
 const WALL_DRAIN  : f32 = 0.35;
 // Slice terrain (src/sim/terrain.ts): ground cells carry the mask value
 // TERRAIN_ID + 1. A drop that strikes terrain lands on the ground.
-const TERRAIN_ID : u32 = 8u;
+const TERRAIN_ID : u32 = MAX_SOLIDS;
 
 // --- Extended physics (docs/physics.md "Extended physics"; CPU twins in src/physics/,
 // mirrored by src/physics/constants.ts and ref/wind_ref.hpp) ------------------

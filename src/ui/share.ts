@@ -19,6 +19,10 @@ export interface ShareCodec {
   fileName: string;
   /** The current configuration as indented JSON. */
   json: () => string;
+  /** What an exported file holds, when that is more than {@link json} (imported models). */
+  file?: () => { text: string; note: string };
+  /** Largest file (bytes) to read at all. */
+  maxFile: number;
   /** A link that restores it. */
   link: () => string;
   /** After a link was made (the address bar). */
@@ -26,6 +30,9 @@ export interface ShareCodec {
   /** Apply JSON text from the text area or a file. */
   load: (text: string) => { error: string } | { message: string };
 }
+
+/** Longest file text the text area shows as it is. */
+const MAX_SHOWN = 512 * 1024;
 
 export function showShareStatus(msg: string, isError = false): void {
   const el = $('share-status');
@@ -90,17 +97,19 @@ export function bindShareControls(codec: ShareCodec): void {
   const fileBtn = $button('share-file-btn');
   const fileInput = $input('share-file');
 
-  function load(text: string): void {
+  function load(text: string): boolean {
     const result = codec.load(text);
     if ('error' in result) showShareStatus(result.error, true);
     else showShareStatus(result.message);
+    return !('error' in result);
   }
 
   exportBtn.addEventListener('click', () => {
     const json = codec.json();
+    const file = codec.file?.();
     textarea.value = json;
-    downloadJson(json, codec.fileName);
-    showShareStatus('Exported JSON — also shown in the text area.');
+    downloadJson(file?.text ?? json, codec.fileName);
+    showShareStatus(`Exported JSON — also shown in the text area.${file?.note ? ` ${file.note}` : ''}`);
   });
 
   const copyFailed = (e: unknown): void => {
@@ -127,18 +136,25 @@ export function bindShareControls(codec: ShareCodec): void {
     codec.linked(url);
   }, copyFailed));
 
-  importBtn.addEventListener('click', () => load(textarea.value.trim()));
+  importBtn.addEventListener('click', () => { load(textarea.value.trim()); });
 
   fileBtn.addEventListener('click', () => fileInput.click());
 
   fileInput.addEventListener('change', () => {
     const file = fileInput.files?.[0];
     if (!file) return;
+    if (file.size > codec.maxFile) {
+      showShareStatus(`${file.name} is ${(file.size / 2 ** 20).toFixed(1)} MB: too large for a configuration file.`, true);
+      fileInput.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result ?? '');
-      textarea.value = text;
-      load(text.trim());
+      const loaded = load(text.trim());
+      // A file may hold whole models: the text area shows the configuration alone.
+      if (text.length <= MAX_SHOWN) textarea.value = text;
+      else textarea.value = loaded ? codec.json() : '';
     };
     reader.onerror = () => {
       showShareStatus('Failed to read file', true);
@@ -154,12 +170,15 @@ export function setupShare(
   {
     onApply,
     loadedFromHash = false,
+    hashNotes = [],
     hashError = null,
     keepHash = false,
     scales,
   }: {
     onApply: (result: ApplyStateResult) => void;
     loadedFromHash?: boolean;
+    /** What the loaded link lost on the way in. */
+    hashNotes?: readonly string[];
     hashError?: string | null;
     /** Leave the loaded hash in the address bar until the first edit (a replay link stays reloadable). */
     keepHash?: boolean;
@@ -183,6 +202,7 @@ export function setupShare(
 
   bindShareControls({
     fileName: 'wind_manager-config.json',
+    maxFile: 4 * 1024 * 1024,
     json: () => exportStateJson(params, true, scales.settings),
     link: () => shareableUrl(params, scales.settings),
     linked: () => pushStateToUrl(params, true, scales.settings),
@@ -194,7 +214,7 @@ export function setupShare(
       syncAll();
       onApply(result);
       pushStateToUrl(params, true, scales.settings);
-      return { message: formatApplyResult(result) };
+      return { message: [formatApplyResult(result), ...(parsed.notes ?? []).map((n) => `⚠ ${n}`)].join(' ') };
     },
   });
 
@@ -203,7 +223,7 @@ export function setupShare(
 
   if (!keepHash) pushStateToUrl(params, true, scales.settings);
   if (hashError) showShareStatus(hashError, true);
-  else if (loadedFromHash) showShareStatus('Loaded experiment from URL hash.');
+  else if (loadedFromHash) showShareStatus(['Loaded experiment from URL hash.', ...hashNotes.map((n) => `⚠ ${n}`)].join(' '));
 
   return { notifyChange };
 }

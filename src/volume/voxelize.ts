@@ -6,7 +6,7 @@
  * and by `check:volume`, which compares the two masks cell by cell.
  *
  * Mask value: 0 fluid, `id + 1` inside collider `id` (the larger id wins where
- * colliders overlap). Two modes, set per object in the asset:
+ * colliders overlap). Two modes, set per object:
  *
  * - **volume**: closed (watertight) meshes, e.g. a house. A cell is solid when
  *   its centre is inside the mesh: for each (i, k) column a ray along +y counts
@@ -16,6 +16,14 @@
  * - **surface**: thin shells, e.g. a fence board. A cell is solid when the
  *   triangle touches the cell's box (separating-axis test), so a board thinner
  *   than a cell still blocks one layer of cells.
+ *
+ * Both twins read the same integer triangles: vertices are snapped once, on
+ * the CPU, to a lattice of {@link SUB} steps per cell ({@link latticeColliders}).
+ * Cell centres and faces are lattice points, so every inside / above / touches
+ * decision is a sign of an integer expression: exact on the CPU (well inside
+ * 2^53) and on the GPU (i32, with 64-bit products in two words). No GPU's
+ * rounding, fused multiply-add or division can move a cell, whatever the mesh
+ * or its rotation. A snapped vertex moves by at most 1/128 of a cell.
  *
  * Cells within {@link EDGE_CLEAR} cells of the open sides, and the top
  * `EDGE_CLEAR + 1` rows, stay fluid: the open-boundary conditions
@@ -35,6 +43,8 @@ export interface ColliderObject {
   mode: SolidMode;
   /** World-space triangles, 9 floats (three xyz vertices) each. */
   triangles: Float32Array;
+  /** The scene object this collider belongs to (src/scene/objects.ts), if any. */
+  owner?: number | undefined;
 }
 
 export interface GridDims {
@@ -62,67 +72,170 @@ export function voxelizable(g: GridDims, i: number, j: number, k: number): boole
   return i >= EDGE_CLEAR && i < g.nx - EDGE_CLEAR && k >= EDGE_CLEAR && k < g.nz - EDGE_CLEAR && j < g.ny - EDGE_CLEAR - 1;
 }
 
+// --- The integer lattice --------------------------------------------------------------
+
+/** Lattice steps per cell (even: cell centres are lattice points). `SUB` in voxelize.wgsl. */
+export const SUB = 64;
+/**
+ * Longest side (m) of a triangle's bounding box. It keeps the 32-bit products
+ * of voxelize.wgsl in range on every grid (at most 8 cells per metre).
+ */
+export const MAX_TRIANGLE_SPAN = 64;
+/** Triangle × column (volume) and cell (surface) tests one run may cost before it is refused. */
+export const MAX_VOXEL_WORK = 400_000_000;
+
+/** Colliders as lattice triangles for one grid: what both voxelizers read. */
+export interface LatticeColliders {
+  /** Three `vec4i` per triangle: xyz in 1/{@link SUB} cells, w = collider index. Volume triangles first. */
+  vertices: Int32Array<ArrayBuffer>;
+  /** One `vec4u` per collider: first triangle, triangle count, mode (0 volume, 1 surface), 0. */
+  objects: Uint32Array<ArrayBuffer>;
+  triangles: number;
+  /** Triangles of `volume` colliders: the first this many. */
+  volumeTriangles: number;
+}
+
+/**
+ * Snap `objects` to the lattice of grid `g`, dropping the triangles that
+ * cannot mark a cell: a volume's vertical faces and those that lie between the
+ * column centres (most of a finely modelled import), a surface's outside the
+ * grid. Throws on a triangle too large or not finite, and when the rest would
+ * take the GPU too long.
+ */
+export function latticeColliders(
+  objects: readonly ColliderObject[], g: GridDims, h: readonly [number, number, number],
+): LatticeColliders {
+  const n = [g.nx, g.ny, g.nz] as const;
+  const kept = [0, 1].map(() => [] as { id: number; v: Int32Array }[]);
+  const table = new Uint32Array(Math.max(1, objects.length) * 4);
+  let surfaceWork = 0;
+  // Lattice points that are centres within [lo, hi] along axis a.
+  const holdsCentre = (lo: number, hi: number, a: 0 | 2) => {
+    const first = Math.max(0, Math.ceil((lo - SUB / 2) / SUB));
+    return first < n[a] && first * SUB + SUB / 2 <= hi;
+  };
+  objects.forEach((obj, id) => {
+    const surface = obj.mode === 'surface';
+    const list = kept[surface ? 1 : 0]!;
+    const before = list.length;
+    for (let o = 0; o + 9 <= obj.triangles.length; o += 9) {
+      const v = new Int32Array(9);
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (let c = 0; c < 9; c++) {
+        const a = c % 3;
+        const x = obj.triangles[o + c]!;
+        const q = Math.round((x / h[a]!) * SUB);
+        if (!(Math.abs(q) < 2 ** 30)) throw new Error(`voxelize: ${obj.name} has a vertex far outside the yard`);
+        v[c] = q;
+        lo[a] = Math.min(lo[a]!, q);
+        hi[a] = Math.max(hi[a]!, q);
+      }
+      for (let a = 0; a < 3; a++) {
+        if ((hi[a]! - lo[a]!) * h[a]! > MAX_TRIANGLE_SPAN * SUB) {
+          throw new Error(`voxelize: ${obj.name} has a triangle longer than ${MAX_TRIANGLE_SPAN} m`);
+        }
+      }
+      if (surface) {
+        const cells = [0, 1, 2].map((a) =>
+          Math.min(n[a]! - 1, Math.floor(hi[a]! / SUB)) - Math.max(0, Math.floor(lo[a]! / SUB)) + 1);
+        if (cells.some((c) => c <= 0)) continue;
+        surfaceWork += cells[0]! * cells[1]! * cells[2]!;
+      } else {
+        if (!holdsCentre(lo[0]!, hi[0]!, 0) || !holdsCentre(lo[2]!, hi[2]!, 2)) continue;
+        if (doubleArea(v, 0) === 0) continue;
+      }
+      list.push({ id, v });
+    }
+    table.set([before, list.length - before, surface ? 1 : 0, 0], id * 4);
+  });
+  const [volumes, surfaces] = kept as [typeof kept[0], typeof kept[0]];
+  const work = volumes.length * g.nx * g.nz + surfaceWork;
+  if (work > MAX_VOXEL_WORK) {
+    throw new Error(`voxelize: the solid parts are too detailed (${volumes.length + surfaces.length} triangles)`);
+  }
+  // Surface triangles follow the volume ones.
+  for (let id = 0; id < objects.length; id++) if (table[id * 4 + 2] === 1) table[id * 4]! += volumes.length;
+  const triangles = volumes.length + surfaces.length;
+  const vertices = new Int32Array(Math.max(1, triangles) * 12);
+  [...volumes, ...surfaces].forEach(({ id, v }, t) => {
+    for (let k = 0; k < 3; k++) {
+      const o = (t * 3 + k) * 4;
+      vertices[o] = v[k * 3]!;
+      vertices[o + 1] = v[k * 3 + 1]!;
+      vertices[o + 2] = v[k * 3 + 2]!;
+      vertices[o + 3] = id;
+    }
+  });
+  return { vertices, objects: table, triangles, volumeTriangles: volumes.length };
+}
+
+/** Twice the signed area of a triangle seen along y (9 lattice coordinates from `o`). */
+function doubleArea(v: ArrayLike<number>, o: number): number {
+  return (v[o + 3]! - v[o]!) * (v[o + 8]! - v[o + 2]!) - (v[o + 5]! - v[o + 2]!) * (v[o + 6]! - v[o]!);
+}
+
 /** Edge u→v owns points exactly on it (one of an edge and its reverse does). */
 function ownsEdge(dx: number, dz: number): boolean {
   return dz < 0 || (dz === 0 && dx > 0);
 }
 
 /**
- * Height where the vertical line through (px, pz) crosses triangle `t` of
- * `tris`, or null if it misses (or the triangle is vertical).
+ * The first row whose centre is above triangle `v` (9 lattice coordinates)
+ * where the vertical line through lattice point (px, pz) crosses it, in
+ * [0, ny]; null if the line misses it. A centre on the triangle is not above it.
  */
-export function columnCrossing(tris: Float32Array, t: number, px: number, pz: number): number | null {
-  const o = t * 9;
-  let ax = tris[o]!, ay = tris[o + 1]!, az = tris[o + 2]!;
-  let bx = tris[o + 3]!, by = tris[o + 4]!, bz = tris[o + 5]!;
-  let cx = tris[o + 6]!, cy = tris[o + 7]!, cz = tris[o + 8]!;
-  const area = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
-  if (Math.abs(area) < 1e-12) return null;
-  if (area < 0) {
-    [bx, by, bz, cx, cy, cz] = [cx, cy, cz, bx, by, bz];
-  }
-  const edge = (ux: number, uz: number, vx: number, vz: number) => (vx - ux) * (pz - uz) - (vz - uz) * (px - ux);
+export function crossingRow(v: ArrayLike<number>, px: number, pz: number, ny: number): number | null {
+  const [ax, ay, az] = [v[0]!, v[1]!, v[2]!];
+  let [bx, by, bz, cx, cy, cz] = [v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8]!];
+  const area = doubleArea(v, 0);
+  if (area === 0) return null;
+  if (area < 0) [bx, by, bz, cx, cy, cz] = [cx, cy, cz, bx, by, bz];
+  const edge = (ux: number, uz: number, wx: number, wz: number) => (wx - ux) * (pz - uz) - (wz - uz) * (px - ux);
   const w0 = edge(bx, bz, cx, cz);
   const w1 = edge(cx, cz, ax, az);
   const w2 = edge(ax, az, bx, bz);
   const inside = (w: number, dx: number, dz: number) => w > 0 || (w === 0 && ownsEdge(dx, dz));
   if (!inside(w0, cx - bx, cz - bz) || !inside(w1, ax - cx, az - cz) || !inside(w2, bx - ax, bz - az)) return null;
-  return (w0 * ay + w1 * by + w2 * cy) / (w0 + w1 + w2);
+  // Height (weighted mean) above the lowest vertex, as a fraction rise / |area|.
+  const y0 = Math.min(ay, by, cy);
+  const rise = w0 * (ay - y0) + w1 * (by - y0) + w2 * (cy - y0);
+  const above = (j: number) => (j * SUB + SUB / 2 - y0) * Math.abs(area) > rise;
+  let j = Math.max(0, Math.min(ny, Math.floor((y0 + rise / Math.abs(area)) / SUB)));
+  while (j > 0 && above(j - 1)) j--;
+  while (j < ny && !above(j)) j++;
+  return j;
 }
 
-/** Separating-axis triangle / box overlap (touching counts as overlap). */
-export function triangleTouchesBox(
-  tris: Float32Array, t: number, center: readonly [number, number, number], half: readonly [number, number, number],
-): boolean {
-  const o = t * 9;
-  const at = (k: number): [number, number, number] =>
-    [tris[o + k * 3]! - center[0], tris[o + k * 3 + 1]! - center[1], tris[o + k * 3 + 2]! - center[2]];
-  const v0 = at(0), v1 = at(1), v2 = at(2);
-  const e = [
-    [v1[0]! - v0[0]!, v1[1]! - v0[1]!, v1[2]! - v0[2]!],
-    [v2[0]! - v1[0]!, v2[1]! - v1[1]!, v2[2]! - v1[2]!],
-    [v0[0]! - v2[0]!, v0[1]! - v2[1]!, v0[2]! - v2[2]!],
-  ] as const;
-  const dot = (a: readonly number[], b: readonly number[]) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
-  const separated = (L: readonly number[]): boolean => {
-    const p0 = dot(L, v0), p1 = dot(L, v1), p2 = dot(L, v2);
-    const r = half[0] * Math.abs(L[0]!) + half[1] * Math.abs(L[1]!) + half[2] * Math.abs(L[2]!);
-    return Math.min(p0, p1, p2) > r || Math.max(p0, p1, p2) < -r;
-  };
-  // Box face normals.
-  for (let a = 0; a < 3; a++) {
-    if (Math.min(v0[a]!, v1[a]!, v2[a]!) > half[a]! || Math.max(v0[a]!, v1[a]!, v2[a]!) < -half[a]!) return false;
+/**
+ * Separating-axis overlap of triangle `v` (9 lattice coordinates) and cell
+ * (i, j, k); touching counts as overlap.
+ */
+export function triangleTouchesCell(v: ArrayLike<number>, i: number, j: number, k: number): boolean {
+  const R = SUB / 2;
+  const c = [i * SUB + R, j * SUB + R, k * SUB + R] as const;
+  const p = [0, 1, 2].map((q) => [v[q * 3]! - c[0], v[q * 3 + 1]! - c[1], v[q * 3 + 2]! - c[2]] as const);
+  const [v0, v1, v2] = p as [typeof p[0], typeof p[0], typeof p[0]];
+  for (const a of [0, 1, 2] as const) {
+    if (Math.min(v0[a], v1[a], v2[a]) > R || Math.max(v0[a], v1[a], v2[a]) < -R) return false;
   }
-  // Triangle plane.
-  const n = [
-    e[0][1] * e[1][2] - e[0][2] * e[1][1],
-    e[0][2] * e[1][0] - e[0][0] * e[1][2],
-    e[0][0] * e[1][1] - e[0][1] * e[1][0],
-  ];
-  if (separated(n)) return false;
-  // Edge × box axis.
-  for (const ed of e) {
-    if (separated([0, -ed[2], ed[1]]) || separated([ed[2], 0, -ed[0]]) || separated([-ed[1], ed[0], 0])) return false;
+  const sub = (a: typeof v0, b: typeof v0) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]] as const;
+  const [e0, e1, e2] = [sub(v1, v0), sub(v2, v1), sub(v0, v2)];
+  // Triangle plane: all three vertices are the same distance along its normal.
+  const nx = e0[1] * e1[2] - e0[2] * e1[1];
+  const ny = e0[2] * e1[0] - e0[0] * e1[2];
+  const nz = e0[0] * e1[1] - e0[1] * e1[0];
+  if (Math.abs(nx * v0[0] + ny * v0[1] + nz * v0[2]) > R * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz))) return false;
+  // Edge × box axis: the axis (la, lb) in the plane of coordinates (a, b).
+  const separated = (la: number, lb: number, a: 0 | 1 | 2, b: 0 | 1 | 2): boolean => {
+    const q0 = la * v0[a] + lb * v0[b];
+    const q1 = la * v1[a] + lb * v1[b];
+    const q2 = la * v2[a] + lb * v2[b];
+    const r = R * (Math.abs(la) + Math.abs(lb));
+    return Math.min(q0, q1, q2) > r || Math.max(q0, q1, q2) < -r;
+  };
+  for (const e of [e0, e1, e2]) {
+    if (separated(-e[2], e[1], 1, 2) || separated(e[2], -e[0], 0, 2) || separated(-e[1], e[0], 0, 1)) return false;
   }
   return true;
 }
@@ -130,48 +243,62 @@ export function triangleTouchesBox(
 /** The CPU reference voxelizer (same rules as voxelize.wgsl). */
 export function voxelizeCpu(objects: readonly ColliderObject[], g: GridDims, h: readonly [number, number, number]): Uint32Array<ArrayBuffer> {
   if (g.ny > MAX_VOXEL_ROWS) throw new Error(`voxelize: ny ${g.ny} > ${MAX_VOXEL_ROWS}`);
+  const lattice = latticeColliders(objects, g, h);
   const mask = new Uint32Array(g.nx * g.ny * g.nz);
-  const idx = (i: number, j: number, k: number) => (k * g.ny + j) * g.nx + i;
-  const parity = new Uint8Array(g.ny);
+  const mark = (i: number, j: number, k: number, id: number) => {
+    if (!voxelizable(g, i, j, k)) return;
+    const c = (k * g.ny + j) * g.nx + i;
+    mask[c] = Math.max(mask[c]!, id + 1);
+  };
+  const tri = (t: number) => {
+    const o = t * 12;
+    const V = lattice.vertices;
+    return [V[o]!, V[o + 1]!, V[o + 2]!, V[o + 4]!, V[o + 5]!, V[o + 6]!, V[o + 8]!, V[o + 9]!, V[o + 10]!];
+  };
+  // Per (column, row): does the parity flip from this row up?
+  const rows = g.ny + 1;
+  const flips = new Uint8Array(g.nx * g.nz * rows);
 
-  objects.forEach((obj, id) => {
-    const count = obj.triangles.length / 9;
-    if (obj.mode === 'volume') {
+  objects.forEach((_, id) => {
+    const [first, count, mode] = [lattice.objects[id * 4]!, lattice.objects[id * 4 + 1]!, lattice.objects[id * 4 + 2]!];
+    if (count === 0) return;
+    if (mode === 0) {
+      flips.fill(0);
+      for (let t = first; t < first + count; t++) {
+        const v = tri(t);
+        const range = (a: 0 | 2, n: number) => [
+          Math.max(0, Math.ceil((Math.min(v[a]!, v[a + 3]!, v[a + 6]!) - SUB / 2) / SUB)),
+          Math.min(n - 1, Math.floor((Math.max(v[a]!, v[a + 3]!, v[a + 6]!) - SUB / 2) / SUB)),
+        ] as const;
+        const [i0, i1] = range(0, g.nx);
+        const [k0, k1] = range(2, g.nz);
+        for (let k = k0; k <= k1; k++) {
+          for (let i = i0; i <= i1; i++) {
+            const row = crossingRow(v, i * SUB + SUB / 2, k * SUB + SUB / 2, g.ny);
+            if (row !== null) flips[(k * g.nx + i) * rows + row]! ^= 1;
+          }
+        }
+      }
       for (let k = 0; k < g.nz; k++) {
         for (let i = 0; i < g.nx; i++) {
-          const px = (i + 0.5) * h[0];
-          const pz = (k + 0.5) * h[2];
-          parity.fill(0);
-          let any = false;
-          for (let t = 0; t < count; t++) {
-            const y = columnCrossing(obj.triangles, t, px, pz);
-            if (y === null) continue;
-            any = true;
-            const jh = Math.max(0, Math.min(g.ny, Math.floor(y / h[1] - 0.5) + 1));
-            for (let j = jh; j < g.ny; j++) parity[j]! ^= 1;
-          }
-          if (!any) continue;
+          let inside = 0;
           for (let j = 0; j < g.ny; j++) {
-            if (parity[j] && voxelizable(g, i, j, k)) mask[idx(i, j, k)] = Math.max(mask[idx(i, j, k)]!, id + 1);
+            inside ^= flips[(k * g.nx + i) * rows + j]!;
+            if (inside) mark(i, j, k, id);
           }
         }
       }
       return;
     }
-    const half = [h[0] / 2, h[1] / 2, h[2] / 2] as const;
-    for (let t = 0; t < count; t++) {
-      const o = t * 9;
-      const lo = [0, 1, 2].map((a) => Math.min(obj.triangles[o + a]!, obj.triangles[o + 3 + a]!, obj.triangles[o + 6 + a]!));
-      const hi = [0, 1, 2].map((a) => Math.max(obj.triangles[o + a]!, obj.triangles[o + 3 + a]!, obj.triangles[o + 6 + a]!));
-      const n = [g.nx, g.ny, g.nz];
-      const c0 = lo.map((v, a) => Math.max(0, Math.floor(v / h[a]!)));
-      const c1 = hi.map((v, a) => Math.min(n[a]! - 1, Math.floor(v / h[a]!)));
+    const n = [g.nx, g.ny, g.nz];
+    for (let t = first; t < first + count; t++) {
+      const v = tri(t);
+      const c0 = [0, 1, 2].map((a) => Math.max(0, Math.floor(Math.min(v[a]!, v[a + 3]!, v[a + 6]!) / SUB)));
+      const c1 = [0, 1, 2].map((a) => Math.min(n[a]! - 1, Math.floor(Math.max(v[a]!, v[a + 3]!, v[a + 6]!) / SUB)));
       for (let k = c0[2]!; k <= c1[2]!; k++) {
         for (let j = c0[1]!; j <= c1[1]!; j++) {
           for (let i = c0[0]!; i <= c1[0]!; i++) {
-            if (!voxelizable(g, i, j, k)) continue;
-            const center = [(i + 0.5) * h[0], (j + 0.5) * h[1], (k + 0.5) * h[2]] as const;
-            if (triangleTouchesBox(obj.triangles, t, center, half)) mask[idx(i, j, k)] = Math.max(mask[idx(i, j, k)]!, id + 1);
+            if (voxelizable(g, i, j, k) && triangleTouchesCell(v, i, j, k)) mark(i, j, k, id);
           }
         }
       }
@@ -184,27 +311,6 @@ export function countSolid(mask: Uint32Array): number {
   let n = 0;
   for (const v of mask) if (v) n++;
   return n;
-}
-
-/**
- * GPU layout of the colliders for voxelize.wgsl: triangles as `vec4f`
- * vertices (xyz, w = collider index as float), and one `vec4u` per collider:
- * first triangle, triangle count, mode (0 volume, 1 surface), 0.
- */
-export function packColliders(objects: readonly ColliderObject[]): { vertices: Float32Array<ArrayBuffer>; objects: Uint32Array<ArrayBuffer>; triangles: number } {
-  const triangles = objects.reduce((s, o) => s + o.triangles.length / 9, 0);
-  const vertices = new Float32Array(Math.max(1, triangles) * 12);
-  const table = new Uint32Array(Math.max(1, objects.length) * 4);
-  let t = 0;
-  objects.forEach((o, id) => {
-    const n = o.triangles.length / 9;
-    table.set([t, n, o.mode === 'volume' ? 0 : 1, 0], id * 4);
-    for (let k = 0; k < n * 3; k++) {
-      vertices.set([o.triangles[k * 3]!, o.triangles[k * 3 + 1]!, o.triangles[k * 3 + 2]!, id], (t * 3 + k) * 4);
-    }
-    t += n;
-  });
-  return { vertices, objects: table, triangles };
 }
 
 // --- GPU ------------------------------------------------------------------------------
@@ -239,17 +345,27 @@ export async function createVoxelizer(
 ): Promise<Voxelizer> {
   const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
   let colliders = initial;
-  let packed = packColliders(colliders);
-  let verts: GPUBuffer;
-  let objects: GPUBuffer;
-  const upload = () => {
-    if (colliders.length > MAX_COLLIDERS) throw new Error(`voxelize: ${colliders.length} colliders > ${MAX_COLLIDERS}`);
-    verts = device.createBuffer({ label: 'vox triangles', size: packed.vertices.byteLength, usage: storage });
-    objects = device.createBuffer({ label: 'vox colliders', size: packed.objects.byteLength, usage: storage });
-    device.queue.writeBuffer(verts, 0, packed.vertices);
-    device.queue.writeBuffer(objects, 0, packed.objects);
+  /** The colliders on the lattice of the grid last voxelized (snapped again for another). */
+  interface Uploaded { key: string; lattice: LatticeColliders; verts: GPUBuffer; objects: GPUBuffer }
+  let uploaded: Uploaded | null = null;
+  const release = () => {
+    uploaded?.verts.destroy();
+    uploaded?.objects.destroy();
+    uploaded = null;
   };
-  upload();
+  const upload = (g: GridDims, h: readonly [number, number, number]): Uploaded => {
+    const key = [g.nx, g.ny, g.nz, ...h].join();
+    if (uploaded?.key === key) return uploaded;
+    if (colliders.length > MAX_COLLIDERS) throw new Error(`voxelize: ${colliders.length} colliders > ${MAX_COLLIDERS}`);
+    const lattice = latticeColliders(colliders, g, h);
+    release();
+    const verts = device.createBuffer({ label: 'vox triangles', size: lattice.vertices.byteLength, usage: storage });
+    const objects = device.createBuffer({ label: 'vox colliders', size: lattice.objects.byteLength, usage: storage });
+    device.queue.writeBuffer(verts, 0, lattice.vertices);
+    device.queue.writeBuffer(objects, 0, lattice.objects);
+    uploaded = { key, lattice, verts, objects };
+    return uploaded;
+  };
   const uniform = device.createBuffer({ label: 'vox params', size: VOX_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   // Bound in place of the ground table when there is none.
   const noGround = device.createBuffer({ label: 'vox no ground', size: 16, usage: storage });
@@ -276,10 +392,11 @@ export async function createVoxelizer(
     async run(solid, g, h, enabled, ground) {
       const n = g.nx * g.ny * g.nz;
       if (g.ny > MAX_VOXEL_ROWS) throw new Error(`voxelize: ny ${g.ny} > ${MAX_VOXEL_ROWS}`);
+      const { lattice, verts, objects } = upload(g, h);
       const u = new ArrayBuffer(VOX_UNIFORM_BYTES);
       new Uint32Array(u, 0, 4).set([g.nx, g.ny, g.nz, colliders.length]);
       new Float32Array(u, 16, 3).set(h);
-      new Uint32Array(u, 28, 2).set([packed.triangles, EDGE_CLEAR]);
+      new Uint32Array(u, 28, 3).set([lattice.triangles, EDGE_CLEAR, lattice.volumeTriangles]);
       device.queue.writeBuffer(uniform, 0, u);
       const group = device.createBindGroup({
         label: 'voxelize', layout,
@@ -294,15 +411,20 @@ export async function createVoxelizer(
       const staging = device.createBuffer({ label: 'vox readback', size: n * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const enc = device.createCommandEncoder({ label: 'voxelize' });
       enc.clearBuffer(solid, 0, n * 4);
-      const obstacles = enabled && colliders.length > 0;
+      const surfaces = lattice.triangles - lattice.volumeTriangles;
+      const obstacles = enabled && lattice.triangles > 0;
       if (obstacles || ground) {
         const pass = enc.beginComputePass({ label: 'voxelize' });
         pass.setBindGroup(0, group);
         if (obstacles) {
-          pass.setPipeline(volume);
-          pass.dispatchWorkgroups(Math.ceil(g.nx / 8), Math.ceil(g.nz / 8));
-          pass.setPipeline(surface);
-          pass.dispatchWorkgroups(Math.ceil(packed.triangles / 64));
+          if (lattice.volumeTriangles > 0) {
+            pass.setPipeline(volume);
+            pass.dispatchWorkgroups(Math.ceil(g.nx / 8), Math.ceil(g.nz / 8));
+          }
+          if (surfaces > 0) {
+            pass.setPipeline(surface);
+            pass.dispatchWorkgroups(Math.ceil(surfaces / 64));
+          }
         }
         if (ground) {
           pass.setPipeline(terrain);
@@ -321,14 +443,12 @@ export async function createVoxelizer(
     },
     setColliders(next) {
       if (next === colliders) return;
-      verts.destroy();
-      objects.destroy();
+      release();
       colliders = next;
-      packed = packColliders(colliders);
-      upload();
     },
     destroy() {
-      for (const b of [verts, objects, uniform, noGround]) b.destroy();
+      release();
+      for (const b of [uniform, noGround]) b.destroy();
     },
   };
 }

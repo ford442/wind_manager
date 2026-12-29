@@ -1,3 +1,4 @@
+import type { Scene } from '../scene/objects';
 import { oneOf } from '../guards';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { DROP_SIZE_DEFAULTS, clampDropSize, meanDropMassKg, type DropSizeDist } from '../physics/dropsize';
@@ -81,6 +82,11 @@ export interface VolumeParams extends PhysicsParams {
    */
   terrain: TerrainKind;
   terrainRise: number;
+  /**
+   * The objects in the yard (src/scene/objects.ts): an edit puts a new list
+   * here. Null is the default scene, the asset `public/models/yard.glb`.
+   */
+  scene: Scene | null;
   maxDroplets: number;
   /**
    * Device quality tier (src/volume/tiers.ts): sets `maxDroplets`,
@@ -194,6 +200,7 @@ export function defaultVolumeParams(): VolumeParams {
     gridId: DEFAULT_VOLUME_GRID,
     terrain: 'flat',
     terrainRise: 1.5,
+    scene: null,
     maxDroplets: VOLUME_MAX_DROPLETS,
     tier: 'high',
     parcelScale: 1,

@@ -46,6 +46,7 @@ npm run dev
 | `npm run build:ref-wasm` | Build the C++ reference to WebAssembly (needs [Emscripten](https://emscripten.org/): `emcmake` on the `PATH`); `npm test` then also runs the goldens against it |
 | `npm run check:ref:wasm` | `build:ref-wasm`, the C++ test under Node, and the golden table in Vitest against the WASM build (fails if it is missing) |
 | `npm run check:gpu` | GPU-executing checks in headless Chromium + WebGPU (SwiftShader without a GPU): quality tiers on emulated adapters, both apps step, slice preset goldens (needs Playwright; see [GPU checks](#gpu-checks-npm-run-checkgpu)) |
+| `npm run check:scene` | Headless acceptance run of the scene editor in both apps: mouse, touch, keyboard, import, saving, GPU against CPU masks (needs Playwright; see [docs/scenes.md](docs/scenes.md#checking-it)) |
 | `npm run check:offline` | After `npm run build`: serve `dist/`, install the service worker, go offline, and start both apps from the cache (needs Playwright) |
 | `npm run check:volume` | Headless acceptance run of the yard volume in Chromium + WebGPU (needs Playwright; see [Yard volume](#yard-volume-volumehtml)) |
 | `npm run build:yard` | Rebuild `public/models/yard.glb` (houses, fence, trees, colliders) from the shared layout |
@@ -69,7 +70,7 @@ Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader
 
 | Job | When | Runs | Artifact |
 |---|---|---|---|
-| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, readout and colour ranges, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
+| `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, readout and colour ranges, slice goldens), `check:scene`, then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
 | `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance), as two jobs: `--only flat` (about 50–75 min on SwiftShader) and `--only terrain` (about 35–55 min) | `volume-shots-flat`, `volume-shots-terrain` (the lit-yard shots of each experiment) |
 
 The nightly `volume` run is skipped when a push, nightly or manual CI run has already passed for the same commit; start the workflow by hand to run it again anyway.
@@ -143,7 +144,8 @@ npm run check:tool              # -- --frames 40 (frames per run)
 3. **Toggle latent heat OFF** — same spray geometry, but momentum-only updraft instead of downdraft (proof of mechanism).
 4. **Click the canvas** to place water emitters; **Shift+click** for pure air streams (momentum only).
 5. **Load *Spray into the left house*** — the wall gets wet and the gust sheds along it; toggle **Obstacles** OFF to see the old see-through houses.
-6. **Copy link** (Share panel) to bookmark or share an exact experiment; **Copy replay link** (under the canvas) to share the run itself, frame for frame.
+6. **Edit scene** (under the canvas) — drag the houses, add a wall in the way of the gust, or load the *Street canyon* example.
+7. **Copy link** (Share panel) to bookmark or share an exact experiment; **Copy replay link** (under the canvas) to share the run itself, frame for frame.
 
 ## Devices, quality tiers and access
 
@@ -186,6 +188,7 @@ With `?f16=1`, both apps ask for `shader-f16` when the adapter offers it and the
 - **Touch (volume):** one finger orbits (first person: looks), two fingers pinch to zoom (first person: walk) and drag together to pan, double-tap the ground to move the selected source. The gesture logic is `src/volume/gestures.ts`, unit-tested in `test/volume/gestures.test.ts`.
 - **Keyboard (slice):** Tab to the canvas, then arrows move the selected emitter (Shift: 0.5 m steps), `[` / `]` tilt it, `N` / `P` select the next / previous, `W` / `A` add a water spray / an air stream, `Delete` removes, `Escape` deselects, `Space` bursts. Each change is announced in a polite live region (`src/ui/emitterKeys.ts`).
 - **Keyboard (volume):** arrows / WASD move the view in either camera mode, Q / E turn, R / F tilt, + / − zoom.
+- **Scene editor (both apps):** while it is open, the pointer and the canvas keys edit objects ([docs/scenes.md](docs/scenes.md#editing)).
 - **Keyboard (readout):** *Read values* is a button; pressing it focuses a crosshair that the arrow keys move ([Reading the fields](#reading-the-fields)).
 - **Sliders:** every range input has an accessible name (from its row label) and an `aria-valuetext` that follows the readout beside it, so screen readers say *"Tracer lifetime, 10 s"*; sliders take arrows, Page Up / Down, Home / End. Focus is always visible.
 - **Palette:** *Colour-blind safe* (`cvd`) draws speed in viridis, humidity in a cividis-like blue → grey → yellow, temperature as dark → blue (cold) / dark → bright yellow (warm), so cold and warm differ in brightness as well as hue, and the emitter kinds in Okabe–Ito sky blue / orange (`src/shaders/palette.wgsl`, both apps, side view and 3D tracers included).
@@ -267,7 +270,7 @@ The full reference is [docs/physics.md](docs/physics.md): the effect in plain la
 The slice above is 32 m × 8 m: its "radial" outflow is a left-right density current and the houses are a backdrop. `volume.html` is the yard you stand in: **the same solver with the extra `k` index**, the same hose, a first-person camera, sunlight on the mist, and the gust visibly moving grass, leaves, smoke and dust.
 
 - **Solver**: the slice's solver (`src/solver/`, one WGSL source per stage), built for `DIM = 3` with the volume's policies (see [Solver architecture](#solver-architecture)): emit, droplet update, scatter, advect, buoyancy, boundaries, multigrid projection, all on the GPU in one command buffer per frame. `src/volume/step.ts` adds only the volume's emitter planning. Emitters are disks in the x–z plane spraying a cone (tilt + azimuth + half-angle), not infinite lines.
-- **Scene from glTF, solids from the scene**: houses, the fence, trunks and posts come from `public/models/yard.glb` (built from the shared layout by `npm run build:yard`, editable in any glTF editor). `src/gltf/gltf.ts` is a ~400-line GLB/glTF 2.0 reader (positions, normals, indices, node transforms, `extras`), not a scene graph. Nodes tagged `extras.wind.solid` are voxelized into the solver's mask by a compute pass (`voxelize.wgsl`): closed meshes by a parity ray per (i, k) column, thin shells (fence boards) by a triangle–box test. `voxelizeCpu` is the same algorithm in TypeScript; the unit tests and `check:volume` compare the two cell by cell. Changing the grid re-voxelizes; nothing about a house is hand-coded any more.
+- **Scene from glTF, solids from the scene**: houses, the fence, trunks and posts come from `public/models/yard.glb` (built from the shared layout by `npm run build:yard`, editable in any glTF editor). `src/gltf/gltf.ts` is a ~400-line GLB/glTF 2.0 reader (positions, normals, indices, node transforms, `extras`), not a scene graph. Nodes tagged `extras.wind.solid` are voxelized into the solver's mask by a compute pass (`voxelize.wgsl`): closed meshes by a parity ray per (i, k) column, thin shells (fence boards) by a triangle–box test. An edited scene ([docs/scenes.md](docs/scenes.md)) builds the same meshes and colliders in the page. `voxelizeCpu` is the same algorithm in TypeScript; the unit tests and `check:volume` compare the two cell by cell. Changing the grid re-voxelizes; nothing about a house is hand-coded any more.
 - **Terrain** (*Terrain* and *Terrain rise* under the grid; flat by default): the slice's slope, hill and valley profiles along the yard, voxelized into the same mask as a staircase of whole cells, with the yard placed on them (see [Terrain](docs/physics.md#terrain)).
 - **Camera** (`src/volume/camera.ts`, `YardCamera`, unit-tested): *orbit* (drag orbits, right/shift-drag pans, wheel zooms) or *walk* (click the yard for pointer lock; mouse looks, `WASD`/arrows move, `Q`/`E` turn, `R`/`F` look up/down, `Shift` runs, `Esc` releases). Walking is a damped velocity at 1.6 m/s (4.2 running) with a 0.25 m body that slides along solid cells and stands on the drawn ground. A gamepad with the standard mapping works in both modes: left stick moves, right stick looks, triggers zoom, LB or L3 runs. The input mapping (`keyboardInput`, `gamepadInput`, dead zones) is pure and tested.
 - **Lighting**: a sun at a set elevation and azimuth with a clear-sky model (`sunSky`: Kasten–Young air mass, Rayleigh-ish reddening), sky light, and two kinds of sun shadow. Houses, fence, trunks, crowns and leaves cast theirs through a **shadow map** (`src/volume/sunShadow.ts` fits its orthographic view to those casters, and to the crowns' sway in the ambient wind; `shadow_at` in `vol_scene.wgsl` filters it over 1, 4 or 9 bilinear compares by quality), so a surface gets the edge of the thing that shades it. Mist, drops, haze and the terrain shade through a low-resolution **sun transmittance volume** (compute, half the mist resolution); its first channel, which the mist march reads, still holds the solids too, its third leaves them out for the surfaces the shadow map covers, and its fourth holds the crowns alone, for the shadow of one that a gust carries off the map. The lawn, siding, roofs, bark and fence are procedural in the shader, each detail fading to its mean where it is finer than a pixel. Wet ground darkens and glosses: its film lies on blades tilted every way, so the sun's reflection is a field of glints broken up at 3 cm, and where those are too small to see, the same spread of slopes widens the highlight instead.
@@ -424,7 +427,8 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 - Backyard environment: grass, trees, houses, clouds, ground mist, wet ground
 - Presets, advanced solver controls, JSON export/import, URL hash sharing
 - Stable-fluids pressure projection (collocated grid + multigrid)
-- Solid houses and tree trunks: the gust goes over and around them, spray wets their walls (**Obstacles** toggle)
+- Solid houses, walls and tree trunks: the gust goes over and around them, spray wets their walls (**Obstacles** toggle)
+- **[Scene editor](docs/scenes.md)** in both apps: add, drag, resize, turn and delete houses, walls, fences, trees and blocks, paint walls, import a `.glb` into the yard; undo, example scenes, saved in links and JSON
 - **Measure & compare**: probes, cold-pool / front / budget diagnostics against density-current theory, live charts, scenario A/B on one GPU, CSV / PNG / WebM / VTK export, seeded deterministic replay links, Open-Meteo weather import
 - **Quality tiers** chosen from the adapter's limits and a startup benchmark (phones and integrated GPUs get a smaller grid instead of an error), a compatibility-mode path for the slice, optional `shader-f16` multigrid
 - **Touch and keyboard**: pointer-event emitter dragging, two-finger camera in the volume, keyboard control of emitters and every slider, colour-blind-safe palettes, reduced motion
@@ -435,9 +439,11 @@ The playground remains at [`/prototype.html`](public/prototype.html). Shared dra
 ```
 src/
   main.ts       slice app entry: wires the src/slice modules to GpuApp; sliceHarness.ts
+  scene/        the scene both apps rasterize: objects (types, limits), defaults (built-in layouts, examples),
+                editor (edits, undo), keys, panel, notes
   slice/        slice app: gpu (per-scenario resources, A/B), session (app state), scenarios, frames,
                 replay, panel (charts, probes, seed, weather), exports, toolHarness, scale (legends and
-                colour range), readout (hover / tap)
+                colour range), readout (hover / tap), editor (scene editor), sceneGeometry, wallBrush
   instruments/  GPU probes + diagnostics (layout, ring readback), the readout's one-point sample, CPU twin,
                 derived diagnostics, series log
   scale/        the overlays' colour scales: fields and ranges, ramp twins of palette.wgsl, legend,
@@ -471,8 +477,10 @@ src/
                 shadow map's view), blueNoise, camera, gestures (touch), input (keyboard, gamepad,
                 pointer), probe, panel (controls), tool (measure panel), state (share codec), replay,
                 sideSlice (the slice's geometry), scaleUi (legends and colour range), readout,
-                share (links, JSON, replay links), tiers, harness, main
-  styles/       slice.css (index.html), scale.css (both pages: legend, range control, readout)
+                share (links, JSON, replay links), yardModel + sceneYard (scene → meshes + colliders),
+                models (imported files), yardEditor (scene editor), tiers, harness, main
+  styles/       slice.css (index.html), scale.css (both pages: legend, range control, readout), scene.css (both
+                pages: scene editor)
 test/          Vitest unit tests (CPU pressure checks, solver build, physics schema, GpuApp, frame clock,
                render scale, canvas size, params, state, presets, grid,
                camera + input, glTF, voxelizer, volume terrain, yard uniform layout, sun shadow map, blue noise, instruments layout + CPU twin,

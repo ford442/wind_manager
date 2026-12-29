@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { GltfError, parseGlb, parseGltf, readGlb, trs, type GltfJson } from '../../src/gltf/gltf';
+import { describe, expect, it, vi } from 'vitest';
+import { GltfError, parseGlb, parseGltf, parseGltfFile, readGlb, trs, type GltfJson, type GltfLimits } from '../../src/gltf/gltf';
 import { writeGlb, type WriterDocument } from '../../src/gltf/writer';
 import { at } from '../helpers';
 
@@ -166,5 +166,117 @@ describe('.gltf JSON', () => {
     expect(() => parseGltf(json, [new Float32Array(9).fill(1).buffer])).toThrow(/out of range/);
     json.accessors![0]!.sparse = {};
     expect(() => parseGltf(json, [new ArrayBuffer(36)])).toThrow(/sparse/);
+  });
+});
+
+describe('files from the user', () => {
+  const limits: GltfLimits = { nodes: 10, parts: 3, triangles: 100, vertices: 300 };
+  /** One triangle in a self-contained .gltf, with `patch` over it. */
+  const file = (patch: Partial<Record<keyof GltfJson, unknown>> = {}): ArrayBuffer => {
+    const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    return new TextEncoder().encode(JSON.stringify({
+      asset: { version: '2.0' },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: 'tri', mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }],
+      buffers: [{ uri: `data:application/octet-stream;base64,${btoa(String.fromCharCode(...new Uint8Array(pos.buffer)))}`, byteLength: 36 }],
+      ...patch,
+    })).buffer;
+  };
+  const refuse = (patch: Partial<Record<keyof GltfJson, unknown>>, why: RegExp) => {
+    expect(() => parseGltfFile(file(patch), limits)).toThrow(GltfError);
+    expect(() => parseGltfFile(file(patch), limits)).toThrow(why);
+  };
+  const acc = { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' };
+
+  it('reads a .glb and a self-contained .gltf', () => {
+    expect(parseGltfFile(file(), limits).nodes[0]?.primitives[0]?.indices).toHaveLength(3);
+    expect(parseGltfFile(writeGlb(doc()).buffer, limits).nodes).toHaveLength(1);
+  });
+
+  it('never fetches what a file points to', () => {
+    const fetched = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no'));
+    for (const uri of ['mesh.bin', 'https://example.com/mesh.bin', '//example.com/x', 'file:///etc/passwd', 'data:text/plain,abc']) {
+      refuse({ buffers: [{ uri, byteLength: 36 }] }, /references an external file|only base64/);
+    }
+    expect(fetched).not.toHaveBeenCalled();
+    fetched.mockRestore();
+  });
+
+  it('checks every index, offset and count before it uses it', () => {
+    refuse({ accessors: [{ ...acc, count: 4 }] }, /reads past the end/);
+    refuse({ accessors: [{ ...acc, byteOffset: 4 }] }, /reads past the end/);
+    refuse({ accessors: [{ ...acc, count: -3 }] }, /not a whole number/);
+    refuse({ accessors: [{ ...acc, count: 2 ** 40 }] }, /at most 300 are read/);
+    refuse({ bufferViews: [{ buffer: 0, byteLength: 36, byteStride: 4 }] }, /byteStride 4 is smaller/);
+    refuse({ bufferViews: [{ buffer: 0, byteOffset: -8, byteLength: 44 }] }, /not a whole number/);
+    refuse({ bufferViews: [{ buffer: 7, byteLength: 36 }] }, /buffer 7 does not exist/);
+    refuse({ meshes: [] }, /mesh 0 does not exist/);
+    refuse({ meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 9 }] }] }, /accessor 9 does not exist/);
+    refuse({ nodes: 'none' }, /not a list/);
+    refuse({ nodes: [{ mesh: 0, matrix: [1, 2, 3] }] }, /matrix must have 16/);
+    refuse({ nodes: [{ mesh: 0, scale: [1e300, 1e300, 1] }] }, /no finite position|out of range/);
+    refuse({ nodes: [{ children: [1] }, { children: [0] }] }, /appears twice/);
+  });
+
+  it('points a normal without a direction up', () => {
+    const data = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, NaN, 0, 0, 0, 0, 0, 0, 0, 2]);
+    const s = parseGltf({
+      asset: { version: '2.0' }, nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+      accessors: [acc, { ...acc, byteOffset: 36 }].map((a) => ({ ...a, type: 'VEC3' as const })),
+      bufferViews: [{ buffer: 0, byteLength: 72 }], buffers: [{ byteLength: 72 }],
+    }, [data.buffer]);
+    expect(Array.from(at(at(s.nodes, 0).primitives, 0).normals)).toEqual([0, 1, 0, 0, 1, 0, 0, 0, 1]);
+  });
+
+  it('goes through a long list once, not once for every primitive that refers to it', () => {
+    const n = 50;
+    const accessors = Array.from({ length: n }, () => ({ ...acc, type: 'VEC3' as const }));
+    let scans = 0;
+    const every = accessors.every.bind(accessors);
+    accessors.every = ((f: Parameters<typeof every>[0]) => {
+      scans++;
+      return every(f);
+    }) as typeof accessors.every;
+    const s = parseGltf({
+      asset: { version: '2.0' }, nodes: [{ mesh: 0 }], accessors,
+      meshes: [{ primitives: accessors.map((_, i) => ({ attributes: { POSITION: i } })) }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }], buffers: [{ byteLength: 36 }],
+    }, [new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]).buffer]);
+    expect(at(s.nodes, 0).primitives).toHaveLength(n);
+    expect(scans).toBeLessThanOrEqual(1);
+  });
+
+  it('stops at its limits', () => {
+    const tri = { mesh: 0 };
+    refuse({ scenes: [{ nodes: [0, 1, 2, 3] }], nodes: [tri, tri, tri, tri] }, /more than 3 parts/);
+    refuse({ scenes: [{ nodes: Array.from({ length: 11 }, (_, i) => i) }], nodes: Array(11).fill({}) }, /more than 10 nodes/);
+    refuse({ meshes: [{ primitives: Array(101).fill({ attributes: { POSITION: 0 } }) }] }, /at most|too many/);
+  });
+
+  it('refuses compressed geometry by name, and lists what it leaves out', () => {
+    refuse({ extensionsRequired: ['KHR_draco_mesh_compression'] }, /KHR_draco_mesh_compression, which is not supported/);
+    const lines = { attributes: { POSITION: 0 }, mode: 1 };
+    const s = parseGltfFile(file({
+      extensionsRequired: ['KHR_materials_unlit'], textures: [{}], skins: [{}],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }, ...Array<unknown>(20).fill(lines)] }],
+    }), limits);
+    expect(s.warnings[0]).toMatch(/textures are not drawn/);
+    expect(s.warnings[1]).toMatch(/skins and animations/);
+    expect(s.warnings).toHaveLength(13);
+    expect(s.warnings.at(-1)).toBe('…and 10 more');
+  });
+
+  it('reads quantized positions', () => {
+    const q = new Int16Array([0, 0, 0, 0, 32767, 0, 0, 0, 0, 0, -32767, 0]);
+    const s = parseGltf({
+      asset: { version: '2.0' }, nodes: [{ mesh: 0, scale: [2, 2, 2] }], extensionsRequired: ['KHR_mesh_quantization'],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5122, normalized: true, count: 3, type: 'VEC3' }],
+      bufferViews: [{ buffer: 0, byteLength: 24, byteStride: 8 }], buffers: [{ byteLength: 24 }],
+    }, [q.buffer]);
+    expect(Array.from(at(at(s.nodes, 0).primitives, 0).positions)).toEqual([0, 0, 0, 2, 0, 0, 0, 0, -2]);
   });
 });

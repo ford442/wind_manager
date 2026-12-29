@@ -16,6 +16,7 @@
     "check:volume": "node scripts/volume-acceptance.mjs",
     "check:tool": "node scripts/tool-acceptance.mjs",
     "check:gpu": "node scripts/gpu-check.mjs",
+    "check:scene": "node scripts/scene-acceptance.mjs",
     "check:offline": "node scripts/offline-check.mjs",
     "check:ref": "node scripts/check-ref-parity.mjs && cd ref && cmake --preset release && cmake --build --preset release && ctest --preset release",
     "check:ref:sanitize": "cd ref && cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan",

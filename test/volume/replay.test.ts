@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { YardCamera } from '../../src/volume/camera';
 import { airEmitter, defaultVolumeParams, waterEmitter, type VolumeParams } from '../../src/volume/params';
+import { EXAMPLE_SCENES } from '../../src/scene/defaults';
+import { normalizeObject } from '../../src/scene/objects';
 import { YardReplay } from '../../src/volume/replay';
 import { decodeYardHash, encodeYardHash, applyYardState, serializeYard, type SavedYard } from '../../src/volume/state';
 
@@ -19,6 +21,9 @@ const EDITS: Record<number, (p: VolumeParams) => void> = {
   9: (p) => { p.emitters.splice(0, 1); },
   12: (p) => { p.solidObstacles = false; p.showThermal = true; p.emitters[0]!.x = 6; },
   13: (p) => { p.emitters = [waterEmitter(10, 10)]; },
+  14: (p) => { p.scene = EXAMPLE_SCENES[2]!.yard.map(normalizeObject); },
+  16: (p) => { p.scene = p.scene!.slice(1); },
+  17: (p) => { p.scene = null; },
 };
 const FRAMES = 20;
 
@@ -60,10 +65,10 @@ describe('yard replay', () => {
   it('plays a recorded run back frame for frame', () => {
     const { frames, link } = record();
     expect(link.replay!.frames).toBe(FRAMES);
-    expect(link.replay!.events.map((e) => e.f)).toEqual([0, 3, 4, 7, 9, 12, 13]);
+    expect(link.replay!.events.map((e) => e.f)).toEqual([0, 3, 4, 7, 9, 12, 13, 14, 16, 17]);
     expect(link.camera.yaw).toBe(1.5);
     const { p, replay } = open(link);
-    expect(replay.total).toBe(7);
+    expect(replay.total).toBe(10);
     for (let f = 0; f < FRAMES; f++) {
       replay.advance(f);
       replay.observe(f);
@@ -101,14 +106,14 @@ describe('yard replay', () => {
     const { replay } = open(link);
     // A second reset before the first frame (a grid rebuild) keeps the log.
     replay.restart();
-    expect(replay.remaining).toBe(7);
+    expect(replay.remaining).toBe(10);
     replay.advance(0);
     replay.restart();
     expect(replay.remaining).toBeNull();
     replay.load(link.replay);
     expect(replay.remaining).toBeNull();
     replay.restart();
-    expect(replay.remaining).toBe(7);
+    expect(replay.remaining).toBe(10);
     replay.load(undefined);
     replay.restart();
     expect(replay.remaining).toBeNull();

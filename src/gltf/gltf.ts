@@ -7,9 +7,15 @@
  * material's base colour and roughness, plus every node's world matrix and
  * `extras`. Supported: TRIANGLES primitives (mode 4, the default), FLOAT
  * positions / normals with or without `byteStride`, UNSIGNED_BYTE / SHORT / INT
- * indices, `matrix` or TRS nodes. Not supported (rejected or skipped with a
- * reason): sparse accessors, other primitive modes, textures, skins, morph
- * targets, animation. No dependency: the format is small enough to read here.
+ * indices, `matrix` or TRS nodes, and KHR_mesh_quantization. Not supported
+ * (rejected or skipped with a reason): sparse accessors, other primitive modes,
+ * compressed meshes, textures, skins, morph targets, animation. No dependency:
+ * the format is small enough to read here.
+ *
+ * A file the user drops on the page is untrusted ({@link parseGltfFile}): every
+ * index, offset and count is checked before it is used, the work is bounded by
+ * {@link GltfLimits}, nothing is ever fetched, and whatever is wrong with it
+ * is a {@link GltfError} that says so.
  */
 
 export class GltfError extends Error {
@@ -18,6 +24,19 @@ export class GltfError extends Error {
     this.name = 'GltfError';
   }
 }
+
+/** What a file may ask for; past any of these it is refused. */
+export interface GltfLimits {
+  /** Nodes in the scene. */
+  nodes: number;
+  /** Nodes with a mesh. */
+  parts: number;
+  /** Triangles and vertices drawn (a mesh used by two nodes counts twice). */
+  triangles: number;
+  vertices: number;
+}
+/** For files served with the app: only a guard against a damaged one. */
+const OWN_FILES: GltfLimits = { nodes: 100_000, parts: 10_000, triangles: 5_000_000, vertices: 10_000_000 };
 
 /** Column-major 4×4 (glTF and WGSL layout). */
 export type Mat4 = Float64Array;
@@ -81,6 +100,11 @@ export interface GltfJson {
   accessors?: JAccessor[];
   bufferViews?: JBufferView[];
   buffers?: { uri?: string; byteLength: number }[];
+  textures?: unknown[];
+  skins?: unknown[];
+  animations?: unknown[];
+  extensionsUsed?: string[];
+  extensionsRequired?: string[];
 }
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
@@ -89,6 +113,55 @@ const CHUNK_BIN = 0x004e4942; // 'BIN\0'
 
 const COMPONENT_BYTES: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const TYPE_SIZE: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+
+// --- Checks ----------------------------------------------------------------------------
+// The types above are what a valid file has. An imported one is only trusted to
+// be JSON: whatever is read from it goes through these first.
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Lists {@link objects} has been through: a file may refer to a long one from every primitive. */
+const checkedLists = new WeakSet<object>();
+
+/** An array of objects at the top level (absent: empty). */
+function objects<T>(v: T[] | undefined, what: string): T[] {
+  if (v === undefined) return [];
+  if (typeof v === 'object' && v !== null && checkedLists.has(v)) return v;
+  if (!Array.isArray(v) || !v.every(isRecord)) throw new GltfError(`"${what}" is not a list of objects`);
+  checkedLists.add(v);
+  return v;
+}
+
+/** A whole number ≥ 0 (absent: `fallback`). */
+function whole(v: number | undefined, what: string, fallback?: number): number {
+  const n: unknown = v ?? fallback;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new GltfError(`${what} is not a whole number`);
+  return n;
+}
+
+/** Finite numbers, `length` of them. */
+function numbers(v: unknown, length: number, what: string): number[] {
+  if (!Array.isArray(v) || v.length !== length || !v.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+    throw new GltfError(`${what} must have ${length} elements, all numbers`);
+  }
+  return v as number[];
+}
+
+const label = (v: unknown, fallback: string): string => (typeof v === 'string' && v ? v.slice(0, 80) : fallback);
+
+function parseJson(bytes: Uint8Array): GltfJson {
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new GltfError('the JSON part cannot be read (damaged file?)');
+  }
+  if (!isRecord(json)) throw new GltfError('the JSON part is not an object');
+  return json as unknown as GltfJson;
+}
+
+/** Required extensions that change nothing read here (looks, textures, lights) or that are read. */
+const HARMLESS_EXTENSION = /^(KHR_mesh_quantization$|KHR_materials_|KHR_texture_|EXT_texture_|MSFT_texture_|KHR_lights_|KHR_xmp)/;
 
 /** Split a GLB container into its JSON and (optional) binary chunk. */
 export function readGlb(data: ArrayBuffer): { json: GltfJson; bin: ArrayBuffer | null } {
@@ -105,7 +178,7 @@ export function readGlb(data: ArrayBuffer): { json: GltfJson; bin: ArrayBuffer |
     const type = dv.getUint32(off + 4, true);
     const start = off + 8;
     if (start + len > length) throw new GltfError('GLB chunk runs past the end');
-    if (type === CHUNK_JSON) json = JSON.parse(new TextDecoder().decode(new Uint8Array(data, start, len))) as GltfJson;
+    if (type === CHUNK_JSON) json = parseJson(new Uint8Array(data, start, len));
     else if (type === CHUNK_BIN && !bin) bin = data.slice(start, start + len);
     off = start + len + ((4 - (len % 4)) % 4);
   }
@@ -117,8 +190,13 @@ export function readGlb(data: ArrayBuffer): { json: GltfJson; bin: ArrayBuffer |
 function decodeDataUri(uri: string): ArrayBuffer {
   const comma = uri.indexOf(',');
   if (comma < 0 || !uri.slice(0, comma).endsWith(';base64')) throw new GltfError('only base64 data: URIs are supported');
-  const bytes = Uint8Array.from(atob(uri.slice(comma + 1)), (c) => c.charCodeAt(0));
-  return bytes.buffer;
+  let text: string;
+  try {
+    text = atob(uri.slice(comma + 1));
+  } catch {
+    throw new GltfError('a data: URI is not valid base64');
+  }
+  return Uint8Array.from(text, (c) => c.charCodeAt(0)).buffer;
 }
 
 /**
@@ -133,12 +211,12 @@ export async function loadGltf(url: string, fetchFn: typeof fetch = fetch): Prom
     const { json, bin } = readGlb(data);
     return parseGltf(json, await resolveBuffers(json, bin, url, fetchFn));
   }
-  const json = JSON.parse(new TextDecoder().decode(data)) as GltfJson;
+  const json = parseJson(new Uint8Array(data));
   return parseGltf(json, await resolveBuffers(json, null, url, fetchFn));
 }
 
 async function resolveBuffers(json: GltfJson, bin: ArrayBuffer | null, base: string, fetchFn: typeof fetch): Promise<ArrayBuffer[]> {
-  return Promise.all((json.buffers ?? []).map(async (b, i) => {
+  return Promise.all(objects(json.buffers, 'buffers').map(async (b, i) => {
     if (b.uri === undefined) {
       if (i !== 0 || !bin) throw new GltfError(`buffer ${i} has no uri and there is no GLB binary chunk`);
       return bin;
@@ -151,18 +229,38 @@ async function resolveBuffers(json: GltfJson, bin: ArrayBuffer | null, base: str
   }));
 }
 
-/** Parse a GLB held in memory (embedded or `data:` buffers only). */
-export function parseGlb(data: ArrayBuffer): GltfScene {
-  const { json, bin } = readGlb(data);
-  const buffers = (json.buffers ?? []).map((b, i) => {
+/** Buffers that are in the file itself: a reference to any other is refused, never followed. */
+function embeddedBuffers(json: GltfJson, bin: ArrayBuffer | null): ArrayBuffer[] {
+  return objects(json.buffers, 'buffers').map((b, i) => {
     if (b.uri === undefined) {
       if (i !== 0 || !bin) throw new GltfError(`buffer ${i} has no uri and there is no GLB binary chunk`);
       return bin;
     }
-    if (b.uri.startsWith('data:')) return decodeDataUri(b.uri);
-    throw new GltfError(`buffer ${i} references an external file (${b.uri}); use loadGltf`);
+    if (typeof b.uri === 'string' && b.uri.startsWith('data:')) return decodeDataUri(b.uri);
+    throw new GltfError(`buffer ${i} references an external file (${label(b.uri, '?')}): export the model as one .glb file`);
   });
-  return parseGltf(json, buffers);
+}
+
+/** Parse a GLB held in memory (embedded or `data:` buffers only). */
+export function parseGlb(data: ArrayBuffer, limits: GltfLimits = OWN_FILES): GltfScene {
+  const { json, bin } = readGlb(data);
+  return parseGltf(json, embeddedBuffers(json, bin), limits);
+}
+
+/** Parse a file from the user, `.glb` or self-contained `.gltf`, within `limits`. Throws only {@link GltfError}. */
+export function parseGltfFile(data: ArrayBuffer, limits: GltfLimits): GltfScene {
+  try {
+    if (data.byteLength >= 4 && new DataView(data).getUint32(0, true) === GLB_MAGIC) return parseGlb(data, limits);
+    // JSON starts with "{", after a byte-order mark and spaces at most.
+    const head = new TextDecoder().decode(new Uint8Array(data, 0, Math.min(64, data.byteLength))).trimStart();
+    if (!head.startsWith('{')) throw new GltfError('not a .glb or .gltf file');
+    const json = parseJson(new Uint8Array(data));
+    return parseGltf(json, embeddedBuffers(json, null), limits);
+  } catch (e) {
+    if (e instanceof GltfError) throw e;
+    // Malformed in a way no check above names.
+    throw new GltfError(`the file cannot be read (${e instanceof Error ? e.message : String(e)})`);
+  }
 }
 
 // --- Matrices ---------------------------------------------------------------------
@@ -224,29 +322,42 @@ function normalMatrix(m: Mat4): { n: number[]; det: number } {
 
 // --- Parsing ------------------------------------------------------------------------
 
-/** Read accessor `index` as float components (`size` per element). */
-function readAccessor(json: GltfJson, buffers: ArrayBuffer[], index: number): { data: Float64Array; size: number; count: number } {
-  const acc = json.accessors?.[index];
+/** Divisors of normalized integer components (glTF 2.0, KHR_mesh_quantization). */
+const NORMALIZED: Record<number, number> = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
+
+/** Read accessor `index` as float components (`size` per element), at most `max` elements. */
+function readAccessor(
+  json: GltfJson, buffers: ArrayBuffer[], index: number, max: number,
+): { data: Float64Array; size: number; count: number; componentType: number } {
+  const acc = objects(json.accessors, 'accessors')[index];
   if (!acc) throw new GltfError(`accessor ${index} does not exist`);
   if (acc.sparse) throw new GltfError(`accessor ${index} is sparse; sparse accessors are not supported`);
   const size = TYPE_SIZE[acc.type];
   const bytes = COMPONENT_BYTES[acc.componentType];
   if (!size || !bytes) throw new GltfError(`accessor ${index} has an unsupported type ${acc.type}/${acc.componentType}`);
-  const out = new Float64Array(acc.count * size);
-  if (acc.bufferView === undefined) return { data: out, size, count: acc.count }; // all zeros per spec
-  const view = json.bufferViews?.[acc.bufferView];
+  const count = whole(acc.count, `accessor ${index}: count`);
+  // Before anything is allocated for it.
+  if (count > max) throw new GltfError(`accessor ${index} has ${count.toLocaleString('en')} elements; at most ${max.toLocaleString('en')} are read`);
+  const { componentType } = acc;
+  const out = (n: number) => new Float64Array(n * size);
+  if (acc.bufferView === undefined) return { data: out(count), size, count, componentType }; // all zeros per spec
+  const view = objects(json.bufferViews, 'bufferViews')[acc.bufferView];
   if (!view) throw new GltfError(`bufferView ${acc.bufferView} does not exist`);
   const buf = buffers[view.buffer];
   if (!buf) throw new GltfError(`buffer ${view.buffer} does not exist`);
-  const stride = view.byteStride ?? size * bytes;
-  const base = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
-  const last = base + (acc.count - 1) * stride + size * bytes;
-  if (acc.count > 0 && (last > (view.byteOffset ?? 0) + view.byteLength || last > buf.byteLength)) {
+  const where = `bufferView ${acc.bufferView}`;
+  const stride = whole(view.byteStride, `${where}: byteStride`, size * bytes);
+  if (stride < size * bytes) throw new GltfError(`${where}: byteStride ${stride} is smaller than an element`);
+  const start = whole(view.byteOffset, `${where}: byteOffset`, 0);
+  const length = whole(view.byteLength, `${where}: byteLength`);
+  const base = start + whole(acc.byteOffset, `accessor ${index}: byteOffset`, 0);
+  const last = base + (count - 1) * stride + size * bytes;
+  if (count > 0 && (last > start + length || last > buf.byteLength)) {
     throw new GltfError(`accessor ${index} reads past the end of its bufferView`);
   }
   const dv = new DataView(buf);
   const read = (o: number): number => {
-    switch (acc.componentType) {
+    switch (componentType) {
       case 5126: return dv.getFloat32(o, true);
       case 5125: return dv.getUint32(o, true);
       case 5123: return dv.getUint16(o, true);
@@ -255,29 +366,48 @@ function readAccessor(json: GltfJson, buffers: ArrayBuffer[], index: number): { 
       default: return dv.getInt8(o);
     }
   };
-  for (let e = 0; e < acc.count; e++) {
-    for (let c = 0; c < size; c++) out[e * size + c] = read(base + e * stride + c * bytes);
+  const div = acc.normalized ? NORMALIZED[componentType] : undefined;
+  const data = out(count);
+  for (let e = 0; e < count; e++) {
+    for (let c = 0; c < size; c++) {
+      const v = read(base + e * stride + c * bytes);
+      data[e * size + c] = div === undefined ? v : Math.max(-1, v / div);
+    }
   }
-  return { data: out, size, count: acc.count };
+  return { data, size, count, componentType };
 }
 
+/** (x, y, z) at length 1; up where it has no direction: bad shading is all a bad normal does. */
+function unitNormal(x: number, y: number, z: number): [number, number, number] {
+  const l = Math.hypot(x, y, z);
+  return l > 0 && Number.isFinite(l) ? [x / l, y / l, z / l] : [0, 1, 0];
+}
+
+/** What is left of the limits as the scene is read. */
+interface Budget { triangles: number; vertices: number }
+
 function readPrimitive(
-  json: GltfJson, buffers: ArrayBuffer[], p: JPrimitive, world: Mat4, where: string,
+  json: GltfJson, buffers: ArrayBuffer[], p: JPrimitive, world: Mat4, where: string, budget: Budget,
 ): GltfPrimitive {
+  if (!isRecord(p.attributes)) throw new GltfError(`${where} has no attributes`);
   const posIndex = p.attributes.POSITION;
   if (posIndex === undefined) throw new GltfError(`${where} has no POSITION attribute`);
-  const pos = readAccessor(json, buffers, posIndex);
+  const pos = readAccessor(json, buffers, posIndex, budget.vertices);
   if (pos.size !== 3) throw new GltfError(`${where}: POSITION must be VEC3`);
   const nv = pos.count;
+  budget.vertices -= nv;
   let indices: Uint32Array;
   if (p.indices !== undefined) {
-    const ix = readAccessor(json, buffers, p.indices);
+    const ix = readAccessor(json, buffers, p.indices, budget.triangles * 3 + 2);
     if (ix.size !== 1) throw new GltfError(`${where}: indices must be SCALAR`);
+    if (![5121, 5123, 5125].includes(ix.componentType)) throw new GltfError(`${where}: indices must be unsigned integers`);
     indices = Uint32Array.from(ix.data);
   } else {
     indices = Uint32Array.from({ length: nv }, (_, i) => i);
   }
   if (indices.length % 3 !== 0) throw new GltfError(`${where}: index count ${indices.length} is not a multiple of 3`);
+  budget.triangles -= indices.length / 3;
+  if (budget.triangles < 0) throw new GltfError('the model has too many triangles');
   for (const i of indices) if (i >= nv) throw new GltfError(`${where}: index ${i} out of range (${nv} vertices)`);
 
   const positions = new Float32Array(nv * 3);
@@ -285,6 +415,7 @@ function readPrimitive(
     const x = pos.data[v * 3]!, y = pos.data[v * 3 + 1]!, z = pos.data[v * 3 + 2]!;
     for (let r = 0; r < 3; r++) {
       positions[v * 3 + r] = world[r]! * x + world[4 + r]! * y + world[8 + r]! * z + world[12 + r]!;
+      if (!Number.isFinite(positions[v * 3 + r]!)) throw new GltfError(`${where}: vertex ${v} has no finite position`);
     }
   }
   const { n, det } = normalMatrix(world);
@@ -299,13 +430,12 @@ function readPrimitive(
   const normals = new Float32Array(nv * 3);
   const nrmIndex = p.attributes.NORMAL;
   if (nrmIndex !== undefined) {
-    const nrm = readAccessor(json, buffers, nrmIndex);
+    const nrm = readAccessor(json, buffers, nrmIndex, nv);
     if (nrm.size !== 3 || nrm.count !== nv) throw new GltfError(`${where}: NORMAL must be VEC3 with one per vertex`);
     for (let v = 0; v < nv; v++) {
       const x = nrm.data[v * 3]!, y = nrm.data[v * 3 + 1]!, z = nrm.data[v * 3 + 2]!;
       const w = [n[0]! * x + n[1]! * y + n[2]! * z, n[3]! * x + n[4]! * y + n[5]! * z, n[6]! * x + n[7]! * y + n[8]! * z];
-      const l = Math.hypot(w[0]!, w[1]!, w[2]!) || 1;
-      normals.set([w[0]! / l, w[1]! / l, w[2]! / l], v * 3);
+      normals.set(unitNormal(w[0]!, w[1]!, w[2]!), v * 3);
     }
   } else {
     // Area-weighted vertex normals from the (world-space, re-wound) faces.
@@ -318,58 +448,89 @@ function readPrimitive(
       for (const v of [a, b, c]) for (let k = 0; k < 3; k++) acc[v * 3 + k]! += fn[k]!;
     }
     for (let v = 0; v < nv; v++) {
-      const l = Math.hypot(acc[v * 3]!, acc[v * 3 + 1]!, acc[v * 3 + 2]!) || 1;
-      normals.set([acc[v * 3]! / l, acc[v * 3 + 1]! / l, acc[v * 3 + 2]! / l], v * 3);
+      normals.set(unitNormal(acc[v * 3]!, acc[v * 3 + 1]!, acc[v * 3 + 2]!), v * 3);
     }
   }
 
-  const mat = p.material !== undefined ? json.materials?.[p.material] : undefined;
+  const mat = p.material !== undefined ? objects(json.materials, 'materials')[p.material] : undefined;
   if (p.material !== undefined && !mat) throw new GltfError(`${where}: material ${p.material} does not exist`);
-  const bc = mat?.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
+  const pbr = isRecord(mat?.pbrMetallicRoughness) ? mat.pbrMetallicRoughness : undefined;
+  const bc: unknown = pbr?.baseColorFactor;
+  const unit = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1);
+  const channel = (i: number) => unit(Array.isArray(bc) ? (bc as unknown[])[i] : undefined);
   return {
     positions,
     normals,
     indices,
-    color: [bc[0] ?? 1, bc[1] ?? 1, bc[2] ?? 1, bc[3] ?? 1],
-    roughness: mat?.pbrMetallicRoughness?.roughnessFactor ?? 1,
-    materialName: mat?.name ?? '',
+    color: [channel(0), channel(1), channel(2), channel(3)],
+    roughness: unit(pbr?.roughnessFactor),
+    materialName: label(mat?.name, ''),
   };
 }
 
-/** Walk the default scene (or scene 0) and return its nodes in world space. */
-export function parseGltf(json: GltfJson, buffers: ArrayBuffer[]): GltfScene {
-  if (!json.asset?.version?.startsWith('2.')) throw new GltfError(`unsupported asset version ${json.asset?.version}`);
-  const sceneIndex = json.scene ?? 0;
-  const roots = json.scenes?.[sceneIndex]?.nodes ?? (json.scenes ? [] : (json.nodes ?? []).map((_, i) => i));
-  const nodes: GltfNodeInfo[] = [];
-  const warnings: string[] = [];
-  const seen = new Set<number>();
+/** Warnings listed one by one; the rest are only counted. */
+const MAX_WARNINGS = 12;
 
-  const visit = (index: number, parent: Mat4): void => {
-    const node = json.nodes?.[index];
+/** Walk the default scene (or scene 0) and return its nodes in world space, within `limits`. */
+export function parseGltf(json: GltfJson, buffers: ArrayBuffer[], limits: GltfLimits = OWN_FILES): GltfScene {
+  const version: unknown = isRecord(json.asset) ? json.asset.version : undefined;
+  if (typeof version !== 'string' || !version.startsWith('2.')) throw new GltfError(`unsupported asset version ${label(version, 'undefined')}`);
+  const required: unknown = json.extensionsRequired ?? [];
+  for (const e of Array.isArray(required) ? (required as unknown[]) : []) {
+    if (typeof e !== 'string' || !HARMLESS_EXTENSION.test(e)) {
+      throw new GltfError(`the file needs the extension ${label(e, '?')}, which is not supported: export it without compression`);
+    }
+  }
+  const jsonNodes = objects(json.nodes, 'nodes');
+  const meshes = objects(json.meshes, 'meshes');
+  const scenes = json.scenes === undefined ? undefined : objects(json.scenes, 'scenes');
+  const roots = scenes ? scenes[whole(json.scene, 'scene', 0)]?.nodes ?? [] : jsonNodes.map((_, i) => i);
+  if (!Array.isArray(roots)) throw new GltfError('the scene\'s nodes are not a list');
+
+  const nodes: GltfNodeInfo[] = [];
+  const found: string[] = [];
+  if (json.textures?.length) found.push('textures are not drawn: every part has its material\'s plain colour');
+  if (json.skins?.length || json.animations?.length) found.push('skins and animations are not read: the model stands as it was saved');
+  const seen = new Set<number>();
+  const budget: Budget = { triangles: limits.triangles, vertices: limits.vertices };
+  let parts = 0;
+
+  // Depth first, parents before children, without recursion: a chain of nodes may be long.
+  const open: { index: number; parent: Mat4 }[] = [];
+  const enter = (list: readonly number[], parent: Mat4) => {
+    for (let i = list.length - 1; i >= 0; i--) open.push({ index: list[i]!, parent });
+  };
+  enter(roots, identity());
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { index, parent } = next;
+    const node = jsonNodes[index];
     if (!node) throw new GltfError(`node ${index} does not exist`);
     if (seen.has(index)) throw new GltfError(`node ${index} appears twice in the scene (cycle or shared child)`);
     seen.add(index);
-    let local: Mat4;
-    if (node.matrix) {
-      if (node.matrix.length !== 16) throw new GltfError(`node ${index}: matrix must have 16 elements`);
-      local = Float64Array.from(node.matrix);
-    } else {
-      local = trs(node.translation, node.rotation, node.scale);
-    }
+    if (seen.size > limits.nodes) throw new GltfError(`the model has more than ${limits.nodes.toLocaleString('en')} nodes`);
+    const at = `node ${index}`;
+    const local = node.matrix
+      ? Float64Array.from(numbers(node.matrix, 16, `${at}: matrix`))
+      : trs(
+        node.translation && numbers(node.translation, 3, `${at}: translation`),
+        node.rotation && numbers(node.rotation, 4, `${at}: rotation`),
+        node.scale && numbers(node.scale, 3, `${at}: scale`),
+      );
     const world = mat4Mul(parent, local);
-    const name = node.name ?? `node${index}`;
+    if (!world.every(Number.isFinite)) throw new GltfError(`${at} is placed out of range`);
+    const name = label(node.name, `node${index}`);
     const primitives: GltfPrimitive[] = [];
     if (node.mesh !== undefined) {
-      const mesh = json.meshes?.[node.mesh];
+      const mesh = meshes[node.mesh];
       if (!mesh) throw new GltfError(`node ${name}: mesh ${node.mesh} does not exist`);
-      mesh.primitives.forEach((p, pi) => {
-        const where = `mesh ${mesh.name ?? node.mesh} primitive ${pi}`;
+      if (++parts > limits.parts) throw new GltfError(`the model has more than ${limits.parts.toLocaleString('en')} parts (nodes with a mesh)`);
+      objects(mesh.primitives, 'primitives').forEach((p, pi) => {
+        const where = `mesh ${label(mesh.name, String(node.mesh))} primitive ${pi}`;
         if ((p.mode ?? 4) !== 4) {
-          warnings.push(`${where}: mode ${p.mode} skipped (only TRIANGLES are read)`);
+          found.push(`${where}: mode ${p.mode} skipped (only TRIANGLES are read)`);
           return;
         }
-        primitives.push(readPrimitive(json, buffers, p, world, where));
+        primitives.push(readPrimitive(json, buffers, p, world, where, budget));
       });
     }
     nodes.push({
@@ -377,8 +538,12 @@ export function parseGltf(json: GltfJson, buffers: ArrayBuffer[]): GltfScene {
       position: [world[12]!, world[13]!, world[14]!],
       primitives,
     });
-    for (const c of node.children ?? []) visit(c, world);
-  };
-  for (const r of roots) visit(r, identity());
+    if (node.children !== undefined) {
+      if (!Array.isArray(node.children)) throw new GltfError(`${at}: children is not a list`);
+      enter(node.children, world);
+    }
+  }
+  const warnings = found.slice(0, MAX_WARNINGS);
+  if (found.length > MAX_WARNINGS) warnings.push(`…and ${found.length - MAX_WARNINGS} more`);
   return { nodes, warnings };
 }

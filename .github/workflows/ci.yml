@@ -119,6 +119,11 @@ jobs:
           npm install --no-save "playwright@$PLAYWRIGHT_VERSION"
           npx playwright install --with-deps chromium
       - run: npm run check:gpu -- --out gpu-check
+      # The scene editor of both apps: edits, saved scenes, imports, and the
+      # GPU masks of edited scenes against the CPU's.
+      - name: Scene editor check
+        if: always()
+        run: npm run check:scene -- --shots gpu-check/scenes
       # The built site, served and then taken offline, still opens both apps
       # from the service worker's cache and runs them.
       - name: Offline (PWA) check
