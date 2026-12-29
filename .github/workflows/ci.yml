@@ -28,8 +28,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # .nvmrc is the single source for the Node version (engines: >=22.12).
           node-version-file: .nvmrc
@@ -45,7 +45,7 @@ jobs:
       # plus the generated MAX_EMITTERS prelude) with Naga. No GPU needed.
       - name: Cache naga
         id: naga-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/naga
           key: naga-cli-${{ env.NAGA_VERSION }}-${{ runner.os }}
@@ -61,17 +61,19 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
       # check-ref-parity.mjs loads TypeScript through Vite; the WASM goldens run in Vitest.
       - run: npm ci
       - run: npm run check:ref
+      # The same goldens under AddressSanitizer and UndefinedBehaviorSanitizer.
+      - run: npm run check:ref:sanitize
 
       # The committed golden table must be exactly what the mpmath derivation gives.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install "mpmath==$MPMATH_VERSION"
@@ -81,7 +83,7 @@ jobs:
       # The same goldens against ref/ compiled to WebAssembly, in Vitest.
       - name: Cache emsdk
         id: emsdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/emsdk
           key: emsdk-${{ env.EMSDK_VERSION }}-${{ runner.os }}
@@ -106,8 +108,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -122,24 +124,59 @@ jobs:
       - name: Offline (PWA) check
         if: always()
         run: npm run build && npm run check:offline
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: gpu-check
           path: gpu-check/
           if-no-files-found: warn
 
-  # The yard volume's physics acceptance run (scripts/volume-acceptance.mjs):
-  # 20 s per experiment on SwiftShader takes the better part of an hour, so it
-  # runs on main, nightly and on demand rather than on every pull request.
-  # The lit-yard shots of each experiment are uploaded.
-  volume:
+  # Whether to run `volume` at all: the nightly is skipped when a run that
+  # includes it has already passed for this commit. Pushes to main and manual
+  # runs always go ahead.
+  volume-gate:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=0
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Successful runs of this workflow at this commit. Pull-request runs
+            # do not count: they skip `volume`.
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")] | length')
+          fi
+          if [ "$passed" -gt 0 ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_SHA has already passed; skipping the volume run."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The yard volume's physics acceptance run (scripts/volume-acceptance.mjs):
+  # 20 s per experiment on SwiftShader takes well over an hour, so it runs on
+  # main, nightly and on demand rather than on every pull request, as one job
+  # per group of checks (about 50–75 min for `flat`, 35–55 min for `terrain`).
+  # The lit-yard shots of each experiment are uploaded.
+  volume:
+    needs: volume-gate
+    if: needs.volume-gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [flat, terrain]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -149,10 +186,10 @@ jobs:
           npm install --no-save "playwright@$PLAYWRIGHT_VERSION"
           npx playwright install --with-deps chromium
       # --dt 0.0167: twice the default substep, the documented software run.
-      - run: npm run check:volume -- --dt 0.0167 --shots volume-shots
-      - uses: actions/upload-artifact@v4
+      - run: npm run check:volume -- --only ${{ matrix.group }} --dt 0.0167 --shots volume-shots
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: volume-shots
+          name: volume-shots-${{ matrix.group }}
           path: volume-shots/
           if-no-files-found: warn

@@ -73,20 +73,24 @@ function arrangementText(params: Params): string {
   return `domain ${formatM(params.domainW)}×${formatM(params.domainH)} m\n${lines.join('\n')}`;
 }
 
-async function copyText(text: string, btn: HTMLButtonElement): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    const prev = btn.textContent;
-    btn.textContent = 'Copied!';
-    setTimeout(() => {
-      btn.textContent = prev;
-    }, 1200);
-  } catch {
-    btn.textContent = 'Copy failed';
-    setTimeout(() => {
-      btn.textContent = btn.id === 'emit-pos-copy' ? 'Copy position' : 'Copy all';
-    }, 1200);
-  }
+function copyText(text: string, btn: HTMLButtonElement): void {
+  // Async, so a missing Clipboard API (insecure context) rejects like a refusal.
+  const write = async () => navigator.clipboard.writeText(text);
+  write().then(
+    () => {
+      const prev = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1200);
+    },
+    () => {
+      btn.textContent = 'Copy failed';
+      setTimeout(() => {
+        btn.textContent = btn.id === 'emit-pos-copy' ? 'Copy position' : 'Copy all';
+      }, 1200);
+    },
+  );
 }
 
 function syncPositionControls(params: Params, em: Emitter | null): void {

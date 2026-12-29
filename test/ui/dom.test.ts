@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { $, $input, bySelector, createEl, findById, isFormControl, setText } from '../../src/ui/dom';
+import { $, $input, asyncListener, bySelector, createEl, findById, isFormControl, setText } from '../../src/ui/dom';
 
 // Node has no DOM: stand-ins for the few classes and methods the helpers touch.
 class FakeElement {
@@ -66,5 +66,17 @@ describe('isFormControl', () => {
     const targets = [new FakeInput(), new FakeSelect(), new FakeTextArea(), new FakeElement(), null];
     expect(targets.map((t) => isFormControl(t as unknown as EventTarget | null)))
       .toEqual([true, true, true, false, false]);
+  });
+});
+
+describe('asyncListener', () => {
+  it('hands a rejection, or a synchronous throw, to onError', async () => {
+    const seen: unknown[] = [];
+    const onError = (e: unknown) => seen.push(e);
+    asyncListener(() => Promise.reject(new Error('later')), onError)();
+    asyncListener(async () => { throw new Error('now'); }, onError)();
+    asyncListener(async () => {}, onError)();
+    await new Promise((r) => setTimeout(r));
+    expect(seen.map((e) => (e as Error).message).sort()).toEqual(['later', 'now']);
   });
 });

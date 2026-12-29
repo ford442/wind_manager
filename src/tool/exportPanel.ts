@@ -1,6 +1,6 @@
 import { fieldsToVtk, type FieldDump } from '../analysis/vtk';
 import type { LegendModel } from '../scale/legend';
-import { $button, setText, setTextClass } from '../ui/dom';
+import { $button, asyncListener, setText, setTextClass } from '../ui/dom';
 import { CanvasRecorder, composite, downloadBlob, exportName, type CompositePanel } from './capture';
 
 /**
@@ -54,37 +54,32 @@ export function setupExportPanel(opts: ExportPanelOptions): ExportPanel {
     pendingPng = true;
     status(opts.stillStatus?.() ?? 'Capturing the next frame…');
   });
-  $button('export-webm').addEventListener('click', async () => {
+  const toggleRecording = async (): Promise<void> => {
     const btn = $button('export-webm');
     if (video.recording) {
-      const blob = await video.stop();
+      const stopped = video.stop();
       btn.textContent = '● Record WebM';
       btn.classList.remove('active');
+      const blob = await stopped;
       downloadBlob(blob, exportName(opts.name(), opts.time(), 'webm'));
       status(`WebM saved (${(blob.size / 1e6).toFixed(1)} MB).`);
       return;
     }
-    try {
-      composite(compositeCanvas, opts.panels(), undefined, opts.legends());
-      video.start(compositeCanvas);
-      btn.textContent = '■ Stop recording';
-      btn.classList.add('active');
-      status(opts.recordingNote ? `Recording… (${opts.recordingNote})` : 'Recording…');
-    } catch (e) {
-      fail(e);
-    }
-  });
-  $button('export-vtk').addEventListener('click', async () => {
-    try {
-      const { dump, title, name } = await opts.vtk();
-      const bytes = fieldsToVtk(dump, title);
-      downloadBlob(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }), exportName(name, dump.time, 'vtk'));
-      const cells = dump.n.slice(0, dump.dim).join('×');
-      status(`VTK saved: ${cells} cells, ${(bytes.length / 1e6).toFixed(1)} MB (ParaView: File → Open).`);
-    } catch (e) {
-      fail(e);
-    }
-  });
+    composite(compositeCanvas, opts.panels(), undefined, opts.legends());
+    video.start(compositeCanvas);
+    btn.textContent = '■ Stop recording';
+    btn.classList.add('active');
+    status(opts.recordingNote ? `Recording… (${opts.recordingNote})` : 'Recording…');
+  };
+  const saveVtk = async (): Promise<void> => {
+    const { dump, title, name } = await opts.vtk();
+    const bytes = fieldsToVtk(dump, title);
+    downloadBlob(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }), exportName(name, dump.time, 'vtk'));
+    const cells = dump.n.slice(0, dump.dim).join('×');
+    status(`VTK saved: ${cells} cells, ${(bytes.length / 1e6).toFixed(1)} MB (ParaView: File → Open).`);
+  };
+  $button('export-webm').addEventListener('click', asyncListener(toggleRecording, fail));
+  $button('export-vtk').addEventListener('click', asyncListener(saveVtk, fail));
 
   return {
     get recording() {

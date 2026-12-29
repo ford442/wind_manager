@@ -8,7 +8,10 @@
 // built once per variant (slice, volume). That list lives in one place,
 // src/shaders/modules.ts; this script loads that TypeScript module through
 // Vite's module runner and validates the very same text, so the app and the
-// check cannot drift apart. It needs no GPU and no browser.
+// check cannot drift apart. It loads the module through the production build's
+// comment stripper (tools/wgslStripPlugin.ts), so what Naga sees is what ships;
+// stripping keeps every line break, so error lines match the source files.
+// It needs no GPU and no browser.
 //
 // Run: npm run check:wgsl      Needs `naga` on PATH (or NAGA=/path/to/naga):
 //      cargo install naga-cli --version 30.0.2 --locked
@@ -32,9 +35,13 @@ const SHADER_DIR = join(ROOT, 'src', 'shaders');
  * @typedef {{ name: string, parts: Part[], entryPoints: string[] }} ShaderModule
  */
 
+const VITE = /** @type {const} */ ({ configFile: false, logLevel: 'silent' });
+const { module: stripper } = await runnerImport(join(ROOT, 'tools', 'wgslStripPlugin.ts'), VITE);
+const { stripWgsl, wgslStripPlugin } = /** @type {typeof import('../tools/wgslStripPlugin.ts')} */ (stripper);
+
 /** @returns {Promise<ShaderModule[]>} */
 async function loadModules() {
-  const { module } = await runnerImport(join(SHADER_DIR, 'modules.ts'), { configFile: false, logLevel: 'silent' });
+  const { module } = await runnerImport(join(SHADER_DIR, 'modules.ts'), { ...VITE, plugins: [wgslStripPlugin()] });
   return /** @type {{ allShaderModules: () => ShaderModule[] }} */ (module).allShaderModules();
 }
 
@@ -52,6 +59,15 @@ function checkManifest(modules) {
   const onDisk = readdirSync(SHADER_DIR).filter((f) => f.endsWith('.wgsl')).sort();
   const used = new Set(modules.flatMap((m) => m.parts.map((p) => p.name)));
   for (const f of onDisk) if (!used.has(f)) fail(`src/shaders/${f} is in no module (src/shaders/modules.ts); it would ship unvalidated`);
+
+  // The text to validate must be the text the build ships.
+  const shipped = new Map(modules.flatMap((m) => m.parts.map((p) => [p.name, p.code])));
+  for (const f of onDisk) {
+    const code = shipped.get(f);
+    if (code !== undefined && code !== stripWgsl(read(join(SHADER_DIR, f)))) {
+      fail(`src/shaders/${f} did not load through the production stripper (tools/wgslStripPlugin.ts)`);
+    }
+  }
 
   // compileShaderModule joins parts with "\n"; this script must do the same.
   if (!/\.join\('\\n'\)/.test(read(join(ROOT, 'src/gpu/shader.ts')))) {

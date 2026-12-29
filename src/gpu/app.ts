@@ -301,6 +301,9 @@ export class GpuApp<R> {
       }
       console.warn(`[${this.opts.label}] GPU device lost (${why}); recovering`);
       void this.recover(`GPU device lost (${why})`);
+    }).catch((e: unknown) => {
+      console.error(`[${this.opts.label}] could not handle the lost device`, e);
+      this.setState('failed', errorText(e));
     });
     device.addEventListener('uncapturederror', (ev: GPUUncapturedErrorEvent) => {
       if (this.gpu?.device !== device) return;

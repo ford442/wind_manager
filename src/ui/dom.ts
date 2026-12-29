@@ -56,6 +56,16 @@ export function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+/**
+ * A listener for async work: what `run` rejects with (or throws) goes to
+ * `onError` instead of becoming an unhandled rejection.
+ */
+export function asyncListener(run: () => Promise<void>, onError: (e: unknown) => void): () => void {
+  return () => {
+    run().catch(onError);
+  };
+}
+
 /** Whether focus or a key press belongs to a form control (page shortcuts stay out of it). */
 export function isFormControl(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement
