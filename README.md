@@ -36,12 +36,13 @@ npm run dev
 | `npm run dev` | Hot-reload development server |
 | `npm run build` | Production build → `dist/` |
 | `npm run preview` | Serve the production build locally |
-| `npm run lint` | ESLint on the whole repo: `src/`, `test/`, `tools/` (TypeScript-aware rules) and `scripts/` |
+| `npm run lint` | ESLint on the whole repo: `src/`, `test/`, `tools/` (with typed rules: unhandled and misused promises, non-exhaustive switches) and `scripts/` |
 | `npm run typecheck` | `tsc --noEmit` over `src/`, `test/`, `tools/`, `vite.config.ts` and `scripts/*.mjs` (`// @ts-check` + JSDoc) |
 | `npm test` | Vitest unit tests (`test/`); `npm run test:watch` re-runs on change |
 | `npm run verify` | Lint + typecheck + tests + production build (pre-push / CI) |
-| `npm run check:wgsl` | Validate every concatenated shader module with Naga (needs `naga`, see below) |
-| `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` + a C++17 compiler) |
+| `npm run check:wgsl` | Validate every concatenated shader module, as the production build ships it, with Naga (needs `naga`, see below) |
+| `npm run check:ref` | Build and run the C++ scalar reference; check it still matches the shaders (needs `cmake` 3.21+ and a C++17 compiler) |
+| `npm run check:ref:sanitize` | The same C++ test under AddressSanitizer and UndefinedBehaviorSanitizer (GCC or Clang) |
 | `npm run build:ref-wasm` | Build the C++ reference to WebAssembly (needs [Emscripten](https://emscripten.org/): `emcmake` on the `PATH`); `npm test` then also runs the goldens against it |
 | `npm run check:ref:wasm` | `build:ref-wasm`, the C++ test under Node, and the golden table in Vitest against the WASM build (fails if it is missing) |
 | `npm run check:gpu` | GPU-executing checks in headless Chromium + WebGPU (SwiftShader without a GPU): quality tiers on emulated adapters, both apps step, slice preset goldens (needs Playwright; see [GPU checks](#gpu-checks-npm-run-checkgpu)) |
@@ -62,14 +63,20 @@ This runs ESLint (`eslint.config.js`), TypeScript checking (`tsconfig.json`: `st
 
 The CPU numerical checks of the pressure solvers live in the Vitest suite: `test/sim/pressure.test.ts` (operator `A = GᵀG`, Galerkin levels, wall constraints, V-cycle vs. the old 30-iteration Jacobi solve) and `test/volume/pressure.test.ts` (the yard volume's operator, levels and V-cycle settings, including the constants its variant compiles into `pressure.wgsl`). Beside them are tests for the shared solver build (`test/solver/`: variant preludes, the shader module manifest, the pass scheduler), the physics schema and the CPU twins of the extended physics (`test/physics/`), the C++ golden table run against those twins and, when built, the WebAssembly reference (`test/ref/goldens.test.ts`), the GPU app lifecycle and device-loss recovery (`test/gpu/app.test.ts`, against a fake device), that switching the slice's A/B off releases every buffer it created (`test/slice/`), `sim/params`, `sim/state` (JSON and URL-hash round trips), `sim/advanced` and `sim/presets` clamping, `volume/grid` buffer tables and `volume/camera` matrices.
 
-`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref` and `check:ref:wasm` in its `ref` job (which also re-derives the golden table and fails if it differs from the committed one), on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/solver/`, `src/physics/`, or `ref/`, and a parity capture (below) before one that changes what the solver records.
+`verify` never executes a shader or checks a physics constant, so CI also runs two checks that need no GPU. The GitHub Actions workflow (`.github/workflows/ci.yml`) runs `npm audit --audit-level=high` (fails the job), `verify` and `check:wgsl` in its `verify` job and `check:ref`, `check:ref:sanitize` and `check:ref:wasm` in its `ref` job (which also re-derives the golden table and fails if it differs from the committed one), on push and pull requests. Run all three before opening a PR that touches `src/shaders/`, `src/solver/`, `src/physics/`, or `ref/`, and a parity capture (below) before one that changes what the solver records.
 
 Two more CI jobs execute shaders on a real WebGPU device, Chromium's SwiftShader (Vulkan on the CPU) in headless Playwright:
 
 | Job | When | Runs | Artifact |
 |---|---|---|---|
 | `gpu` | push, pull requests, manual | `check:gpu` (tiers, both apps step, soil column, ambient wind, readout and colour ranges, slice goldens), then `build` + `check:offline` | `gpu-check` (renders, amplified diffs, `results.json`) |
-| `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance; about an hour on SwiftShader) | `volume-shots` (the lit-yard shots of each experiment) |
+| `volume` | push to `main`, nightly, manual | `check:volume --dt 0.0167` (the yard's physics acceptance), as two jobs: `--only flat` (about 50–75 min on SwiftShader) and `--only terrain` (about 35–55 min) | `volume-shots-flat`, `volume-shots-terrain` (the lit-yard shots of each experiment) |
+
+The nightly `volume` run is skipped when a push, nightly or manual CI run has already passed for the same commit; start the workflow by hand to run it again anyway.
+
+#### Dependency advisories
+
+`npm audit` reports 4 moderate advisories (December 2026), all one chain: `vite-plugin-pwa` → `workbox-build` → `glob` → `minimatch` ([GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4), [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249), [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)). That code runs at build time, on this repository's own file patterns. The fix npm offers is a downgrade to `vite-plugin-pwa@1.1.0`, so do not run `npm audit fix --force`; wait for `workbox-build` to move to a fixed `glob` (Dependabot proposes the update). CI fails on high and critical advisories.
 
 #### GPU checks (`npm run check:gpu`)
 
@@ -103,7 +110,7 @@ The golden values live in one table, `ref/goldens.inc` (one `G(label, fn, want, 
 - **C++, WebAssembly**: `npm run build:ref-wasm` compiles `ref/` with Emscripten (`emcmake cmake`) into one self-contained ES module, `build/ref-wasm/wind_ref.mjs`; `test/ref/goldens.test.ts` loads it in Vitest and runs every golden. The C++ test also runs under Node there (`ctest`).
 - **TypeScript**: the same Vitest file runs every golden against the CPU twins in `src/physics/` (and `terrainHeight` in `src/sim/terrain.ts`) on every `npm test`, WASM or not.
 
-For a native build from the repository root, run `cmake -S ref -B build/ref`, `cmake --build build/ref`, then `ctest --test-dir build/ref --output-on-failure` (or use `npm run check:ref` for the parity check plus all three steps). CMake writes `compile_commands.json` to `build/ref/` with Makefile and Ninja generators, for use by IDEs and editor tooling. The Emscripten build uses the same setting and writes its database to `build/ref-wasm/` when its generator supports compile databases. Both build directories are ignored.
+`ref/CMakePresets.json` has two native builds: `release` (into `build/ref/`) and `asan-ubsan` (into `build/ref-asan/`; the first sanitizer finding fails the test). From `ref/`, run `cmake --preset release`, `cmake --build --preset release`, then `ctest --preset release`, or use `npm run check:ref` (the parity check plus those three) and `npm run check:ref:sanitize`. Every build compiles with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wdouble-promotion -Werror -ffp-contract=off`, and without fast-math. CMake writes `compile_commands.json` to the build directory with Makefile and Ninja generators, for use by IDEs and editor tooling. The Emscripten build uses the same setting and writes its database to `build/ref-wasm/` when its generator supports compile databases. The build directories are ignored.
 
 `scripts/check-ref-parity.mjs` stops `ref/` from drifting away from the code it mirrors: the constants in `ref/wind_ref.hpp` must equal those in `common.wgsl`, and so must the `PHYS` table of the TypeScript twins (`src/physics/constants.ts`); the pinned formulas must still appear verbatim in the shaders, the twins and `docs/physics.md`; and the test's scenario (`SCENARIO_*` in `ref/wind_ref_test.cpp`: ambient T and RH, dt, cell size) must be the slice's defaults, read from the physics schema itself. If it fires after an intentional change, update `ref/`, change the formula in `ref/derive_goldens.py` and re-run it (`python3 ref/derive_goldens.py`, needs `pip install mpmath`), then update the pin.
 
@@ -471,7 +478,7 @@ test/          Vitest unit tests (CPU pressure checks, solver build, physics sch
                camera + input, glTF, voxelizer, volume terrain, yard uniform layout, sun shadow map, blue noise, instruments layout + CPU twin,
                theory, series/CSV, VTK, weather, seeds and replay, the yard's share codec, legend colours
                against the shaders, colour ranges, readout words, slice geometry)
-tools/         Vite plugin that builds scene-shared.js; yardAsset.ts (shared layout → yard.glb)
+tools/         Vite plugins (scene-shared.js, the WGSL stripper); yardAsset.ts (shared layout → yard.glb)
 scripts/       CI checks: validate-wgsl.mjs (Naga), check-ref-parity.mjs;
                volume-acceptance.mjs, tool-acceptance.mjs, gpu-check.mjs, offline-check.mjs, parity.mjs
                (headless WebGPU runs), yard-bench.mjs (GPU time per pass, on a real GPU), build-yard-asset.mjs;
@@ -491,7 +498,9 @@ Everything TypeScript uses **`strict: true`** plus `noUncheckedIndexedAccess`, `
 
 ### Deploying
 
-`.github/workflows/pages.yml` publishes `dist/` to GitHub Pages on every push to `main` (enable **Settings → Pages → Source: GitHub Actions** once). The build uses relative asset URLs (`base: './'`), so the same `dist/` (service worker and manifest included, both scoped to their folder) also works from any static folder or sub-path.
+`.github/workflows/pages.yml` publishes `dist/` to GitHub Pages on every push to `main` (enable **Settings → Pages → Source: GitHub Actions** once; until then the workflow fails at its first step and says so). The build uses relative asset URLs (`base: './'`), so the same `dist/` (service worker and manifest included, both scoped to their folder) also works from any static folder or sub-path. It ships the shaders without comments or indentation (`tools/wgslStripPlugin.ts`); line breaks are kept, so a `file:line` in a shader error points into the source. The dev server serves them as written.
+
+`python deploy.py` builds and uploads `dist/` over SFTP instead (needs `pip install paramiko`; the settings are in the script's header). It only connects to a server that is already in `~/.ssh/known_hosts`: connect once with `ssh -p 22 ford442@1ink.us` and compare the fingerprint with your host's before accepting it. Assets from earlier builds stay on the server until you pass `--prune`; `--prune --dry-run` lists them without changing anything.
 
 | Area | Module(s) | Notes |
 |---|---|---|

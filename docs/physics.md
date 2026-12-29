@@ -283,6 +283,6 @@ Checks: the closures, the starting column and five steps through every branch ar
 - Clouds and the microphysics beyond collision–coalescence: condensational growth, breakup, ice; a size-dependent collision efficiency
 - RANS closures, wall-damped or dynamic Smagorinsky, backscatter
 - Transpiration and roots, lateral water flow below ground and runoff routing (the soil column is one-dimensional, one loam everywhere), cloud shading (the sky is always clear)
-- Terrain in the yard volume, sloping (cut) cells instead of a staircase, moving obstacles
+- Sloping (cut) cells instead of a staircase of whole ones (see [Terrain](#terrain)), moving obstacles
 - A wind profile with height, gusts or turbulent inflow (the [ambient wind](#ambient-wind) is uniform and steady)
 - Coriolis, large-scale weather forcing
