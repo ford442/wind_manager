@@ -28,7 +28,7 @@ What the wind hits is data: a list of objects that both apps rasterize into the 
 
 While editing, the emitters (slice) and the camera (yard) only get the pointer where no object is. A brush stroke becomes as few blocks as cover it.
 
-**Rules the editor keeps.** Objects stay two cells clear of the slice's open sides and three of the yard's (one more row at the top), because the boundary pass copies from the cells next to the edge. An edit rewrites the mask, and with it the coarse pressure levels, before the next step; wind inside a new solid is removed, and air where a solid was starts at rest.
+**Rules the editor keeps.** Objects stay two cells clear of the slice's open sides and three of the yard's (one more row at the top), because the boundary pass copies from the cells next to the edge. In the slice an object keeps its height when it is moved up a hill; where it reaches the open rows it is cut, and the panel says so. An edit rewrites the mask, and with it the coarse pressure levels, before the next step; wind inside a new solid is removed, and air where a solid was starts at rest.
 
 **Thinner than a cell.** The grid cannot hold a 5 cm fence in ⅓ m cells: it becomes one cell thick, so it blocks more than is drawn, and a gap between two objects can close or stay open with the grid. The panel names every object thinner than a cell on the current grid, and every one that ended up with no cell at all.
 

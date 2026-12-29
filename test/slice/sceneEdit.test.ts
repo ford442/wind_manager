@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { newObject } from '../../src/scene/defaults';
 import { normalizeObject, type BoxObject } from '../../src/scene/objects';
 import { cellSize, defaultParams, type Params } from '../../src/sim/params';
-import { rasterizeSolids, solidBoxes, SLICE_EDGE_CELLS, SLICE_TOP_CELLS } from '../../src/sim/solids';
+import { rasterizeSolids, sliceSceneNotes, solidBoxes, SLICE_EDGE_CELLS, SLICE_TOP_CELLS } from '../../src/sim/solids';
 import { bodyRect, fitSlice, handleNear, handlesOf, objectAt, resized } from '../../src/slice/sceneGeometry';
 import { minBrush, strokeBlocks, tilesAlong, type Tile } from '../../src/slice/wallBrush';
 
@@ -93,6 +93,12 @@ describe('fitSlice of a house', () => {
     const p = Object.assign(withScene(null), { terrain: 'hill', terrainRise: 3 });
     const o = block(4, 2, 6);
     expect(fitSlice(p, { ...o, x: 16 })).toMatchObject({ h: 6 });
+    // It is cut there, and the panel says so; on flat ground it is whole again.
+    for (const kind of ['block', 'house'] as const) {
+      const high = withScene([normalizeObject(fitSlice(p, { ...o, kind, x: 16 })) as BoxObject]);
+      expect(sliceSceneNotes(Object.assign({ ...high }, { terrain: 'hill', terrainRise: 3 }))).toEqual([expect.stringMatching(/ 1 reaches the top of the domain: what is above 7\.\d m does not/)]);
+      expect(sliceSceneNotes(high)).toEqual([]);
+    }
   });
 });
 

@@ -40,6 +40,8 @@ export interface SolidBox {
   object: BoxObject;
   /** False: outside the domain's clear part, so neither solid nor drawn. */
   inside: boolean;
+  /** Reaches into the open rows at the top (on high ground), so its top is not solid. */
+  cut: boolean;
   /** Snapped body extent in cells: columns `[i0, i1)`, rows `[j0, j1)` (j0: the ground under it). */
   i0: number;
   i1: number;
@@ -115,25 +117,31 @@ export function solidBoxes(p: Params, terrain: Int32Array = terrainRows(p)): Sol
     // Rows a body of `m` metres takes, at least one.
     const rows = (m: number) => Math.max(1, Math.round(m / h));
     let j0 = lo;
+    // The row it would end at, and the one it does.
+    let end: number;
     let j1: number;
     if (object.y > 0) {
       j0 = Math.min(maxJ - 1, floorJ + Math.round(object.y / h));
-      j1 = Math.max(j0 + 1, Math.min(maxJ, floorJ + Math.round((object.y + object.h) / h)));
+      end = floorJ + Math.round((object.y + object.h) / h);
+      j1 = Math.max(j0 + 1, Math.min(maxJ, end));
     } else {
       const solidH = object.kind === 'tree' ? object.h * SOLID_GEOMETRY.trunkSolidFrac : object.h;
-      j1 = Math.max(j0 + 1, Math.min(maxJ, floorJ + rows(solidH)));
+      end = floorJ + rows(solidH);
+      j1 = Math.max(j0 + 1, Math.min(maxJ, end));
     }
     const x0 = i0 * h;
     const x1 = i1 * h;
     const top = j1 * h;
     const house = object.kind === 'house';
+    const roofH = house ? (top - floorJ * h) * SOLID_GEOMETRY.roofHeightFrac : 0;
     return {
       kind: object.kind, id, object,
       inside: cx + object.w / 2 > minI * h && cx - object.w / 2 < maxI * h,
+      cut: end > maxJ || top + roofH > (maxJ + 1) * h,
       i0, i1, j0, j1, x0, x1, base: j0 * h, top,
       cx: (x0 + x1) / 2,
       roofHalf: house ? (x1 - x0) / 2 + SOLID_GEOMETRY.roofOverhang : 0,
-      roofH: house ? (top - floorJ * h) * SOLID_GEOMETRY.roofHeightFrac : 0,
+      roofH,
     };
   });
 }
@@ -246,6 +254,7 @@ export function sliceSceneNotes(p: Params, scene: Scene = sceneObjects(p)): stri
       notes.push(`${name} is outside the domain: it does not block the wind.`);
       continue;
     }
+    if (b.cut) notes.push(`${name} reaches the top of the domain: what is above ${(p.domainH - SLICE_TOP_CELLS * h).toFixed(1)} m does not block the wind.`);
     const size = Math.min(b.object.w, b.kind === 'tree' ? Infinity : b.object.h);
     if (size < h * (1 - 1e-6)) thin.push({ name, size });
   }
