@@ -1,4 +1,5 @@
 import type { Emitter } from './emitters';
+import type { Scene } from '../scene/objects';
 import type { TerrainKind } from './terrain';
 import { defaultEmitters } from './emitters';
 import { ambientHumidity, physicsDefaults, type PhysicsParams } from '../physics/params';
@@ -20,6 +21,12 @@ export interface Params extends PhysicsParams {
 
   emitters: Emitter[];
   selectedEmitterId: string | null;
+
+  /**
+   * What stands in the slice (src/scene/objects.ts), replaced as a whole by
+   * every edit; null: the built-in layout, placed as fractions of the domain.
+   */
+  scene: Scene | null;
 
   /** Ground profile (src/sim/terrain.ts) and its total rise (m). */
   terrain: TerrainKind;
@@ -89,6 +96,7 @@ export function defaultParams(): Params {
     emitters,
     selectedEmitterId: emitters[0]?.id ?? null,
 
+    scene: null,
     terrain: 'flat',
     terrainRise: 1.5,
     sunAngleDeg: 35,

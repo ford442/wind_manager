@@ -1,4 +1,3 @@
-import { LAYOUT } from '../render/sceneData';
 import {
   absorbedSunlight,
   cellCountOf,
@@ -31,10 +30,9 @@ export interface Crown {
 
 export function sliceCrowns(solids: SolidLayout): Crown[] {
   return solids.boxes
-    .filter((b) => b.kind === 'trunk')
+    .filter((b) => b.kind === 'tree' && b.inside)
     .map((b) => {
-      const td = LAYOUT.trees[b.layoutIndex]!;
-      const H = td.height * td.depth;
+      const H = b.object.h;
       return { cx: b.cx, cy: b.base + 0.7 * H, rx: 0.3 * H, ry: 0.34 * H };
     });
 }

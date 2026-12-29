@@ -62,8 +62,8 @@ function syncWindNote(params: Params): void {
 
 function solidStateText(on: boolean): string {
   return on
-    ? 'Solid — houses and trunks block wind and catch spray'
-    : 'Off — houses and trees are visual only';
+    ? 'Solid — houses, walls and trunks block wind and catch spray'
+    : 'Off — the scene is visual only';
 }
 
 export function setupControls(

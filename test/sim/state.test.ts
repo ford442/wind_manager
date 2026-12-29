@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_EMITTERS, createEmitter } from '../../src/sim/emitters';
+import { EXAMPLE_SCENES } from '../../src/scene/defaults';
+import { normalizeObject } from '../../src/scene/objects';
 import { defaultParams } from '../../src/sim/params';
 import {
   STATE_VERSION,
@@ -148,6 +150,46 @@ describe('colour ranges in saved states', () => {
     const parsed = parseSavedState({ ...serializeState(defaultParams()), scales: { temp: { mode: 'typed', lo: 4, hi: 9 } } });
     if (!('state' in parsed)) throw new Error(parsed.error);
     expect(parsed.state.scales).toEqual({ temp: { mode: 'typed', lo: -3, hi: 3 } });
+  });
+});
+
+describe('the scene in saved states', () => {
+  const loaded = (r: ReturnType<typeof importStateJson>) => {
+    if ('error' in r) throw new Error(r.error);
+    return r.state;
+  };
+  const scene = EXAMPLE_SCENES[0]!.slice.map(normalizeObject);
+
+  it('is restored exactly through JSON and the URL hash', () => {
+    for (const s of [null, [], scene]) {
+      const p = defaultParams();
+      p.scene = s;
+      for (const back of [loaded(importStateJson(exportStateJson(p))), loaded(decodeStateHash(encodeStateHash(p)))]) {
+        const q = defaultParams();
+        q.scene = [];
+        applySavedState(q, back);
+        expect(q.scene).toEqual(s);
+      }
+    }
+  });
+
+  it('is the default scene in a link from before there were scenes, even over an edited one', () => {
+    const old = JSON.parse(exportStateJson(defaultParams())) as Record<string, unknown>;
+    delete old.scene;
+    const back = importStateJson(JSON.stringify(old));
+    expect(back).not.toHaveProperty('notes');
+    const q = defaultParams();
+    q.scene = scene;
+    applySavedState(q, loaded(back));
+    expect(q.scene).toBeNull();
+  });
+
+  it('says what it could not read', () => {
+    const p = JSON.parse(exportStateJson(defaultParams())) as Record<string, unknown>;
+    p.scene = [{ kind: 'model', x: 1 }, scene[0]];
+    expect(importStateJson(JSON.stringify(p))).toMatchObject({
+      state: { scene: [scene[0]] }, notes: ['1 scene object(s) could not be read and were left out.'],
+    });
   });
 });
 

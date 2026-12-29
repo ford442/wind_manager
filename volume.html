@@ -9,6 +9,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>wind_manager — yard volume (first 3D solver)</title>
   <link rel="stylesheet" href="/src/styles/scale.css">
+  <link rel="stylesheet" href="/src/styles/scene.css">
   <style>
     :root {
       --bg: #0a0f14; --panel: #101823; --border: #223042;
@@ -172,13 +173,14 @@
           <button id="read-toggle" type="button" aria-pressed="false" title="Pin a point on the side view and read the values there">Read values</button>
           <div id="readout" class="readout"></div>
         </div>
+        <section id="scene-editor" aria-label="Scene editor"></section>
         <div class="hint">Orbit: drag to orbit · right-drag or shift-drag to pan · wheel to zoom · double-click the
           ground to move the selected source there. First person: click the view to look with the mouse (Esc
           releases) · W A S D / arrows walk · Shift runs · Q E turn · R F look up / down. A gamepad works in
           both (sticks move and look, triggers zoom). Touch: one finger orbits (first person: looks) · two
           fingers pinch to zoom and drag to pan (first person: walk) · double-tap the ground to move the source.
           Keyboard (outside the panel's fields): arrows / W A S D move the view in either mode, Q E turn, R F tilt,
-          + / − zoom; Tab reaches every panel control, and sliders take arrows, Page Up / Down, Home / End.</div>
+          + / − zoom. <b>Edit scene</b> moves, turns, adds and imports what the wind hits. Tab reaches every panel control, and sliders take arrows, Page Up / Down, Home / End.</div>
 
         <section class="panel tool" id="tool" aria-label="Measure">
           <div class="tool-row">
@@ -252,7 +254,7 @@
           </div>
           <label class="row" title="Simulated time against real time. The result is the same at every speed.">Speed <select id="sim-speed"></select></label>
           <label class="row">Latent heat <input type="checkbox" id="latent" checked></label>
-          <label class="row">Solid houses / trunks / fence <input type="checkbox" id="solids" checked></label>
+          <label class="row" title="Off: the scene is drawn but does not block the wind. Change it with “Edit scene” under the view.">Solid objects <input type="checkbox" id="solids" checked></label>
           <label class="row">Ambient T <input type="range" id="tamb"><span class="val" id="tamb-v"></span></label>
           <label class="row">Ambient RH <input type="range" id="rh"><span class="val" id="rh-v"></span></label>
           <label class="row" title="Uniform ambient wind: enters at the upwind sides with ambient air. 0 is still air.">Wind speed <input type="range" id="wind-speed"><span class="val" id="wind-speed-v"></span></label>
@@ -332,7 +334,7 @@
         <div class="panel" id="share">
           <h2>Share</h2>
           <div class="btns">
-            <button id="share-link" type="button" title="Copy a link to this setup: grid, terrain, sources, sun, view, camera and seed">Copy link</button>
+            <button id="share-link" type="button" title="Copy a link to this setup: grid, terrain, scene, sources, sun, view, camera and seed. Imported models are not in a link; Export JSON saves them.">Copy link</button>
             <button id="share-replay" type="button" title="Copy a link that replays this run: the settings at the last reset, the seed, and every change since">Copy replay link</button>
           </div>
           <div class="btns">

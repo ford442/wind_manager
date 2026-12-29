@@ -15,6 +15,7 @@ import { DEFAULT_SEED, sanitizeSeed } from './seed';
 import { parseReplayLog, type ReplayLog } from './replay';
 import { parseScaleSettings, savedScales, type ScaleSettings } from '../scale/fields';
 import { fromBase64Url, toBase64Url } from './base64url';
+import { parseScene, sceneKey, type Scene } from '../scene/objects';
 
 /**
  * Codec version. v2 adds the run seed, the burst settings and an optional
@@ -56,6 +57,8 @@ export interface SavedState extends PhysicsParams {
   ny: number;
   domainW: number;
   domainH: number;
+  /** The edited scene (src/scene/objects.ts); null, or absent in older links: the built-in layout. */
+  scene: Scene | null;
   /** Optional in the JSON (older links: flat ground, sun at 35°). */
   terrain: TerrainKind;
   terrainRise: number;
@@ -89,6 +92,12 @@ export interface SavedState extends PhysicsParams {
    * state, not part of the run: `applySavedState` leaves it to the caller.
    */
   scales?: ScaleSettings;
+}
+
+/** A parsed state, and what had to be left out of it (for the user). */
+export interface LoadedState {
+  state: SavedState;
+  notes?: string[];
 }
 
 /** Keys a replay patch never carries: changing them rebuilds the grid, which resets the run. */
@@ -142,6 +151,7 @@ export function serializeState(p: Params, scales?: ScaleSettings): SavedState {
     domainW: p.domainW,
     domainH: p.domainH,
     ...(Object.fromEntries(PHYSICS_KEYS.map((k) => [k, p[k]])) as unknown as PhysicsParams),
+    scene: p.scene,
     terrain: p.terrain,
     terrainRise: p.terrainRise,
     sunAngleDeg: p.sunAngleDeg,
@@ -191,7 +201,7 @@ function parseEmitter(raw: unknown): SavedEmitter | null {
   return em;
 }
 
-export function parseSavedState(raw: unknown): { state: SavedState } | { error: string } {
+export function parseSavedState(raw: unknown): LoadedState | { error: string } {
   if (!raw || typeof raw !== 'object') {
     return { error: 'Invalid JSON — expected an object' };
   }
@@ -202,6 +212,7 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
   }
 
   const defs = defaultParams();
+  const { scene, notes } = parseScene(o.scene, 'slice');
   const emitters: SavedEmitter[] = [];
   if (Array.isArray(o.emitters)) {
     for (const item of o.emitters) {
@@ -224,6 +235,7 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
     // Older v1 links only have jacobiIters: pressureCycles takes its default,
     // and links made before obstacles existed get solidObstacles on.
     ...decodePhysics(o, 'slice'),
+    scene,
     terrain: isTerrainKind(o.terrain) ? o.terrain : defs.terrain,
     terrainRise: Math.max(0, Math.min(TERRAIN_RISE_MAX, num(o.terrainRise, defs.terrainRise))),
     sunAngleDeg: Math.max(-80, Math.min(80, num(o.sunAngleDeg, defs.sunAngleDeg))),
@@ -252,7 +264,7 @@ export function parseSavedState(raw: unknown): { state: SavedState } | { error: 
   const scales = savedScales(parseScaleSettings(o.scales));
   if (scales) state.scales = scales;
 
-  return { state };
+  return { state, ...(notes.length > 0 && { notes }) };
 }
 
 /**
@@ -275,6 +287,8 @@ export function applySavedState(target: Params, saved: SavedState, { exact = fal
   target.domainW = saved.domainW;
   target.domainH = saved.domainH;
   Object.assign(target, Object.fromEntries(PHYSICS_KEYS.map((k) => [k, saved[k]])));
+  // The same scene keeps its list: nothing to rebuild (a replay applies its changes one by one).
+  if (sceneKey(saved.scene) !== sceneKey(target.scene)) target.scene = saved.scene;
   target.terrain = saved.terrain;
   target.terrainRise = saved.terrainRise;
   target.sunAngleDeg = saved.sunAngleDeg;
@@ -328,7 +342,7 @@ export function encodeSavedStateHash(state: SavedState): string {
   return HASH_PREFIX + toBase64Url(JSON.stringify(state));
 }
 
-export function importStateJson(json: string): { state: SavedState } | { error: string } {
+export function importStateJson(json: string): LoadedState | { error: string } {
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -342,7 +356,7 @@ export function encodeStateHash(p: Params, scales?: ScaleSettings): string {
   return HASH_PREFIX + toBase64Url(exportStateJson(p, false, scales));
 }
 
-export function decodeStateHash(hash: string): { state: SavedState } | { error: string } {
+export function decodeStateHash(hash: string): LoadedState | { error: string } {
   if (!hash || !hash.startsWith(HASH_PREFIX)) {
     return { error: 'No share hash in URL' };
   }
@@ -354,7 +368,7 @@ export function decodeStateHash(hash: string): { state: SavedState } | { error: 
   }
 }
 
-export function loadStateFromHash(): { state: SavedState } | { error: string } | null {
+export function loadStateFromHash(): LoadedState | { error: string } | null {
   const hash = location.hash;
   if (!hash || !hash.startsWith(HASH_PREFIX)) return null;
   return decodeStateHash(hash);

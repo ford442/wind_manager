@@ -2,10 +2,13 @@ import { bindShareControls, copyText, showShareStatus } from '../ui/share';
 import { $button, asyncListener } from '../ui/dom';
 import type { YardCamera } from './camera';
 import type { VolumeFields } from './fields';
+import { loadSavedModel, saveModel, type ModelStore } from './models';
+import { missingModels } from './sceneYard';
 import type { VolumeParams } from './params';
+import { MAX_MODELS } from '../scene/objects';
 import { YardReplay } from './replay';
 import {
-  YARD_HASH_PREFIX, applyCameraPose, applyYardState, decodeYardHash, encodeYardHash, importYardJson,
+  MAX_YARD_FILE, YARD_HASH_PREFIX, applyCameraPose, applyYardState, decodeYardHash, encodeYardHash, importYardJson,
   replayAdjustments, serializeYard, yardJson, type SavedYard,
 } from './state';
 
@@ -40,9 +43,12 @@ export function setupYardShare(
     rebuildGrid: () => boolean;
     /** The buffers were built for another grid or ground than `params` asks for. */
     worldChanged: (f: VolumeFields) => boolean;
-    applySolids: () => Promise<void>;
     /** Write the parameters back into the controls. */
     syncUi: () => void;
+    /** The page's imported models. */
+    models: ModelStore;
+    /** Why the grid of `saved` cannot take its scene (whose models are in the store), or null. */
+    problem: (saved: SavedYard) => string | null;
   },
 ): YardShare {
   const replay = new YardReplay(params, camera);
@@ -51,11 +57,26 @@ export function setupYardShare(
   let note = '';
   let shownRemaining: number | null = null;
 
+  /** Take over a parsed configuration, or refuse it and leave everything as it was; what to tell the user. */
+  function adopt(saved: SavedYard, adjusted: string[]): { message: string } | { error: string } {
+    const { added, notes } = loadModels(saved);
+    const problem = deps.problem(saved);
+    if (problem) {
+      for (const id of added) deps.models.remove(id);
+      return { error: `${problem} The yard is unchanged.` };
+    }
+    return { message: load(saved, [...adjusted, ...notes]) };
+  }
+
   /** Apply a parsed configuration and restart the run on it; returns what to tell the user. */
   function load(saved: SavedYard, adjusted: string[]): string {
     const f = deps.resources()?.fields ?? null;
-    const solids = params.solidObstacles;
     const notes = [...adjusted, ...replayAdjustments(saved), ...applyYardState(params, saved)];
+    const missing = missingModels(params.scene, deps.models);
+    if (missing.length) {
+      notes.push(`${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing: a link does not carry imported models.`
+        + ' Drop the file on the yard to put it back');
+    }
     if (saved.replay && saved.tier !== params.tier) {
       notes.push(`Saved on the ${saved.tier} tier: this device's droplet pool differs, so the replay will not match drop for drop`);
     }
@@ -70,7 +91,6 @@ export function setupYardShare(
         notes.push('The grid does not fit this GPU; kept the current one');
       }
     } else {
-      if (params.solidObstacles !== solids) void deps.applySolids();
       deps.reset();
     }
     camera.standOnGround();
@@ -81,16 +101,46 @@ export function setupYardShare(
       : note;
   }
 
+  /** Put a file's models in the store; what could not be read stays missing. `added`: those it did not have. */
+  function loadModels(saved: SavedYard): { added: string[]; notes: string[] } {
+    const notes: string[] = [];
+    const added: string[] = [];
+    const wanted = new Set((saved.scene ?? []).flatMap((o) => (o.kind === 'model' ? [o.model] : [])));
+    for (const m of (saved.models ?? []).slice(0, MAX_MODELS)) {
+      try {
+        const model = loadSavedModel(m);
+        if (!wanted.has(model.id) || deps.models.get(model.id)) continue;
+        deps.models.add(model);
+        added.push(model.id);
+      } catch (e) {
+        notes.push(`An imported model could not be read (${e instanceof Error ? e.message : String(e)})`);
+      }
+    }
+    return { added, notes };
+  }
+
+  /** The setup with its models: too long for a link or a text area. */
+  function file(): { text: string; note: string } {
+    const state = serializeYard(params, camera);
+    const ids = new Set((state.scene ?? []).flatMap((o) => (o.kind === 'model' ? [o.model] : [])));
+    const saved = [...ids].flatMap((id) => deps.models.get(id) ?? []).map(saveModel);
+    return saved.length
+      ? { text: yardJson({ ...state, models: saved }, true), note: `The file also holds ${saved.length} imported model(s).` }
+      : { text: yardJson(state, true), note: '' };
+  }
+
   const linkFor = (state: SavedYard) => `${location.origin}${location.pathname}${location.search}${encodeYardHash(state)}`;
 
   bindShareControls({
     fileName: 'wind_manager-yard.json',
     json: () => yardJson(serializeYard(params, camera), true),
     link: () => linkFor(serializeYard(params, camera)),
+    file,
+    maxFile: MAX_YARD_FILE,
     linked: (url) => history.replaceState(null, '', url),
     load(text) {
-      const parsed = importYardJson(text);
-      return 'error' in parsed ? parsed : { message: load(parsed.state, parsed.adjusted) };
+      const parsed = importYardJson(text, MAX_YARD_FILE);
+      return 'error' in parsed ? parsed : adopt(parsed.state, parsed.adjusted);
     },
   });
 
@@ -131,14 +181,18 @@ export function setupYardShare(
         showShareStatus(from.error, true);
         return false;
       }
-      showShareStatus(load(from.state, from.adjusted));
+      const r = adopt(from.state, from.adjusted);
+      if ('error' in r) {
+        showShareStatus(r.error, true);
+        return false;
+      }
+      showShareStatus(r.message);
       return true;
     },
     restart: () => replay.restart(),
     play(frame) {
-      const solids = params.solidObstacles;
+      // The page voxelizes a changed scene before it steps (src/volume/main.ts `syncScene`).
       if (!replay.advance(frame)) return;
-      if (params.solidObstacles !== solids) void deps.applySolids();
       deps.syncUi();
       if (replay.remaining !== shownRemaining) {
         shownRemaining = replay.remaining;

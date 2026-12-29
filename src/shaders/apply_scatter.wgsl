@@ -53,7 +53,7 @@ fn soak(i: i32) -> vec2f {
 fn apply_wet(@builtin(global_invocation_id) gid: vec3u) {
   let i = i32(gid.x);
   let nx = i32(P.nx);
-  if (gid.x >= P.nx + N_SOLIDS * N_SOLID_FACES) { return; }
+  if (gid.x >= surface_slots_used(P)) { return; }
 
   let dw = soak(i).y;
   if (i >= nx) { return; } // wall faces have no surface-humidity integral

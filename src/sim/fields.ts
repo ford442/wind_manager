@@ -1,5 +1,6 @@
 import { cellSize, qAmb, type Params } from './params';
-import { N_SOLIDS, N_SOLID_FACES, rasterizeSolids, type SolidLayout } from './solids';
+import { sceneKey } from '../scene/objects';
+import { MAX_SOLIDS, N_SOLID_FACES, rasterizeSolids, sceneObjects, type SolidLayout } from './solids';
 import { pressureHierarchy } from './pressure';
 import {
   accWetBufferSlots, packCellData, skinByteOffset, solidBufferWords, surfaceInit, surfaceStateKey, wetBufferSlots,
@@ -18,8 +19,8 @@ export interface PressureLevel {
   uniform: GPUBuffer;
 }
 
-/** Wetness slots after the `nx` ground columns: one per solid face. */
-export const SOLID_WET_SLOTS = N_SOLIDS * N_SOLID_FACES;
+/** Wetness slots after the `nx` ground columns: room for the faces of every solid id. */
+export const SOLID_WET_SLOTS = MAX_SOLIDS * N_SOLID_FACES;
 
 export interface Fields {
   n: number;
@@ -69,20 +70,27 @@ export interface Fields {
   cellData: CellData;
   h: number;
   reset: (queue: GPUQueue, params: Params) => void;
-  /** Re-rasterize the mask and cell data from the layout and `params` (domain, grid, toggle, terrain, sun). */
+  /** Re-rasterize the mask, pressure levels and cell data from `params` (scene, domain, grid, toggle, terrain, sun). */
   writeSolids: (queue: GPUQueue, params: Params) => void;
+  /** The mask as `params` has it now, for a picture between steps: {@link Fields.writeSolids} if it changed. */
+  show: (queue: GPUQueue, params: Params) => void;
   /**
-   * Rewrite whatever of the mask / cell data `params` changed since the last
-   * write (cheap when nothing did), and start the ground skin in equilibrium
-   * with the sun when it changed or the surface energy balance was turned on.
+   * Before a step. Rewrite whatever of the mask / cell data `params` changed
+   * since the last write (cheap when nothing did), start the ground skin in
+   * equilibrium with the sun when it changed or the surface energy balance was
+   * turned on, and dry the walls of objects that changed. What it does depends
+   * on the parameters at the last step and at this one, not on what was shown
+   * in between, so a replay that jumps from one to the other ends up the same.
    */
   sync: (queue: GPUQueue, params: Params) => void;
   destroy: () => void;
 }
 
+/** What shades the ground and shapes it, besides the grid size and the obstacle toggle. */
+const groundKey = (p: Params): string =>
+  [p.domainW, p.domainH, p.terrain, p.terrainRise, sceneKey(p.scene)].join('|');
 /** What the mask depends on besides the grid size. */
-const maskKey = (p: Params): string =>
-  [p.domainW, p.domainH, p.solidObstacles, p.terrain, p.terrainRise].join('|');
+const maskKey = (p: Params): string => `${p.solidObstacles}|${groundKey(p)}`;
 
 export function createFields(device: GPUDevice, p: Params): Fields {
   const n = p.nx * p.ny;
@@ -136,12 +144,18 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     h: cellSize(p),
     reset,
     writeSolids,
+    show,
     sync,
     destroy,
   };
 
   let writtenMask = '';
   let writtenCells = '';
+  /** The ground, the sun on it and the objects at the last step (or reset). */
+  let steppedGround = groundKey(p);
+  let steppedMask = maskKey(p);
+  let steppedCells = cellDataKey(p);
+  let steppedScene = sceneObjects(p);
   let surfaceKey = 'off';
 
   function writeCellData(queue: GPUQueue, params: Params): void {
@@ -172,15 +186,28 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     surfaceKey = surfaceStateKey(params);
   }
 
-  function sync(queue: GPUQueue, params: Params): void {
-    let sunChanged = false;
-    if (maskKey(params) !== writtenMask) {
-      writeSolids(queue, params);
-      sunChanged = true;
-    } else if (cellDataKey(params) !== writtenCells) {
-      writeCellData(queue, params);
-      sunChanged = true;
+  function show(queue: GPUQueue, params: Params): void {
+    if (params.nx === finest.nx && params.ny === finest.ny && maskKey(params) !== writtenMask) writeSolids(queue, params);
+  }
+
+  /** Walls that are new, gone or changed since the last step start dry: their slots held another wall's water. */
+  function dryChangedWalls(queue: GPUQueue, params: Params): void {
+    const next = sceneObjects(params);
+    for (let id = 0; id < Math.min(MAX_SOLIDS, Math.max(next.length, steppedScene.length)); id++) {
+      if (JSON.stringify(next[id]) === JSON.stringify(steppedScene[id])) continue;
+      queue.writeBuffer(fields.wet, (params.nx + id * N_SOLID_FACES) * 4, new Float32Array(N_SOLID_FACES));
     }
+    steppedScene = next;
+  }
+
+  function sync(queue: GPUQueue, params: Params): void {
+    const [ground, mask, cells] = [groundKey(params), maskKey(params), cellDataKey(params)];
+    if (ground !== steppedGround) dryChangedWalls(queue, params);
+    // What `show` wrote since the last step does not count: the scene may be back as it was.
+    const sunChanged = mask !== steppedMask || cells !== steppedCells;
+    [steppedGround, steppedMask, steppedCells] = [ground, mask, cells];
+    if (mask !== writtenMask) writeSolids(queue, params);
+    else if (cells !== writtenCells) writeCellData(queue, params);
     const key = surfaceStateKey(params);
     if (key !== 'off' && (key !== surfaceKey || sunChanged)) writeSurface(queue, params);
     surfaceKey = key;
@@ -210,6 +237,8 @@ export function createFields(device: GPUDevice, p: Params): Fields {
     // Domain size, the obstacle toggle, terrain and sun can change without a
     // grid rebuild.
     writeSolids(queue, params);
+    [steppedGround, steppedMask, steppedCells] = [groundKey(params), maskKey(params), cellDataKey(params)];
+    steppedScene = sceneObjects(params);
     writeSurface(queue, params);
     // With wind, the run starts with it already blowing through the domain.
     const wind = windVector(params);

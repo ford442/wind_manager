@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { parseGlb } from '../../src/gltf/gltf';
 import { gridById, spacing } from '../../src/volume/grid';
 import {
-  EDGE_CLEAR, columnCrossing, countSolid, packColliders, triangleTouchesBox, voxelizable, voxelizeCpu,
+  EDGE_CLEAR, SUB, countSolid, crossingRow, latticeColliders, triangleTouchesCell, voxelizable, voxelizeCpu,
   type ColliderObject, type GridDims,
 } from '../../src/volume/voxelize';
 import { interpretYard, packYardMeshes, primitiveTriangles, MESH_VERTEX_BYTES, OBJECT_FLOATS } from '../../src/volume/yardScene';
@@ -73,11 +73,16 @@ describe('voxelizeCpu: volume mode', () => {
     expect(mask[idx(5, 1, 5)]).toBe(1);
   });
 
-  it('finds the crossing height of a sloped triangle', () => {
-    const tri = Float32Array.from([0, 0, 0, 4, 4, 0, 0, 0, 4]); // y = x over the triangle
-    expect(columnCrossing(tri, 0, 1, 1)).toBeCloseTo(1, 10);
-    expect(columnCrossing(tri, 0, 3.5, 3.5)).toBeNull();
-    expect(columnCrossing(Float32Array.from([0, 0, 0, 0, 1, 0, 1, 1, 0]), 0, 0.2, 0)).toBeNull(); // vertical
+  it('finds the row a sloped triangle is crossed below', () => {
+    const at = (v: number[]) => v.map((m) => m * SUB);
+    const tri = at([0, 0, 0, 4, 4, 0, 0, 0, 4]); // y = x over the triangle
+    // At x = 1.5 it is crossed at y = 1.5, the centre of row 1: that centre is not above it.
+    expect(crossingRow(tri, 1.5 * SUB, SUB, 12)).toBe(2);
+    expect(crossingRow(tri, 1.25 * SUB, SUB, 12)).toBe(1);
+    expect(crossingRow(tri, 3.5 * SUB, 3.5 * SUB, 12)).toBeNull();
+    expect(crossingRow(at([0, 0, 0, 0, 1, 0, 1, 1, 0]), 0.2 * SUB, 0, 12)).toBeNull(); // vertical
+    // Above the grid's top row: no cell of the column is above it.
+    expect(crossingRow(at([0, 90, 0, 4, 90, 0, 0, 90, 4]), SUB, SUB, 12)).toBe(12);
   });
 });
 
@@ -95,26 +100,43 @@ describe('voxelizeCpu: surface mode', () => {
   });
 
   it('separating-axis test: touching counts, a gap does not, a diagonal is checked on its edges', () => {
-    const tri = Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]);
-    expect(triangleTouchesBox(tri, 0, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])).toBe(true);
-    expect(triangleTouchesBox(tri, 0, [0.5, 0.5, 0.51 + 0.5], [0.5, 0.5, 0.5])).toBe(false);
-    // Box beyond the hypotenuse x + y = 1, overlapping the triangle's bounding box only.
-    expect(triangleTouchesBox(tri, 0, [0.9, 0.9, 0], [0.05, 0.05, 0.05])).toBe(false);
-    expect(triangleTouchesBox(tri, 0, [0.45, 0.45, 0], [0.05, 0.05, 0.05])).toBe(true);
+    const tri = (z: number) => [0, 0, z, 4 * SUB, 0, z, 0, 4 * SUB, z]; // x + y ≤ 4 at height z
+    expect(triangleTouchesCell(tri(10), 0, 0, 0)).toBe(true);
+    expect(triangleTouchesCell(tri(SUB), 0, 0, 0)).toBe(true);
+    expect(triangleTouchesCell(tri(SUB), 0, 0, 1)).toBe(true);
+    expect(triangleTouchesCell(tri(SUB + 1), 0, 0, 0)).toBe(false);
+    // Beyond the hypotenuse, overlapping the triangle's bounding box only; then touching it with a corner.
+    expect(triangleTouchesCell(tri(10), 3, 3, 0)).toBe(false);
+    expect(triangleTouchesCell(tri(10), 2, 2, 0)).toBe(true);
   });
 });
 
-describe('packColliders', () => {
-  it('lays out vec4 vertices tagged with their collider and a per-collider table', () => {
-    const objs: ColliderObject[] = [
-      { name: 'a', mode: 'volume', triangles: boxTris([0, 0, 0], [1, 1, 1]) },
-      { name: 'b', mode: 'surface', triangles: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]) },
-    ];
-    const p = packColliders(objs);
-    expect(p.triangles).toBe(13);
-    expect(p.vertices.length).toBe(13 * 12);
-    expect(Array.from(p.objects)).toEqual([0, 12, 0, 0, 12, 1, 1, 0]);
-    expect(p.vertices[12 * 12 + 3]).toBe(1);
+describe('latticeColliders', () => {
+  const tri: ColliderObject = { name: 'b', mode: 'surface', triangles: Float32Array.from([5, 0, 5, 6, 0, 5, 5, 1, 5]) };
+
+  it('puts volume triangles first, tags them with their collider and tables each collider', () => {
+    const objs: ColliderObject[] = [tri, { name: 'a', mode: 'volume', triangles: boxTris([4, 0, 4], [6, 1, 6]) }];
+    const p = latticeColliders(objs, G, H);
+    // Of the box's 12 triangles the 4 horizontal ones can be crossed by a vertical ray.
+    expect([p.triangles, p.volumeTriangles]).toEqual([5, 4]);
+    expect(Array.from(p.objects)).toEqual([4, 1, 1, 0, 0, 4, 0, 0]);
+    expect(p.vertices[3]).toBe(1);
+    expect(Array.from(p.vertices.slice(4 * 12))).toEqual([5, 0, 5, 0, 6, 0, 5, 0, 5, 1, 5, 0].map((v) => v * SUB));
+  });
+
+  it('drops detail between the cell centres of a volume', () => {
+    const pebble: ColliderObject = { name: 'p', mode: 'volume', triangles: boxTris([4.6, 0, 4.6], [5.4, 3, 5.4]) };
+    expect(latticeColliders([pebble], G, H).triangles).toBe(0);
+  });
+
+  it('refuses what the shader\'s integers cannot hold, and too much work, by name', () => {
+    const long = (x: number) => ({ ...tri, triangles: Float32Array.from([0, 0, 0, x, 0, 0, 0, 1, 0]) });
+    expect(() => latticeColliders([long(65)], G, H)).toThrow(/b has a triangle longer than 64 m/);
+    expect(() => latticeColliders([long(1e30)], G, H)).toThrow(/b has a vertex far outside/);
+    expect(() => latticeColliders([long(NaN)], G, H)).toThrow(/b has a vertex far outside/);
+    const many = new Float32Array(9 * 20_000);
+    for (let t = 0; t < 20_000; t++) many.set([0, 1, 0, 60, 1, 0, 0, 1, 60], t * 9);
+    expect(() => latticeColliders([{ name: 'm', mode: 'volume', triangles: many }], { nx: 200, ny: 12, nz: 200 }, H)).toThrow(/too detailed/);
   });
 });
 

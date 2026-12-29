@@ -28,8 +28,8 @@ export function isTerrainKind(v: unknown): v is TerrainKind {
   return v === 'flat' || v === 'slope' || v === 'hill' || v === 'valley';
 }
 
-/** `TERRAIN_ID` in common.wgsl: one past the house and trunk ids. */
-export const TERRAIN_ID = 8;
+/** `TERRAIN_ID` in common.wgsl: one past the last id an object of the scene can have (`MAX_SOLIDS`). */
+export const TERRAIN_ID = 64;
 /** Mask value of a terrain cell. */
 export const TERRAIN_MASK = TERRAIN_ID + 1;
 /** Columns on each side held level. */

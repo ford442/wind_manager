@@ -15,13 +15,18 @@ import { checkVolumeBuffers, formatBytes, gridById, spacing, volumeBufferTable }
 import { applyVolumeTier, volumeNeeds } from './tiers';
 import { bindTierMenu } from '../gpu/tierMenu';
 import type { Tier } from '../gpu/tiers';
-import { defaultVolumeParams, type VolumeParams } from './params';
-import { createProbeBuffers, probeVolume, type ProbeBuffers, type VolumeProbe } from './probe';
+import { defaultVolumeParams, heroTree, type VolumeParams } from './params';
+import { createProbeBuffers, probeVolume, type ProbeBuffers, type ProbeTree, type VolumeProbe } from './probe';
 import { YARD_PIXEL_SPANS, YARD_SPANS, createYardRenderer, type YardRenderer } from './scene';
 import { PACKED_COLOR_FEATURE } from './scenePipelines';
 import { createVoxelizer, type VoxelGround, type Voxelizer } from './voxelize';
 import { groundAt, isGroundMask, placeYard, volumeGround } from './terrain';
 import { YARD_ASSET, loadYard, type YardScene } from './yardScene';
+import { ModelStore } from './models';
+import { missingKey, sceneProblem, sceneYard } from './sceneYard';
+import { setupYardEditor } from './yardEditor';
+import type { Scene } from '../scene/objects';
+import type { VolumeGrid } from './grid';
 import { createVolumeSim, type VolumeSim } from './step';
 import { installVolumeHarness } from './harness';
 import type { Instruments } from '../instruments/gpu';
@@ -37,9 +42,10 @@ import { setupYardReadout } from './readout';
  * Yard volume app (volume.html). One canvas (extended-range `rgba16float`
  * where the browser supports it): solver substeps per simulation frame, the
  * yard renderer (src/volume/scene.ts) per displayed frame. The yard itself is
- * a glTF asset (public/models/yard.glb) whose solid nodes the GPU voxelizes
- * into the solver's mask (src/volume/voxelize.ts) at start, on a grid change
- * and when solids are toggled. Parameters, camera and UI live for the page's
+ * a glTF asset (public/models/yard.glb), or the meshes of an edited scene
+ * (src/volume/sceneYard.ts), whose solid nodes the GPU voxelizes into the
+ * solver's mask (src/volume/voxelize.ts) at start, on a grid change, when the
+ * scene is edited and when solids are toggled; no step runs in between. Parameters, camera and UI live for the page's
  * lifetime; the GPU side is a `VolumeGpu` that `GpuApp` builds on start and
  * again after a device loss.
  *
@@ -61,14 +67,18 @@ export interface VolumeGpu {
   renderer: YardRenderer;
   probe: ProbeBuffers;
   voxelizer: Voxelizer;
-  /** The yard as the asset describes it, and placed on the current ground (src/volume/terrain.ts). */
-  yard: YardScene;
+  /** The yard as the asset describes it: the default scene. */
+  asset: YardScene;
+  /** The yard placed on the current ground (src/volume/terrain.ts), and the scene and missing models it was made with. */
   placed: YardScene;
+  placedFor: PlacedFor;
   /** Probes and diagnostics (src/volume/tool.ts). */
   instruments: Instruments;
   /** The side view's hover / tap readout (src/volume/readout.ts). */
   readout: Readout;
 }
+
+export interface PlacedFor { scene: Scene | null; missing: string }
 
 /** Highlight headroom assumed on an HDR display (× SDR white); WebGPU does not report it. */
 const HDR_HEADROOM = 3;
@@ -80,11 +90,31 @@ function yardOnce(): Promise<YardScene> {
   return yardScene;
 }
 
+/** Imported models, for the page's lifetime. */
+const models = new ModelStore();
+
+/** The yard `scene` describes, on flat ground, for `grid`. */
+export const yardOf = (scene: Scene | null, asset: YardScene, grid: VolumeGrid): YardScene =>
+  (scene ? sceneYard(scene, spacing(grid), models) : asset);
+
+const placedFor = (p: VolumeParams): PlacedFor => ({ scene: p.scene, missing: missingKey(p.scene, models) });
+
+/** The tree the probe watches: the hero tree, or the tallest one of an edited scene. */
+export function probeTree(p: VolumeParams, placed: YardScene): ProbeTree | null {
+  if (!p.scene) return heroTree();
+  let best = -1;
+  const tall = (i: number) => placed.trees[i]!.height * placed.trees[i]!.depth;
+  placed.trees.forEach((_, i) => { if (best < 0 || tall(i) > tall(best)) best = i; });
+  const crown = placed.trees[best]?.crown;
+  return crown ? { x: crown[0], z: crown[2], index: best } : null;
+}
+
 async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, params: VolumeParams): Promise<VolumeGpu> {
-  const yard = await yardOnce();
-  for (const w of yard.warnings) console.warn(`[yard asset] ${w}`);
+  const asset = await yardOnce();
+  for (const w of asset.warnings) console.warn(`[yard asset] ${w}`);
   const ground = volumeGround(params.terrain, params.terrainRise, gridById(params.gridId));
-  const placed = placeYard(yard, ground);
+  const made = placedFor(params);
+  const placed = placeYard(yardOf(params.scene, asset, gridById(params.gridId)), ground);
   const spec = voxelizeModule();
   const voxelizer = await createVoxelizer(device, placed.colliders, await compileShaderModule(device, spec.name, spec.parts));
   const fields = createVolumeFields(device, params, yardCrowns(placed), ground);
@@ -97,7 +127,7 @@ async function buildVolumeGpu(device: GPUDevice, format: GPUTextureFormat, param
   const probe = createProbeBuffers(device, fields, params.maxDroplets);
   const readout = await createReadout(device, VOLUME_VARIANT, 'volume');
   readout.bind(sim.params);
-  return { device, fields, sim, renderer, probe, voxelizer, yard, placed, instruments, readout };
+  return { device, fields, sim, renderer, probe, voxelizer, asset, placed, placedFor: made, instruments, readout };
 }
 
 /** The ground the voxelizer adds to the mask (none on flat ground). */
@@ -225,19 +255,57 @@ function main(): void {
   /** Pending re-voxelization; the solver does not step until the new mask's pressure graphs are in. */
   let solidsJob: Promise<void> | null = null;
 
+  /** What the last voxelization was started for. */
+  let voxelized: { fields: VolumeFields; scene: Scene | null; missing: string; solid: boolean; failed?: boolean } | null = null;
+
+  /** Put the scene of `params` on screen: its meshes, trees and colliders, on the current ground. */
+  function placeScene(r: VolumeGpu, again = false): void {
+    const next = placedFor(params);
+    if (!again && r.placedFor.scene === next.scene && r.placedFor.missing === next.missing) return;
+    r.placedFor = next;
+    r.placed = placeYard(yardOf(params.scene, r.asset, r.fields.grid), r.fields.ground);
+    r.voxelizer.setColliders(r.placed.colliders);
+    r.renderer.setYard(r.placed);
+    r.fields.setCrowns(yardCrowns(r.placed));
+  }
+
+  /** The mask the solver has (or is waiting for) is of the current scene. */
+  const solidsCurrent = (r: VolumeGpu): boolean => voxelized !== null && voxelized.fields === r.fields
+    && voxelized.scene === params.scene && voxelized.missing === placedFor(params).missing && voxelized.solid === params.solidObstacles;
+
+  /**
+   * Bring the yard up to the scene in `params`, whoever changed it (the editor,
+   * undo, a link, a replay): called before every step and every frame drawn.
+   * One voxelization runs at a time; a scene that changed meanwhile gets its own.
+   */
+  function syncScene(r: VolumeGpu): void {
+    placeScene(r);
+    if (!solidsJob && !solidsCurrent(r)) void applySolids();
+  }
+
   /** Voxelize the yard into the current grid (`params.solidObstacles` off: an empty mask). */
   function applySolids(): Promise<void> {
     const r = app.resources;
     if (!r) return Promise.resolve();
     const f = r.fields;
+    placeScene(r);
+    const started: NonNullable<typeof voxelized> = { fields: f, ...r.placedFor, solid: params.solidObstacles };
+    voxelized = started;
     const job = r.voxelizer.run(f.solid, f.grid, spacing(f.grid), params.solidObstacles, voxelGround(f)).then((mask) => {
       if (app.resources === r && r.fields === f) f.setMask(r.device.queue, mask);
     });
     solidsJob = job;
     const done = () => { if (solidsJob === job) solidsJob = null; };
-    job.then(done, (e: unknown) => {
+    job.then(() => {
       done();
-      if (app.resources === r) console.warn('voxelize failed', e);
+      editor.settled();
+    }, (e: unknown) => {
+      done();
+      // Not tried again until the scene changes: the mask before it stays.
+      started.failed = true;
+      if (app.resources !== r) return;
+      console.warn('voxelize failed', e);
+      editor.settled(e instanceof Error ? e.message : String(e));
     });
     return job;
   }
@@ -280,12 +348,16 @@ function main(): void {
       return false;
     }
     const ground = volumeGround(params.terrain, params.terrainRise, grid);
-    r.placed = placeYard(r.yard, ground);
-    r.voxelizer.setColliders(r.placed.colliders);
-    r.renderer.setYard(r.placed);
+    // An imported model may be too detailed for a finer grid.
+    const tooMuch = sceneProblem(params.scene, ground, grid, models);
+    if (tooMuch) {
+      alert(tooMuch);
+      return false;
+    }
     r.fields.destroy();
     r.probe.destroy();
-    r.fields = createVolumeFields(r.device, params, yardCrowns(r.placed), ground);
+    r.fields = createVolumeFields(r.device, params, [], ground);
+    placeScene(r, true);
     camera.standOnGround();
     r.probe = createProbeBuffers(r.device, r.fields, params.maxDroplets);
     r.instruments.setFields(r.fields, r.sim.params);
@@ -315,7 +387,9 @@ function main(): void {
   function stepFrame(r: VolumeGpu, s: StepContext): void {
     if (!s.benchmark) {
       share.play(r.sim.frame);
-      // A recorded change may have asked for a new mask: this frame waits for it.
+      // A new scene (the editor's or a recorded one's) needs its own mask and
+      // pressure levels first: this frame waits for them.
+      syncScene(r);
       if (solidsJob) return;
       share.record(r.sim.frame);
     }
@@ -327,6 +401,7 @@ function main(): void {
   /** The scene animates by the sim time that passed since the last displayed frame (none while paused). */
   function drawFrame(r: VolumeGpu, f: FrameContext): void {
     camera.update(input.poll(), f.dt);
+    syncScene(r);
     const steps = solidsJob ? 0 : animateScene ? 1 : f.steps;
     r.renderer.draw({
       enc: f.enc, target: f.view, width: f.width, height: f.height, fields: r.fields, params, camera,
@@ -351,11 +426,12 @@ function main(): void {
     tool.afterFrame();
     scales.sync();
     readout.sync();
+    editor.frame();
     const now = performance.now();
     if (!probeBusy && now - lastProbe > 1000 && !params.paused) {
       probeBusy = true;
       lastProbe = now;
-      probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time)
+      probeVolume(r.device, r.probe, r.fields, r.renderer.state, params, r.sim.time, probeTree(params, r.placed))
         .then((p) => { if (app.resources === r) probe = p; })
         // A probe in flight when the device is lost fails; only report live ones.
         .catch((e: unknown) => { if (app.resources === r) console.warn('probe failed', e); })
@@ -398,7 +474,9 @@ function main(): void {
       lines.push(
         `ground front +x ${p.front.px.toFixed(1)} m · +z ${p.front.pz.toFixed(1)} m · −x ${p.front.mx.toFixed(1)} · −z ${p.front.mz.toFixed(1)}`,
         `cooling at hose ${p.coolingAtSource.toFixed(2)} K · min T ${p.minT.toFixed(2)} °C`,
-        `hero tree, outward from the hose: ground wind ${p.tree.ground.toFixed(2)} m/s · crown sway ${(p.tree.sway * 100).toFixed(1)} cm`,
+        ...(p.tree
+          ? [`${params.scene ? 'tallest' : 'hero'} tree, outward from the hose: ground wind ${p.tree.ground.toFixed(2)} m/s · crown sway ${(p.tree.sway * 100).toFixed(1)} cm`]
+          : []),
         `max |u| ${p.maxSpeed.toFixed(2)} m/s · max div ${p.maxDivergence.toExponential(1)} /s · drops ${p.liveDrops.toLocaleString()}`,
       );
       if (!p.finite) lines.push('<span class="bad">NaN in fields</span>');
@@ -413,14 +491,35 @@ function main(): void {
     worldChanged,
     applySolids,
   });
-  const input = bindCameraInput(canvas, camera, params, (x, z) => panel.moveSource(x, z), readout.claims);
+  const editor = setupYardEditor(params, camera, models, {
+    canvas,
+    wrap: canvasParent(canvas),
+    host: $('scene-editor'),
+    solids: () => {
+      const r = app.resources;
+      if (!r) return null;
+      // The asset's colliders are the default scene's objects, one each and in order.
+      const colliders = params.scene ? r.placed.colliders : r.placed.colliders.map((c, owner) => ({ ...c, owner }));
+      return { fields: r.fields, colliders, current: !solidsJob && solidsCurrent(r) && !voxelized?.failed };
+    },
+    // The next displayed frame picks it up (syncScene).
+    changed: () => undefined,
+  });
+  const input = bindCameraInput(
+    canvas, camera, params, (x, z) => panel.moveSource(x, z),
+    (e) => readout.claims(e.clientX, e.clientY) || editor.claims(e), () => editor.active,
+  );
   const share = setupYardShare(params, camera, {
     resources: () => app.resources,
     reset,
     rebuildGrid,
     worldChanged,
-    applySolids,
-    syncUi: () => panel.syncUi(),
+    syncUi: () => {
+      panel.syncUi();
+      editor.sync();
+    },
+    models,
+    problem: (s) => sceneProblem(s.scene, volumeGround(s.terrain, s.terrainRise, gridById(s.gridId)), gridById(s.gridId), models),
   });
 
   function pause(): void {
@@ -441,11 +540,16 @@ function main(): void {
   window.addEventListener('pagehide', (e) => { if (!e.persisted) app.dispose(); });
   if (harness) {
     installVolumeHarness(app, params, camera, {
-      applyPreset: panel.applyPreset, reset, rebuildGrid, applySolids, solidsPending: () => solidsJob,
+      applyPreset: panel.applyPreset, reset, rebuildGrid, applySolids,
+      solidsPending: () => {
+        if (app.resources) syncScene(app.resources);
+        return solidsJob;
+      },
       animateScene: (on) => { animateScene = on; },
       share,
       scales: scales.store,
       tool: tool.harness,
+      importFile: editor.importFile,
     });
   }
   void app.start();

@@ -3,7 +3,7 @@ import type { Fields } from '../sim/fields';
 import { MAX_EMITTERS } from '../sim/emitters';
 import { UniformWriter } from '../sim/uniformWriter';
 import { LAYOUT } from './sceneData';
-import { N_SOLIDS, SOLID_DEF_FLOATS, packSolidDefs, type SolidLayout } from '../sim/solids';
+import { MAX_SOLIDS, SOLID_DEF_FLOATS, packSolidDefs, treeDrawOrder, type SolidLayout } from '../sim/solids';
 import { terrainProfile } from '../sim/terrain';
 import { blendedColorTarget, workgroups1d } from './webgpu';
 import { compileShaderModule, withValidationScope } from '../gpu/shader';
@@ -26,9 +26,10 @@ import { environmentModule } from '../shaders/modules';
  * `step` and `prepare` both write the 192-byte `EnvParams` uniform, so they
  * must go into different submits (GpuApp submits every simulation frame).
  *
- * Houses and trunks are drawn from the solid boxes the sim rasterized
+ * The scene's objects are drawn from the solid boxes the sim rasterized
  * (`Fields.solids`), re-uploaded whenever the mask is rewritten, so a drawn
- * house covers exactly the cells that block the flow.
+ * house covers exactly the cells that block the flow. Buffers have room for
+ * `MAX_SOLIDS` objects; the uniform says how many there are.
  *
  * Instance ranges and state offsets are constants in `environment.wgsl`; the
  * ones mirrored here must stay in sync with it.
@@ -50,22 +51,18 @@ export interface EnvView {
 }
 
 /** Mirrors of environment.wgsl constants. */
-const N_TREES = 5;
-const N_HOUSES = 3;
 const N_CLOUDS = 5;
 const N_MIST = 18;
 export const MAX_BLADES = 1024;
-const STATE_FLOATS = 32 + MAX_BLADES;
-const OBJ_THREADS = 16;
+const STATE_FLOATS = 2 * MAX_SOLIDS + 8 + MAX_BLADES;
+const OBJ_THREADS = MAX_SOLIDS + 8;
 const SH_CLOUD = 0;
 const SH_MIST = 20;
-const SH_HOUSE = 38;
-const HOUSE_PRIMS = 12;
-const SH_TREE = 74;
+const SH_OBJ = 38;
+const OBJ_PRIMS = 12;
 const TREE_PRIMS = 11;
-const ST_TRUNK = 0;
-const ST_FLAG = 5;
-const ST_BLADE = 8;
+const ST_OBJ = 0;
+const ST_BLADE = MAX_SOLIDS;
 const STROKE_VERTS = 2 * (12 + 1);
 
 const F_GRASS = 1;
@@ -94,16 +91,17 @@ export const ENV_PARAMS_LAYOUT = {
   grassResp: 48,
   rhAmb: 52,
   waterCount: 56,
+  solidCount: 60,
   water: 64,
   BYTE_LENGTH: 64 + MAX_EMITTERS * 16,
 } as const;
 
-/** `SceneLayout.solids` starts after trees, houses and clouds; `ground` follows it. */
-const SCENE_SOLIDS_OFFSET = N_TREES * 32 + N_HOUSES * 16 + N_CLOUDS * 16;
-const SCENE_GROUND_OFFSET = SCENE_SOLIDS_OFFSET + N_SOLIDS * SOLID_DEF_FLOATS * 4;
 /** `GROUND_SAMPLES` in environment.wgsl. */
 const GROUND_SAMPLES = 128;
-const SCENE_BYTES = SCENE_GROUND_OFFSET + GROUND_SAMPLES * 4;
+/** `SceneLayout`: clouds, `ground`, then `solids`. */
+const SCENE_GROUND_OFFSET = N_CLOUDS * 16;
+const SCENE_SOLIDS_OFFSET = SCENE_GROUND_OFFSET + GROUND_SAMPLES * 4;
+const SCENE_BYTES = SCENE_SOLIDS_OFFSET + MAX_SOLIDS * SOLID_DEF_FLOATS * 4;
 
 export function envOverlayActive(p: Params): boolean {
   if (!p.stylizedView) return false;
@@ -128,38 +126,10 @@ function envFlags(p: Params): number {
   return f;
 }
 
-function packSceneLayout(): Float32Array<ArrayBuffer> {
-  if (
-    LAYOUT.trees.length !== N_TREES ||
-    LAYOUT.houses.length !== N_HOUSES ||
-    LAYOUT.clouds.length !== N_CLOUDS
-  ) {
-    throw new Error(
-      'environment.wgsl expects 5 trees, 3 houses, 5 clouds; update N_* there and in environment.ts',
-    );
-  }
-  const out = new Float32Array(SCENE_BYTES / 4);
-  let o = 0;
-  for (const t of LAYOUT.trees) {
-    out.set([t.xFrac, t.height, t.depth, t.phase, t.sampleYFrac, t.trunkTau, t.foliageTau, t.windAmp], o);
-    o += 8;
-  }
-  for (const h of LAYOUT.houses) {
-    out.set([h.xFrac, h.wFrac, h.hFrac, h.chimney ? 1 : 0], o);
-    o += 4;
-  }
-  for (const c of LAYOUT.clouds) {
-    out.set([c.xFrac, c.yFrac, c.s, c.phase], o);
-    o += 4;
-  }
-  return out;
+function packClouds(): Float32Array<ArrayBuffer> {
+  if (LAYOUT.clouds.length !== N_CLOUDS) throw new Error(`environment.wgsl expects ${N_CLOUDS} clouds`);
+  return Float32Array.from(LAYOUT.clouds.flatMap((c) => [c.xFrac, c.yFrac, c.s, c.phase]));
 }
-
-/** Trees drawn back to front, as the canvas layer did (stable sort by depth). */
-const TREE_ORDER: readonly number[] = LAYOUT.trees
-  .map((t, i) => ({ d: t.depth, i }))
-  .sort((a, b) => a.d - b.d)
-  .map((t) => t.i);
 
 export async function createEnvironmentRenderer(
   device: GPUDevice,
@@ -244,7 +214,7 @@ export async function createEnvironmentRenderer(
     size: SCENE_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
-  device.queue.writeBuffer(scene, 0, packSceneLayout());
+  device.queue.writeBuffer(scene, 0, packClouds());
 
   const computeBG = new Map<GPUBuffer, GPUBindGroup>();
   interface RenderBG { group: GPUBindGroup; T0: GPUBuffer; q0: GPUBuffer; wet: GPUBuffer; qDep: GPUBuffer }
@@ -296,9 +266,16 @@ export async function createEnvironmentRenderer(
   }
 
   let uploadedSolids: SolidLayout | null = null;
+  /** Solid ids as they are drawn: trees back to front, everything else before them. */
+  let treeIds: number[] = [];
+  let boxIds: number[] = [];
+  let houseIds: number[] = [];
   function syncSolids(f: Fields): void {
     if (uploadedSolids === f.solids) return;
     uploadedSolids = f.solids;
+    treeIds = treeDrawOrder(f.solids.boxes);
+    boxIds = f.solids.boxes.filter((b) => b.kind !== 'tree').map((b) => b.id);
+    houseIds = f.solids.boxes.filter((b) => b.kind === 'house').map((b) => b.id);
     device.queue.writeBuffer(scene, SCENE_SOLIDS_OFFSET, packSolidDefs(f.solids.boxes));
     device.queue.writeBuffer(scene, SCENE_GROUND_OFFSET, terrainProfile(f.solids, GROUND_SAMPLES));
   }
@@ -338,6 +315,7 @@ export async function createEnvironmentRenderer(
       water++;
     }
     writer.u32(L.waterCount, water);
+    writer.u32(L.solidCount, f.solids.boxes.length);
     device.queue.writeBuffer(uniform, 0, writer.buffer);
   }
 
@@ -392,16 +370,16 @@ export async function createEnvironmentRenderer(
       }
       if (p.showHouses) {
         pass.setPipeline(pipes.shapes);
-        pass.draw(6, N_HOUSES * HOUSE_PRIMS, 0, SH_HOUSE);
+        for (const id of boxIds) pass.draw(6, OBJ_PRIMS, 0, SH_OBJ + id * OBJ_PRIMS);
         pass.setPipeline(pipes.strokes);
-        pass.draw(STROKE_VERTS, N_HOUSES, 0, ST_FLAG);
+        for (const id of houseIds) pass.draw(STROKE_VERTS, 1, 0, ST_OBJ + id);
       }
       if (p.showTrees) {
-        for (const t of TREE_ORDER) {
+        for (const id of treeIds) {
           pass.setPipeline(pipes.strokes);
-          pass.draw(STROKE_VERTS, 1, 0, ST_TRUNK + t);
+          pass.draw(STROKE_VERTS, 1, 0, ST_OBJ + id);
           pass.setPipeline(pipes.shapes);
-          pass.draw(6, TREE_PRIMS, 0, SH_TREE + t * TREE_PRIMS);
+          pass.draw(6, TREE_PRIMS, 0, SH_OBJ + id * OBJ_PRIMS);
         }
       }
     },

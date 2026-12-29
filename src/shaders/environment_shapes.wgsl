@@ -76,16 +76,47 @@ fn mist_shape(i: u32) -> Shape {
   );
 }
 
+// Spray-wetted walls darken from the struck side inwards.
+fn wet_face(id: u32, face: u32, body: vec4f) -> Shape {
+  let wv = face_wet(id, face);
+  if (wv < 0.01) { return no_shape(); }
+  let band = body.z * (0.18 + 0.22 * wv);
+  let x = select(body.x + body.z * 0.5 - band, body.x - body.z * 0.5, face == 0u);
+  return rect_tl(x, body.y - body.w, band, body.w, vec4f(rgb(0x0b1626u), 0.62 * wv));
+}
+
+// Walls, fences and blocks: the body box, a lighter coping, wet faces.
+fn box_shape(id: u32, kind: u32, k: u32) -> Shape {
+  if (!has(F_HOUSES)) { return no_shape(); }
+  let bp = body_px(id);
+  let left = bp.x - bp.z * 0.5;
+  let top = bp.y - bp.w;
+  var body = rgb(0x57534eu);
+  var cap = rgb(0x8a8580u);
+  if (kind == KIND_FENCE) {
+    body = rgb(0x5b4024u);
+    cap = rgb(0x7c5a35u);
+  } else if (kind == KIND_BLOCK) {
+    body = rgb(0x3f4a5au);
+    cap = rgb(0x66758au);
+  }
+  switch (k) {
+    case 0u: { return rect_tl(left, top, bp.z, bp.w, vec4f(body, 1.0)); }
+    case 1u: { return rect_tl(left, top, bp.z, min(3.0, bp.w), vec4f(cap, 1.0)); }
+    case 10u, 11u: { return wet_face(id, k - 10u, bp); }
+    default: { return no_shape(); }
+  }
+}
+
 fn house_shape(hi: u32, k: u32) -> Shape {
   if (!has(F_HOUSES)) { return no_shape(); }
-  let hd = scene.houses[hi];
-  let hp = house_px(hi);
+  let hp = body_px(hi);
   let roof = scene.solids[hi].b;
   let hx = hp.x;
   let gy = hp.y;
   let w = hp.z;
   let h = hp.w;
-  let chimney = hd.w > 0.5;
+  let chimney = roof.w > 0.5;
   let win_w = w * 0.11;
   let win_h = h * 0.14;
   let chim_x = hx + w * 0.22;
@@ -107,20 +138,12 @@ fn house_shape(hi: u32, k: u32) -> Shape {
       if (!chimney) { return no_shape(); }
       return rect_tl(chim_x, chim_base - h * 0.18, w * 0.08, h * 0.18, vec4f(rgb(0x475569u), 1.0));
     }
-    // Spray-wetted walls darken from the struck side inwards.
-    case 10u, 11u: {
-      let face = k - 10u;
-      let wv = face_wet(hi, face);
-      if (wv < 0.01) { return no_shape(); }
-      let band = w * (0.18 + 0.22 * wv);
-      let x = select(hx + w * 0.5 - band, hx - w * 0.5, face == 0u);
-      return rect_tl(x, gy - h, band, h, vec4f(rgb(0x0b1626u), 0.62 * wv));
-    }
+    case 10u, 11u: { return wet_face(hi, k - 10u, hp); }
     default: {
       if (!chimney) { return no_shape(); }
       let i = k - 7u;
       let t = f32(i) * 0.5;
-      let smoke_drift = state[S_FLAG + hi] * 0.35 + house_vx(hi) * px_per_m() * 0.2;
+      let smoke_drift = state[S_OBJ + hi * 2u] * 0.35 + house_vx(hi) * px_per_m() * 0.2;
       let sy = chim_base - h * (0.22 + t * 0.2);
       let sx = chim_x + w * 0.04 + smoke_drift * (0.4 + t * 0.5);
       let wobble = sin(E.sim_time * 2.2 + f32(hi) * 1.7 + f32(i)) * 3.0;
@@ -139,28 +162,26 @@ struct TreePx {
   foliage: f32,
 };
 
-fn tree_px(ti: u32) -> TreePx {
-  let td = scene.trees[ti];
+fn tree_px(id: u32) -> TreePx {
+  let td = scene.solids[id];
   var o : TreePx;
   // Rooted on the trunk's rasterized column (snapped to the sim grid).
-  o.ground = world_to_px(vec2f(scene.solids[N_HOUSES + ti].b.x, scene.solids[N_HOUSES + ti].c.x));
-  o.h_px = (td.a.y / E.domain_h) * E.canvas_h * td.a.z;
-  o.trunk = state[S_TREE + ti * 2u];
-  o.foliage = state[S_TREE + ti * 2u + 1u];
+  o.ground = world_to_px(vec2f(td.b.x, td.c.x));
+  o.h_px = (td.c.y / E.domain_h) * E.canvas_h;
+  o.trunk = state[S_OBJ + id * 2u];
+  o.foliage = state[S_OBJ + id * 2u + 1u];
   return o;
 }
 
-fn tree_shape(ti: u32, k: u32) -> Shape {
+fn tree_shape(id: u32, k: u32) -> Shape {
   if (!has(F_TREES)) { return no_shape(); }
-  let td = scene.trees[ti];
-  let height = td.a.y;
-  let depth = td.a.z;
-  let phase = td.a.w;
-  let tp = tree_px(ti);
+  let td = scene.solids[id];
+  let depth = td.c.z;
+  let phase = td.c.w;
+  let tp = tree_px(id);
   var base = vec4f(rgb(0x15803du), 1.0);
   if (depth > 0.85) { base = vec4f(rgb(0x166534u), 1.0); }
-  var layers = 3u;
-  if (height > 4.2) { layers = 5u; } else if (height > 3.2) { layers = 4u; }
+  let layers = u32(td.e.y);
 
   if (k == TREE_PRIMS - 1u) {
     let top_sway = tp.foliage * 1.18;
@@ -184,11 +205,20 @@ fn tree_shape(ti: u32, k: u32) -> Shape {
 
 fn shape_for(id: u32) -> Shape {
   if (id < SH_MIST) { return cloud_shape((id - SH_CLOUD) / 4u, (id - SH_CLOUD) % 4u); }
-  if (id < SH_HOUSE) { return mist_shape(id - SH_MIST); }
-  if (id < SH_TREE) { return house_shape((id - SH_HOUSE) / HOUSE_PRIMS, (id - SH_HOUSE) % HOUSE_PRIMS); }
-  let k = id - SH_TREE;
-  if (k < N_TREES * TREE_PRIMS) { return tree_shape(k / TREE_PRIMS, k % TREE_PRIMS); }
-  return no_shape();
+  if (id < SH_OBJ) { return mist_shape(id - SH_MIST); }
+  let obj = (id - SH_OBJ) / OBJ_PRIMS;
+  let k = (id - SH_OBJ) % OBJ_PRIMS;
+  if (obj >= min(E.solid_count, MAX_SOLIDS)) { return no_shape(); }
+  let kind = solid_kind(obj);
+  switch (kind) {
+    case KIND_HOUSE: { return house_shape(obj, k); }
+    case KIND_TREE: {
+      if (k >= TREE_PRIMS) { return no_shape(); }
+      return tree_shape(obj, k);
+    }
+    case KIND_WALL, KIND_FENCE, KIND_BLOCK: { return box_shape(obj, kind, k); }
+    default: { return no_shape(); }
+  }
 }
 
 struct ShapeOut {
@@ -288,13 +318,12 @@ fn no_stroke() -> Stroke {
   return Stroke(vec2f(0.0), vec2f(0.0), vec2f(0.0), 0.0, 0.0, vec4f(0.0));
 }
 
-fn trunk_stroke(ti: u32) -> Stroke {
+fn trunk_stroke(sid: u32) -> Stroke {
   if (!has(F_TREES)) { return no_stroke(); }
-  let tp = tree_px(ti);
+  let tp = tree_px(sid);
   let top_sway = tp.foliage * 1.18;
   let mid_sway = tp.trunk * 0.72 + tp.foliage * 0.35;
-  // Base width is the rasterized trunk column (solids.ts trunkWidth by depth).
-  let sid = N_HOUSES + ti;
+  // Base width is the rasterized trunk column.
   let sd = scene.solids[sid].a;
   let w = max(1.5, (sd.y - sd.x) * px_per_m());
   let wv = 0.5 * (face_wet(sid, 0u) + face_wet(sid, 1u));
@@ -309,12 +338,11 @@ fn trunk_stroke(ti: u32) -> Stroke {
 
 fn flag_stroke(hi: u32) -> Stroke {
   if (!has(F_HOUSES)) { return no_stroke(); }
-  let hd = scene.houses[hi];
-  if (hd.w > 0.5) { return no_stroke(); } // chimney houses have smoke instead
-  let hp = house_px(hi);
+  if (scene.solids[hi].b.w > 0.5) { return no_stroke(); } // chimney houses have smoke instead
+  let hp = body_px(hi);
   let fx = hp.x + hp.z * 0.5 + 4.0;
   let fy = hp.y - hp.w - hp.w * 0.35;
-  let fs = state[S_FLAG + hi];
+  let fs = state[S_OBJ + hi * 2u];
   return Stroke(
     vec2f(fx, fy),
     vec2f(fx + 12.0 + fs * 0.8, fy - 2.0 + fs * 0.2),
@@ -339,9 +367,14 @@ fn blade_stroke(bi: u32) -> Stroke {
 }
 
 fn stroke_for(id: u32) -> Stroke {
-  if (id < ST_FLAG) { return trunk_stroke(id - ST_TRUNK); }
-  if (id < ST_BLADE) { return flag_stroke(id - ST_FLAG); }
-  return blade_stroke(id - ST_BLADE);
+  if (id >= ST_BLADE) { return blade_stroke(id - ST_BLADE); }
+  let obj = id - ST_OBJ;
+  if (obj >= E.solid_count) { return no_stroke(); }
+  switch (solid_kind(obj)) {
+    case KIND_HOUSE: { return flag_stroke(obj); }
+    case KIND_TREE: { return trunk_stroke(obj); }
+    default: { return no_stroke(); }
+  }
 }
 
 struct StrokeOut {
